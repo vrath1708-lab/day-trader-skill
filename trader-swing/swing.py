@@ -17,6 +17,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import market_config
+import market_data
 import market_indicators
 import market_sectors
 import trade_scoring
@@ -498,6 +499,13 @@ def yahoo_chart_path(symbol, interval, period, config):
 
 
 def fetch_chart(symbol, interval, period, config):
+    if market_data.selected_provider(config) == "groww":
+        try:
+            result = market_data.GrowwProvider(
+                interval, market_data.period_days(period), config).fetch(symbol)
+            return _SCANNER.parse_chart(result.text, symbol)
+        except (market_data.ProviderError, _SCANNER.ScanError) as exc:
+            raise SwingError(str(exc))
     try:
         return _SCANNER.parse_chart(
             _SCANNER.yahoo_get(yahoo_chart_path(symbol, interval, period, config)), symbol)
@@ -850,7 +858,11 @@ def main(argv=None):
         result["requested_universe"] = requested_universe
         result["universe_cap"] = min(limit, settings["max_symbols"])
         result["created_by"] = "trader-swing"
-        result["source"] = "Yahoo Finance"
+        groww = market_data.selected_provider(config) == "groww" and not args.offline
+        result["source"] = "Groww Trade API" if groww else "Yahoo Finance"
+        if groww:
+            result["notes"][0] = ("Groww Trade API candles (read-only); Groww does not document the candle "
+                                  "timezone or delay, so data may be delayed, incomplete, or corrected.")
         result["fundamentals_source"] = source
         if args.offline:
             result["offline"] = os.path.basename(args.offline.rstrip("\\/"))

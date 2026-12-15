@@ -842,7 +842,8 @@ class Cli(unittest.TestCase):
         self.assertEqual(doc["verdict"][:20], "Close to a coin flip")
         self.assertFalse(os.path.exists(self.out))
 
-    def test_offline_nse_csv_runs_with_provider_and_quality_metadata(self):
+    def _india_fixture(self, config_values):
+        """A config, plan and 21 sessions of flat NSE 5-minute bars as a local CSV."""
         profile = tm.configure_market({"market": "IN"})
         config_path = os.path.join(self.d, "config.json")
         csv_path = os.path.join(self.d, "reliance.csv")
@@ -856,7 +857,7 @@ class Cli(unittest.TestCase):
             day -= datetime.timedelta(days=1)
         history_days.reverse()
         with open(config_path, "w", encoding="utf-8") as stream:
-            json.dump({"market": "IN"}, stream)
+            json.dump(config_values, stream)
         with open(plan_path, "w", encoding="utf-8") as stream:
             json.dump({
                 "symbol": "RELIANCE", "date": plan_day.isoformat(), "setup": "orb",
@@ -871,6 +872,45 @@ class Cli(unittest.TestCase):
                 for slot in range(75):
                     timestamp = start + datetime.timedelta(minutes=slot * 5)
                     writer.writerow(["RELIANCE.NS", timestamp.isoformat(), 100, 102, 99, 101, 1000])
+        return config_path, plan_path, csv_path
+
+    def test_groww_provider_feeds_the_live_run(self):
+        config_path, plan_path, csv_path = self._india_fixture({"market": "IN", "data_provider": "groww"})
+        built = []
+
+        class FakeGroww:
+            name = "groww"
+
+            def __init__(self, interval, days):
+                built.append((interval, days))
+
+            def fetch(self, symbol):
+                local = market_data.LocalCSVProvider(csv_path).fetch(symbol)
+                return market_data.ProviderResult("groww", local.text, {
+                    "provider": "groww", "groww_symbol": "NSE-RELIANCE", "fallback_used": False})
+
+        def no_yahoo(_symbol):
+            raise AssertionError("Yahoo must not be called when Groww is configured")
+
+        original_fetch, original_groww = tm.fetch_chart, market_data.GrowwProvider
+        try:
+            tm.fetch_chart, market_data.GrowwProvider = no_yahoo, FakeGroww
+            code, text, error = run([
+                "run", "--config", config_path, "--plan", plan_path,
+                "--now", "2026-10-19 15:35", "--replays", "20", "--json",
+            ])
+            self.assertEqual(code, 0, error)
+            document = json.loads(text)
+            self.assertEqual(built, [("5m", 60)])
+            self.assertEqual(document["source"], "groww")
+            self.assertEqual(document["data"]["provider"], "groww")
+            self.assertEqual(document["data"]["provider_metadata"]["groww_symbol"], "NSE-RELIANCE")
+        finally:
+            tm.fetch_chart, market_data.GrowwProvider = original_fetch, original_groww
+            tm.configure_market({"market": "US"})
+
+    def test_offline_nse_csv_runs_with_provider_and_quality_metadata(self):
+        config_path, plan_path, csv_path = self._india_fixture({"market": "IN"})
         original_fetch = tm.fetch_chart
         try:
             code, text, error = run([

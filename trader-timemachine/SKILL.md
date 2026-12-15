@@ -54,6 +54,7 @@ sessions. No missing candles are synthesized.
 | --- | --- |
 | `trader/plan.json` | the plan from trader-exit: symbol, date, entry, entry_time / entry_bar, stop, stop_rule, target, target_r, opening range |
 | Yahoo chart API | one request: 60 days of 5-minute bars (`range=60d&interval=5m`), free and unofficial, can lag |
+| Groww Trade API | India only, when `"data_provider": "groww"`: 60 days of `5minute` candles in two read-only requests, token from `GROWW_ACCESS_TOKEN` |
 | `trader/timemachine.json` | with `--write`: `{plan, mc, history}` plus the verdict. `mc` holds the odds, percentiles, the fan-chart bands, 160 sample paths and a 24-bin histogram of the close |
 
 CSV columns are `symbol,timestamp,open,high,low,close,volume`. Use ISO
@@ -236,6 +237,10 @@ uses the configured flatten time and selected complete-history cutoff. See
   the exchange close. Yahoo delay status is unknown when its response omits
   explicit delay metadata. Costs and slippage are estimates that must be
   checked and configured.
+- Groww data (optional, India) does not document its candle timezone,
+  start/end labelling or delay; offset-free times are read as IST candle
+  starts, close-labelled candles are refused, and the token expires daily at
+  6:00 AM. There is no automatic Yahoo fallback.
 - A local CSV provider is only a user-supplied source or explicitly enabled
   fallback. It does not fill missing bars or certify exchange timeliness.
 - The default India holiday calendar falls back to weekdays only.

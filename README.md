@@ -85,7 +85,8 @@ config. Use bare NSE symbols such as `INFY` in trader files; data tools append
 `.NS` when requesting Yahoo data. Set an INR budget and review the
 configurable India cost model and slippage before using estimates.
 
-Market-data and news reads use public endpoints without API keys. The Time
+Market-data and news reads use public endpoints without API keys, unless the
+optional Groww provider below is enabled for India. The Time
 Machine checks complete five-minute intervals against the configured exchange
 calendar, reports missing and late-session coverage, and shortens its replay
 cutoff if fewer than 20 prior sessions support a later close. It never fills
@@ -99,6 +100,48 @@ the five-minute grid. Naive timestamps use the configured market timezone;
 offset timestamps are converted to UTC. The symbol, prices, OHLC ranges,
 volume and duplicate timestamps are validated. The CSV's provenance is
 included in the Time Machine result.
+
+### Optional Groww data (India)
+
+For India, swing and the Time Machine can read candles from Groww's Trade API
+instead of Yahoo. Set `"data_provider": "groww"` in `trader/config.json`
+(default `"yahoo"`; `"groww"` is accepted only with `"market": "IN"`) and put
+a Groww access token in the `GROWW_ACCESS_TOKEN` environment variable:
+
+```powershell
+$env:GROWW_ACCESS_TOKEN = "<token from Groww's Trade API page>"   # this terminal only
+```
+
+```bash
+export GROWW_ACCESS_TOKEN="<token from Groww's Trade API page>"
+```
+
+Keep the token out of `trader/config.json`, chat and git. Groww access tokens
+expire daily at 6:00 AM, so a new one is needed each trading day; a rejected
+token is reported with that reminder and the token itself is never printed.
+Only the read-only `GET /v1/historical/candles` endpoint is called (headers
+`Authorization: Bearer`, `X-API-VERSION: 1.0`, segment `CASH`); no Groww order,
+portfolio or account endpoint is used, and India stays ticket-only.
+
+- Swing requests Groww `1day` candles for daily and weekly mode and `1hour`
+  candles for hourly and 4-hour mode. The Time Machine requests 60 days of
+  `5minute` candles. Long ranges are split at Groww's documented per-request
+  maximum (30 days for 5-minute, 180 days for hourly and daily), with a short
+  pause between requests and one wait-and-retry on HTTP 429.
+- Groww's documentation does not state the candle timezone, whether a candle
+  is labelled by its start or its end, or whether an in-progress candle is
+  returned. Timestamps without an offset are read as exchange-local (IST)
+  candle starts. An intraday candle labelled at or after the session close is
+  refused rather than guessed at, and the usual completeness, calendar and
+  look-ahead checks still apply. Verify the first live results against your
+  broker's chart.
+- Groww symbols are built as `NSE-INFY` or `BSE-RELIANCE` from the configured
+  exchange. Only the NIFTY 50 (`^NSEI` -> `NSE-NIFTY`) and SENSEX (`^BSESN` ->
+  `BSE-SENSEX`) benchmarks are mapped; other sector indices are reported as
+  unavailable in `--sector-rotation`.
+- There is no automatic fall back to Yahoo when Groww fails; the Time Machine
+  still honours an explicit `--fallback-csv`. `--offline` runs never call
+  Groww. The scanner, entry timer and exit tools still read Yahoo.
 
 The Time Machine also compares the fixed historical rule across earlier and
 later chronological periods (the later holdout is divided into sequential
@@ -381,6 +424,11 @@ wash sales likely. Nothing here is tax advice.
   20 sessions and can end before the exchange close. A local CSV is user
   supplied and is not certified for accuracy or timeliness. No second
   independently verified historical market-data provider is bundled.
+- The optional Groww provider follows Groww's published API documentation but
+  has not been checked against live Groww responses in this repository's
+  tests. Groww does not document candle timezone, start/end labelling or
+  delay; its access token must be renewed daily. Only NIFTY 50 and SENSEX are
+  mapped as Groww index symbols.
 - Indian exchange holidays are bundled for 2026 only. For unsupported years,
   session checks fail closed; add future dates from official NSE/BSE notices.
 - The bundled US exchange holiday calendar is verified through 2028; later

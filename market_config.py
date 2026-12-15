@@ -56,6 +56,8 @@ US_EARLY_CLOSES = {
     "2028-11-24": "day after Thanksgiving",
 }
 
+DATA_PROVIDERS = ("yahoo", "groww")
+
 SWING_DEFAULTS = {
     "history_period": "2y",
     "intraday_period": "60d",
@@ -423,6 +425,11 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     if (isinstance(scale, bool) or not isinstance(scale, (int, float))
             or not math.isfinite(scale) or scale <= 0):
         raise MarketConfigError("trade_scoring.orb_breakout_scale_pct must be a positive finite number")
+    provider = profile.get("data_provider", "yahoo")
+    if provider not in DATA_PROVIDERS:
+        raise MarketConfigError("data_provider must be one of: %s" % ", ".join(DATA_PROVIDERS))
+    if provider == "groww" and market != "IN":
+        raise MarketConfigError("data_provider 'groww' is available only for market 'IN'")
     if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
         profile["holiday_calendar_available"] = True
         if "calendar_years" not in overrides:

@@ -19,7 +19,7 @@ REEL_V1 = {"AAPL": 1250, "AXP": 1119, "GOOGL": 823, "KO": 708, "BAC": 600}
 PRICES = {"AAPL": 341.27, "AXP": 309.84, "GOOGL": 353.78, "KO": 90.11, "BAC": 53.96}
 # the contract's v2 config, key for key
 CONTRACT_CFG = {
-    "market": "US",
+    "market": "US", "data_provider": "yahoo",
     "budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 75, "max_open_positions": 3,
     "risk_profile": None, "risk_profiles": {},
     "max_order_usd": 4000, "min_order_usd": 5,

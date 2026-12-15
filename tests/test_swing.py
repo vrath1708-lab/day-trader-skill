@@ -6,10 +6,12 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from _load import load
 
 import market_config
+import market_data
 
 swing = load("trader-swing", "swing")
 
@@ -222,6 +224,64 @@ class SwingTest(unittest.TestCase):
             sectors = sector_document["sector_rotation"]["sectors"]
             self.assertTrue(all(sector["status"] == "unavailable" for sector in sectors))
             self.assertTrue(all("offline data does not include" in sector["error"] for sector in sectors))
+
+    def test_groww_provider_feeds_the_scan_and_yahoo_is_not_called(self):
+        charts = {"INFY": self.daily_series(), "^NSEI": self.daily_series(slope=0.1, start=200)}
+        built = []
+
+        class FakeGroww:
+            def __init__(self, interval, days, config):
+                built.append((interval, days, config.get("data_provider")))
+
+            def fetch(self, symbol):
+                if symbol not in charts:
+                    raise market_data.ProviderError("no documented Groww symbol for index %s" % symbol)
+                chart = charts[symbol]
+                text = json.dumps({"chart": {"result": [{
+                    "meta": {"symbol": symbol}, "timestamp": chart["t"],
+                    "indicators": {"quote": [{"open": chart["o"], "high": chart["h"], "low": chart["l"],
+                                              "close": chart["c"], "volume": chart["v"]}]},
+                }], "error": None}})
+                return market_data.ProviderResult("groww", text, {"provider": "groww"})
+
+        def no_yahoo(*_args, **_kwargs):
+            raise AssertionError("Yahoo must not be called when Groww is configured")
+
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = os.path.join(directory, "config.json")
+            with open(config_path, "w", encoding="utf-8") as stream:
+                json.dump({"market": "IN", "data_provider": "groww",
+                           "swing": {"min_history_bars": 200}}, stream)
+            output = io.StringIO()
+            with mock.patch.object(market_data, "GrowwProvider", FakeGroww), \
+                    mock.patch.object(swing._SCANNER, "yahoo_get", no_yahoo), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                result = swing.main([
+                    "--config", config_path, "--symbols", "INFY", "--as-of", "2026-12-15 17:00",
+                    "--no-write", "--json", "--sector-rotation",
+                ])
+            self.assertEqual(result, 0)
+            document = json.loads(output.getvalue())
+            self.assertEqual(document["source"], "Groww Trade API")
+            self.assertIn("Groww", document["notes"][0])
+            self.assertEqual(document["candidates"][0]["symbol"], "INFY")
+            self.assertIn(("1d", 732, "groww"), built)
+            sectors = document["sector_rotation"]["sectors"]
+            self.assertTrue(all(sector["status"] == "unavailable" for sector in sectors))
+            self.assertTrue(all("no documented Groww symbol" in sector["error"] for sector in sectors))
+
+    def test_groww_errors_become_swing_errors(self):
+        class Down:
+            def __init__(self, *_args):
+                pass
+
+            def fetch(self, _symbol):
+                raise market_data.ProviderError("Groww rejected the access token (HTTP 401)")
+
+        config = market_config.configure({"market": "IN", "data_provider": "groww"})
+        with mock.patch.object(market_data, "GrowwProvider", Down):
+            with self.assertRaisesRegex(swing.SwingError, "HTTP 401"):
+                swing.fetch_chart("INFY", "60m", "6mo", config)
 
     HOURLY_STARTS = [datetime.time(9, 15), datetime.time(10, 15), datetime.time(11, 15),
                      datetime.time(12, 15), datetime.time(13, 15), datetime.time(14, 15),

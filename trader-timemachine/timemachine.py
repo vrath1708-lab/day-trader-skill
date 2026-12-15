@@ -1641,7 +1641,10 @@ def compute(a):
             metadata = result.metadata
         source = "offline"
     else:
-        providers = [YahooChartProvider()]
+        if market_data.selected_provider() == "groww":
+            providers = [market_data.GrowwProvider("5m", 60)]
+        else:
+            providers = [YahooChartProvider()]
         if a.fallback_csv:
             providers.append(market_data.LocalCSVProvider(a.fallback_csv))
         try:

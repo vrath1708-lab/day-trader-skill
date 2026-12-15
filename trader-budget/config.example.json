@@ -1,5 +1,6 @@
 {
   "market": "US",
+  "data_provider": "yahoo",
   "budget": 5000,
   "cash_buffer_pct": 10,
   "max_position_pct": 75,

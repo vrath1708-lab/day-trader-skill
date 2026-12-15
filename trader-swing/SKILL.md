@@ -56,6 +56,14 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
 - Yahoo data is public, unofficial and can be delayed, incomplete or corrected.
   No API key is used. Network retries, host fallback and caching use the
   existing scanner's shared Yahoo helpers.
+- India only: with `"data_provider": "groww"` in the config and a token in the
+  `GROWW_ACCESS_TOKEN` environment variable, charts come from Groww's
+  read-only historical-candles endpoint instead (`1day` for daily/weekly,
+  `1hour` for hourly/4-hour), and the output `source` reads
+  `Groww Trade API`. Groww failures are reported per symbol; there is no
+  automatic Yahoo fallback. Only `^NSEI` and `^BSESN` map to Groww index
+  symbols, so other sector indices show as unavailable. See the README's
+  Groww section for the token, timestamp assumptions and limits.
 - OHLCV arrays must align, prices and volume must be valid, and duplicate
   daily bars or timestamps are rejected. Bars after `--as-of` are removed.
 - Daily bars for the current market date are omitted until the configured
@@ -168,6 +176,9 @@ manual ticket flow remain separate.
 - Weekly levels are derived from supplied chart bars and use ISO weeks.
   Past weeks are not checked against an exchange calendar, so a week with a
   missing daily candle is built from the candles that are present.
+- Groww candle timezone, start/end labelling and delay are not documented by
+  Groww; offset-free times are read as IST candle starts and close-labelled
+  intraday candles are refused.
 - Sector indices use unofficial Yahoo chart symbols. Industry breadth reflects
   only the configured current universe and its available daily data.
 - User-supplied fundamentals are not audited, normalized across accounting
