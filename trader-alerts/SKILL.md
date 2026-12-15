@@ -100,11 +100,14 @@ on weekends and on these holidays, from nyse.com/markets/hours-calendars
 - 2028: Jan 17, Feb 21, Apr 14 (Good Friday), May 29, Jun 19, Jul 4, Sep 4,
   Nov 23, Dec 25. Early close 1:00 p.m. on Jul 3 and Nov 24.
 
-For India, the profile uses 09:15-15:30 Asia/Kolkata and weekdays only; the
-NSE holiday calendar is unavailable and the tool reports that fallback.
-Daylight saving time for US is worked out in the tool, so it needs no time
-zone files and ignores the computer's own zone. For unsupported years it
-says the holiday list is unknown.
+For India, the profile uses 09:15-15:30 Asia/Kolkata and the selected NSE or
+BSE trading calendar. Settlement-only holidays do not close the trading
+session. Muhurat sessions are displayed separately and are not treated as
+regular hours. Only 2026 is currently bundled; an unsupported Indian calendar
+year is reported as unavailable and session checks fail closed. Daylight
+saving time for US is worked out in the tool, so it needs no time zone files
+and ignores the computer's own zone. For unsupported US years it says the
+holiday list is unknown.
 
 ## Steps
 
@@ -157,14 +160,15 @@ live, and never predicts where a price is going.
 
 The shared `trader/config.json` selects `"market": "US"` (default) or
 `"market": "IN"`. India rules use Asia/Kolkata, NSE hours, INR and `.NS`
-Yahoo symbols; time and flat-by alerts use the configured session. See
+Yahoo symbols; set `"exchange": "BSE"` to use BSE's calendar. Time and
+flat-by alerts use the configured session. See
 [README](../README.md#market-selection-and-indian-setup) for setup steps.
 
 ## Known limitations
 
 - Quotes are delayed and unofficial; an alert can miss a move between checks.
-- The default India holiday calendar is unavailable and falls back to
-  weekdays only.
+- Indian exchange calendars are currently bundled only for 2026; missing
+  years fail closed.
 - Stooq is a US-symbol fallback and is not configured for NSE symbols.
 
 ## Safety

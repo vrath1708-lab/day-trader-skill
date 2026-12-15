@@ -7,6 +7,7 @@ import os
 import re
 from typing import Any, Dict, Optional, Tuple
 import market_costs
+from market_calendar_data import INDIA_CALENDARS
 
 MarketProfile = Dict[str, Any]
 
@@ -76,6 +77,9 @@ PROFILES: Dict[str, MarketProfile] = {
         "no_entries_after": "15:30",
         "holidays": US_HOLIDAYS,
         "early_closes": US_EARLY_CLOSES,
+        "settlement_holidays": {},
+        "special_sessions": {},
+        "calendar_sources": {},
         "calendar_years": (2026, 2027, 2028),
         "holiday_calendar_available": True,
     },
@@ -85,6 +89,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "timezone_label": "IST",
         "timezone_name": "India Standard Time",
         "exchange_name": "NSE",
+        "exchange": "NSE",
         "open_time": "09:15",
         "close_time": "15:30",
         "history_close_time": "15:15",
@@ -101,10 +106,13 @@ PROFILES: Dict[str, MarketProfile] = {
         "flatten_minutes_before_close": 15,
         "no_entries_before": "09:30",
         "no_entries_after": "15:00",
-        "holidays": {},
+        "holidays": INDIA_CALENDARS["NSE"]["holidays"],
+        "settlement_holidays": INDIA_CALENDARS["NSE"]["settlement_holidays"],
+        "special_sessions": INDIA_CALENDARS["NSE"]["special_sessions"],
+        "calendar_sources": INDIA_CALENDARS["NSE"]["calendar_sources"],
         "early_closes": {},
-        "calendar_years": (),
-        "holiday_calendar_available": False,
+        "calendar_years": INDIA_CALENDARS["NSE"]["calendar_years"],
+        "holiday_calendar_available": True,
     },
 }
 
@@ -123,6 +131,9 @@ def _validate(profile: MarketProfile) -> MarketProfile:
     market = profile.get("market")
     if market not in PROFILES:
         raise MarketConfigError("market must be exactly 'US' or 'IN', got %r" % market)
+    if market == "IN" and (not isinstance(profile.get("exchange"), str)
+                           or profile.get("exchange") not in INDIA_CALENDARS):
+        raise MarketConfigError("exchange must be exactly 'NSE' or 'BSE' for market 'IN'")
     opening = parse_time(profile.get("open_time"), "open_time")
     closing = parse_time(profile.get("close_time"), "close_time")
     if closing <= opening:
@@ -143,6 +154,10 @@ def _validate(profile: MarketProfile) -> MarketProfile:
         raise MarketConfigError("holidays must be a date-to-name object")
     if not isinstance(profile.get("early_closes"), dict):
         raise MarketConfigError("early_closes must be a date-to-name object")
+    if not isinstance(profile.get("settlement_holidays", {}), dict):
+        raise MarketConfigError("settlement_holidays must be a date-to-name object")
+    if not isinstance(profile.get("special_sessions", {}), dict):
+        raise MarketConfigError("special_sessions must be a date-to-session object")
     return profile
 
 
@@ -155,6 +170,12 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     market = raw.get("market", "US")
     if market not in PROFILES:
         raise MarketConfigError("market must be exactly 'US' or 'IN', got %r" % market)
+    if market == "IN":
+        exchange = raw.get("exchange", PROFILES["IN"]["exchange"])
+        if not isinstance(exchange, str) or exchange not in INDIA_CALENDARS:
+            raise MarketConfigError("exchange must be exactly 'NSE' or 'BSE' for market 'IN'")
+    elif "exchange" in raw:
+        raise MarketConfigError("exchange can only be set when market is 'IN'")
     overrides = dict(raw)
     if market == "IN":
         for key, us_default in (
@@ -165,6 +186,8 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
             if overrides.get(key) == us_default:
                 overrides.pop(key)
     profile = copy.deepcopy(PROFILES[market])
+    if market == "IN":
+        profile.update(copy.deepcopy(INDIA_CALENDARS[exchange]))
     cost_model = overrides.pop("cost_model", None)
     profile.update(overrides)
     if cost_model is not None:
@@ -235,6 +258,9 @@ def calendar_note(day: datetime.date, config: Optional[MarketProfile] = None) ->
     if calendar_known(day, config):
         return ""
     cfg = config or _ACTIVE
+    if cfg["market"] == "IN":
+        return ("%s trading calendar is unavailable for %s; refusing to assume a trading day."
+                % (cfg["exchange"], day.year))
     return ("%s holiday calendar is unavailable for %s; using weekdays only."
             % (cfg["market"], day.year))
 
@@ -243,6 +269,8 @@ def trading_day(day: datetime.date, config: Optional[MarketProfile] = None) -> T
     cfg = config or _ACTIVE
     if day.weekday() >= 5:
         return False, "weekend"
+    if cfg["market"] == "IN" and not calendar_known(day, cfg):
+        return False, calendar_note(day, cfg)
     name = cfg.get("holidays", {}).get(day.isoformat())
     if name:
         return False, "%s holiday: %s" % (cfg.get("exchange_name", cfg["market"]), name)
@@ -264,6 +292,25 @@ def session(day: datetime.date, config: Optional[MarketProfile] = None) -> Optio
 def early_close(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[str]:
     cfg = config or _ACTIVE
     return cfg.get("early_closes", {}).get(day.isoformat())
+
+
+def settlement_holiday(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[str]:
+    cfg = config or _ACTIVE
+    return cfg.get("settlement_holidays", {}).get(day.isoformat())
+
+
+def settlement_only_holiday(day: datetime.date,
+                            config: Optional[MarketProfile] = None) -> Optional[str]:
+    name = settlement_holiday(day, config)
+    if name and trading_day(day, config)[0]:
+        return name
+    return None
+
+
+def special_session(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[Dict[str, Any]]:
+    cfg = config or _ACTIVE
+    session_data = cfg.get("special_sessions", {}).get(day.isoformat())
+    return copy.deepcopy(session_data) if session_data else None
 
 
 def _nth_sunday(year: int, month: int, n: int) -> datetime.date:

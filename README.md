@@ -66,7 +66,17 @@ copying `trader-budget/config.example.json` to `trader/config.json`; US is the
 default and preserves Nasdaq Trader, New York time, USD and US broker flows.
 For India, set `"market": "IN"`. That profile uses Asia/Kolkata, NSE hours
 09:15-15:30, INR, Yahoo's `.NS` suffix and a flatten alert 15 minutes before
-the configured close.
+the configured close. NSE is the default exchange; set `"exchange": "BSE"` to
+select BSE's calendar instead.
+
+The bundled NSE and BSE trading and settlement calendars are verified for
+2026. Settlement-only holidays do not close the regular trading session.
+Muhurat sessions are reported separately and are never treated as normal
+weekday sessions. When an Indian exchange calendar is missing for a year, the
+clock and session checks fail closed instead of assuming weekdays are trading
+days. No 2027 dates are included because no official annual calendar was
+located during the source check; source links and verification dates are in
+[`market_calendar_data.py`](./market_calendar_data.py).
 
 The default India universe is the editable
 [`trader-scanner/nse_nifty50.csv`](trader-scanner/nse_nifty50.csv). To use the
@@ -234,9 +244,8 @@ wash sales likely. Nothing here is tax advice.
 - Yahoo Finance data and RSS feeds are unofficial, may lag, rate-limit, or
   have no items for a particular symbol. India 5-minute history is currently
   capped at 15:15 for Time Machine calculations.
-- India's holiday calendar is unavailable in the default profile, so session
-  checks use weekdays only and display that fallback. Verify NSE holidays and
-  special sessions independently.
+- Indian exchange holidays are bundled for 2026 only. For unsupported years,
+  session checks fail closed; add future dates from official NSE/BSE notices.
 - The bundled US exchange holiday calendar is verified through 2028; later
   years report that the holiday list is unknown. Verify future dates against
   the exchange calendar.

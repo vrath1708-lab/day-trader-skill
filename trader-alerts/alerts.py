@@ -144,8 +144,11 @@ def market_status(now_utc):
     st = {"now_new_york": local.strftime("%Y-%m-%d %H:%M"), "date": d.isoformat(),
           "weekday": local.strftime("%A"), "calendar_known": market_config.calendar_known(d),
           "calendar_note": market_config.calendar_note(d), "open": False, "reason": reason,
-          "early_close": market_config.early_close(d)}
+          "early_close": market_config.early_close(d),
+          "special_session": market_config.special_session(d)}
     s = session(d)
+    if st["special_session"] and not s:
+        st["reason"] = "%s (special session is not regular hours)" % reason
     if s:
         o, c = s
         st["opens"], st["closes"] = o.strftime("%H:%M"), c.strftime("%H:%M")
@@ -555,6 +558,14 @@ def cmd_clock(a):
             print("Next open: %s %s." % (st["next_open"], cfg["timezone_name"]))
         if st.get("calendar_note"):
             print("Calendar note: " + st["calendar_note"])
+        if st.get("special_session"):
+            special = st["special_session"]
+            print("Special session: %s (not regular hours)." % special["name"])
+            if special.get("trading_open") and special.get("trading_close"):
+                print("Special-session trading window: %s to %s." %
+                      (special["trading_open"], special["trading_close"]))
+            if special.get("note"):
+                print(special["note"])
     return 0 if st["open"] else 1
 
 

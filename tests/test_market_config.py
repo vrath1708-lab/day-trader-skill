@@ -13,10 +13,11 @@ class MarketProfiles(unittest.TestCase):
     def tearDown(self):
         market_config.configure({"market": "US"})
 
-    def test_india_profile_and_weekday_fallback(self):
+    def test_india_profile_and_published_calendar(self):
         cfg = market_config.configure({"market": "IN"})
         self.assertEqual((cfg["timezone"], cfg["open_time"], cfg["close_time"]),
                          ("Asia/Kolkata", "09:15", "15:30"))
+        self.assertEqual(cfg["exchange"], "NSE")
         self.assertEqual(cfg["history_close_time"], "15:15")
         self.assertEqual((cfg["currency"], cfg["symbol_suffix"]), ("INR", ".NS"))
         self.assertEqual(market_config.base_symbol("RELIANCE.NS", cfg), "RELIANCE")
@@ -24,9 +25,62 @@ class MarketProfiles(unittest.TestCase):
             market_config.base_symbol("", cfg)
         self.assertEqual(cfg["flat_by"], "15:15")
         self.assertIsNone(market_config.session(datetime.date(2026, 12, 19), cfg))
+        self.assertFalse(market_config.trading_day(datetime.date(2026, 1, 15), cfg)[0])
         ok, reason = market_config.trading_day(datetime.date(2026, 12, 15), cfg)
         self.assertTrue(ok)
-        self.assertIn("using weekdays only", reason)
+        self.assertEqual(reason, "")
+
+    def test_exchange_specific_settlement_and_special_session_calendars(self):
+        expected_trading_days = {
+            "2026-01-15", "2026-01-26", "2026-03-03", "2026-03-26",
+            "2026-03-31", "2026-04-03", "2026-04-14", "2026-05-01",
+            "2026-05-28", "2026-06-26", "2026-09-14", "2026-10-02",
+            "2026-10-20", "2026-11-10", "2026-11-24", "2026-12-25",
+        }
+        expected_settlement_only_dates = {
+            "2026-02-15", "2026-02-19", "2026-03-19", "2026-03-21",
+            "2026-04-01", "2026-08-15", "2026-08-26", "2026-11-08",
+        }
+        settlement_only_days = (
+            datetime.date(2026, 2, 19),
+            datetime.date(2026, 3, 19),
+            datetime.date(2026, 4, 1),
+            datetime.date(2026, 8, 26),
+        )
+        special_day = datetime.date(2026, 11, 8)
+        for exchange in ("NSE", "BSE"):
+            cfg = market_config.configure({"market": "IN", "exchange": exchange})
+            self.assertEqual(cfg["exchange_name"], exchange)
+            self.assertEqual(set(cfg["holidays"]), expected_trading_days)
+            self.assertEqual(set(cfg["settlement_holidays"]) - expected_trading_days,
+                             expected_settlement_only_dates)
+            self.assertFalse(market_config.trading_day(datetime.date(2026, 1, 15), cfg)[0])
+            for settlement_only in settlement_only_days:
+                self.assertTrue(market_config.trading_day(settlement_only, cfg)[0])
+                self.assertTrue(market_config.settlement_holiday(settlement_only, cfg))
+                self.assertEqual(market_config.settlement_only_holiday(settlement_only, cfg),
+                                 market_config.settlement_holiday(settlement_only, cfg))
+            self.assertFalse(market_config.trading_day(special_day, cfg)[0])
+            self.assertIsNone(market_config.session(special_day, cfg))
+            self.assertEqual(market_config.special_session(special_day, cfg)["name"],
+                             "Diwali Muhurat Trading")
+        nse = market_config.configure({"market": "IN", "exchange": "NSE"})
+        bse = market_config.configure({"market": "IN", "exchange": "BSE"})
+        self.assertEqual(market_config.special_session(special_day, nse)["trading_open"], "14:20")
+        self.assertEqual(market_config.special_session(special_day, bse)["trading_close"], "15:30")
+
+    def test_unknown_indian_calendar_year_fails_closed(self):
+        cfg = market_config.configure({"market": "IN"})
+        day = datetime.date(2027, 1, 4)
+        self.assertFalse(market_config.calendar_known(day, cfg))
+        ok, reason = market_config.trading_day(day, cfg)
+        self.assertFalse(ok)
+        self.assertIn("refusing to assume a trading day", reason)
+        self.assertIsNone(market_config.session(day, cfg))
+        status = alerts.market_status(market_config.to_utc(
+            datetime.datetime(2027, 1, 4, 10, 0), cfg))
+        self.assertFalse(status["open"])
+        self.assertIn("refusing to assume a trading day", status["calendar_note"])
 
     def test_switching_an_existing_us_example_config_uses_india_defaults(self):
         cfg = market_config.configure({
@@ -108,6 +162,14 @@ class MarketProfiles(unittest.TestCase):
         self.assertEqual(alerts.market_status(market_config.to_utc(weekend, cfg))["reason"],
                          "weekend")
 
+    def test_alert_clock_marks_special_session_as_non_regular(self):
+        cfg = market_config.configure({"market": "IN"})
+        local = datetime.datetime(2026, 11, 8, 14, 30)
+        status = alerts.market_status(market_config.to_utc(local, cfg))
+        self.assertFalse(status["open"])
+        self.assertIn("special session is not regular hours", status["reason"])
+        self.assertEqual(status["special_session"]["name"], "Diwali Muhurat Trading")
+
     def test_configurable_flatten_offset_and_currency_format(self):
         cfg = market_config.configure({
             "market": "IN",
@@ -127,6 +189,10 @@ class MarketProfiles(unittest.TestCase):
             market_config.configure({"market": "UK"})
         with self.assertRaises(market_config.MarketConfigError):
             market_config.configure({"market": "IN", "open_time": "9:15"})
+        with self.assertRaises(market_config.MarketConfigError):
+            market_config.configure({"market": "IN", "exchange": "MCX"})
+        with self.assertRaises(market_config.MarketConfigError):
+            market_config.configure({"market": "IN", "exchange": []})
 
 
 if __name__ == "__main__":
