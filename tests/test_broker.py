@@ -320,6 +320,21 @@ class Flow(unittest.TestCase):
         self.assertIn("after you approve it there", text)
         self.assertNotIn("place_stock_order", text)
 
+    def test_live_config_blocks_ticket_and_approval_even_after_pass(self):
+        self.run_risk()
+        with open(self.cfg) as fh:
+            config = json.load(fh)
+        config["paper"] = False
+        with open(self.cfg, "w") as fh:
+            json.dump(config, fh)
+
+        code, text, _ = run(self.args("show", "--index", "1"))
+        self.assertEqual(code, 1)
+        self.assertIn("BLOCKED: live order transmission is disabled", text)
+        code, _, err = run(self.args("approve", "--index", "1", "--reply", "yes"))
+        self.assertEqual(code, 1)
+        self.assertIn("live order transmission is disabled", err)
+
     def test_fill_sell_relieves_the_oldest_lot(self):
         pf = {"cash": 0, "positions": [{"ticker": "KO", "shares": 3, "lots": [
             {"id": "KO-1", "date": "2025-01-02", "shares": 2, "cost": 120.0},

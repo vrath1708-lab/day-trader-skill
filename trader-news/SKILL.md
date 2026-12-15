@@ -107,8 +107,23 @@ ticker has no news, say so rather than padding the brief.
 - Never hammers a server: one request per feed per ticker, a pause between
   calls, and SEC's 10 requests a second limit stays far away.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. In India, use bare NSE symbols such as `INFY`; Yahoo gets
+the `.NS` suffix automatically. SEC filings are skipped and the public NSE
+announcements feed is used. See
+[README](../README.md#market-selection-and-indian-setup) for setup steps.
+
+## Known limitations
+
+- Yahoo RSS can be empty for an individual NSE symbol.
+- NSE announcements do not include symbols; company names are matched against
+  the configured universe CSV, so some notices may remain unmatched.
+- BSE announcements are not configured. The analyst's SEC source is US-only.
+
 ## Safety
 
 Education and tooling, not financial advice. This skill only reads and
-reports. Nothing places an order except `/trader-broker`, after
-`/trader-risk` passes and the user types an explicit yes for that order.
+reports. No live order may be sent; the US broker workflow is paper-only and
+blocks orders when `"paper": false`.

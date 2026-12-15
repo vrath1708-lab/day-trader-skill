@@ -90,6 +90,17 @@ class Filings(unittest.TestCase):
         self.assertEqual(e["exhibit"], "https://www.sec.gov/Archives/edgar/data/320193/"
                                        "000032019326000018/a8-kex991q3202606272026.htm")
 
+    def test_latest_earnings_index_failure_is_reported(self):
+        with open(os.path.join(DIR, "submissions-CIK0000320193.json")) as fh:
+            sub = json.load(fh)
+
+        class MissingIndexFetcher(object):
+            def json(self, url, name):
+                raise facts.FactsError("offline: no index fixture")
+
+        result = facts.latest_filings(sub, "0000320193", MissingIndexFetcher())
+        self.assertEqual(result["earnings_8k"]["index_error"], "offline: no index fixture")
+
     def test_exhibit_names_seen_on_edgar(self):
         pick = facts.exhibit_name
         self.assertEqual(pick(["axp-20260724.htm", "q226exhibit991.htm", "q226exhibit992.htm",

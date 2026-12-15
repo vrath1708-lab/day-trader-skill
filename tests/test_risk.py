@@ -528,9 +528,10 @@ class V1Checks(unittest.TestCase):
         declined = {"orders": [{"symbol": "KO", "side": "buy", "status": "declined", "at": V1_TODAY + "T10:00:00"}]}
         self.assertEqual(verdicts(check.check([buy("KO", 100)], v1(), state=declined, today=V1_TODAY)), ["PASS"])
 
-    def test_live_account_warns(self):
+    def test_live_account_orders_are_blocked(self):
         res = check.check([buy("KO", 100)], v1(paper=False), today=V1_TODAY)
-        self.assertIn("LIVE", res["warnings"][0])
+        self.assertEqual(verdicts(res), ["BLOCK"])
+        self.assertIn("live order transmission is disabled", reasons(res))
 
 
 class Cli(unittest.TestCase):

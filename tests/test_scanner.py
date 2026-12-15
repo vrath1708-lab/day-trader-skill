@@ -16,6 +16,7 @@ SDIR = os.path.join(FIX, "trader-scanner")
 WALL = os.path.join(SDIR, "wall5m-2026-10-19.json.gz")       # 234 real 5-min charts, Oct 19 2026
 DAILY = os.path.join(SDIR, "daily-spark-2026-10-19.json")    # 19 real daily charts as one spark answer
 LIVE = os.path.join(SDIR, "spark-3mo-live-2026-10-20.json")  # a real 20-symbol spark answer
+NSE_CHART = os.path.join(FIX, "trader-india", "INFY.NS-60d5m.json.gz")
 SYMDIR = os.path.join(SDIR, "symdir")                        # trimmed Nasdaq Trader files of Oct 19
 SPARK5 = os.path.join(SDIR, "spark-5m-live-2026-10-20-1001.json")  # real, fetched 10:01:47 AM ET Oct 20
 TSLA5 = os.path.join(SDIR, "TSLA-5m-live-2026-10-20-1001.json")    # real v8, fetched with it
@@ -362,6 +363,24 @@ class Orb(unittest.TestCase):
                              (103, 99, 3, "9:35 AM"))
         finally:
             scan.market_config.configure(old)
+
+    def test_real_nse_chart_fixture_uses_bare_market_symbol(self):
+        old = scan.market_config.current()
+        try:
+            scan.market_config.configure({"market": "IN"})
+            data, errors = scan.load_offline(NSE_CHART)
+            now = scan.parse_now("2026-12-15 11:35")
+            day, cutoff = scan.orb_window(now, None, 15, DT.strptime("15:00", "%H:%M").time())
+            hits, counts, failed = scan.scan_orb(
+                data, ["INFY"], day, cutoff, 15)
+        finally:
+            scan.market_config.configure(old)
+        self.assertEqual(errors, {})
+        self.assertEqual(failed, {})
+        self.assertEqual(counts["scanned"], 1)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["symbol"], "INFY")
+        self.assertEqual(hits[0]["at"], "11:30 AM")
 
     def test_the_reel_scan_at_1015(self):
         hits, counts, failed = self.scan_at("2026-10-19 10:15")

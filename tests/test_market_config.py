@@ -19,6 +19,9 @@ class MarketProfiles(unittest.TestCase):
                          ("Asia/Kolkata", "09:15", "15:30"))
         self.assertEqual(cfg["history_close_time"], "15:15")
         self.assertEqual((cfg["currency"], cfg["symbol_suffix"]), ("INR", ".NS"))
+        self.assertEqual(market_config.base_symbol("RELIANCE.NS", cfg), "RELIANCE")
+        with self.assertRaises(market_config.MarketConfigError):
+            market_config.base_symbol("", cfg)
         self.assertEqual(cfg["flat_by"], "15:15")
         self.assertIsNone(market_config.session(datetime.date(2026, 12, 19), cfg))
         ok, reason = market_config.trading_day(datetime.date(2026, 12, 15), cfg)

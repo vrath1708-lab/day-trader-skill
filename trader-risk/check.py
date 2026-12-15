@@ -72,6 +72,8 @@ import sys
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 
 DEFAULTS = {
@@ -417,12 +419,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     seen = set()
     results = []
     batch_entries, batch_loss = 0, 0.0
-    if not c.get("paper", True):
-        if profile["market"] == "IN":
-            top_warn.append("paper is false, but the India adapter only generates a manual ticket and "
-                            "cannot transmit an order")
-        else:
-            top_warn.append("LIVE account (\"paper\": false): these orders use real money")
+    paper_only = c.get("paper", True) is not True
+    if paper_only and profile["market"] == "US":
+        top_warn.append("Live order transmission is disabled; set paper to true before checking US orders.")
     if c.get("pdt_guard") and profile["market"] == "IN":
         top_warn.append("pdt_guard is ignored for market=IN; the US pattern day trader rule does not apply")
     top_warn.extend(win_warns)
@@ -451,6 +450,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         legs = o.get("take_profit_limit_price") is not None or o.get("stop_loss_stop_price") is not None
         bracket = oc == "bracket" or (not oc and legs)
         value = None
+
+        if paper_only and profile["market"] == "US":
+            reasons.append("safety: live order transmission is disabled; set paper to true")
 
         # format
         if not sym:
@@ -807,7 +809,7 @@ def load_prices(pdoc):
     return out, times
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Check proposed orders against your limits (trader-risk).")
     ap.add_argument("--orders", default="trader/orders.json")
     ap.add_argument("--config", default="trader/config.json")

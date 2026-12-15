@@ -57,6 +57,8 @@ import xml.etree.ElementTree as ET
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline"
@@ -583,7 +585,7 @@ def _json_ready(items):
     return out
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--tickers", nargs="*", help="default: watchlist + plan + portfolio")
     ap.add_argument("--portfolio", default="trader/portfolio.json")

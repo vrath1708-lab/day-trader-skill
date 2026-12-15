@@ -120,8 +120,21 @@ so the summary read that 10-Q directly.
 - Never calls SEC without the User-Agent, and stays well under 10 requests a
   second.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. This analyst is US-only; with India selected it prints an
+unavailable message and makes no SEC request. No NSE/BSE fundamental source
+is configured. See [README](../README.md#market-selection-and-indian-setup)
+for the shared setup steps.
+
+## Known limitations
+
+- SEC XBRL coverage and filing tags vary by company and may lag a filing.
+- NSE/BSE financial filings are not fetched or analyzed.
+
 ## Safety
 
 Education and tooling, not financial advice. This skill only reads filings.
-Nothing places an order except `/trader-broker`, after `/trader-risk` passes
-and the user types an explicit yes for that order.
+No live order may be sent; the US broker workflow is paper-only and blocks
+orders when `"paper": false`.

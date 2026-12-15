@@ -27,6 +27,7 @@ entry = load("trader-entry", "entry")
 EDIR = os.path.join(FIX, "trader-entry")
 TSLA = os.path.join(EDIR, "TSLA-2026-10-19-5m.json")
 DEMO = os.path.join(EDIR, "DEMO-1m-synthetic.json")
+NSE_CHART = os.path.join(FIX, "trader-india", "INFY.NS-60d5m.json.gz")
 OPEN_TS = 1792416600       # 2026-10-19 09:30 EDT
 DT = datetime.datetime
 
@@ -144,6 +145,20 @@ class TheReel(unittest.TestCase):
 
 
 class Rules(unittest.TestCase):
+    def test_real_nse_chart_fixture_keeps_broker_symbol_bare(self):
+        old = entry.market_config.current()
+        try:
+            entry.market_config.configure({"market": "IN"})
+            parsed = entry.get_chart("INFY", "5m", offline=NSE_CHART)
+            now_utc = entry.eastern_to_utc(DT(2026, 12, 15, 11, 35))
+            result = entry.evaluate(parsed, now_utc, cfg={"market": "IN"})
+        finally:
+            entry.market_config.configure(old)
+        self.assertEqual(parsed["symbol"], "INFY")
+        self.assertEqual(result["symbol"], "INFY")
+        self.assertEqual((result["trigger"]["bar_start"], result["trigger"]["time"], result["trigger"]["price"]),
+                         ("11:25", "11:30 AM", 1185.0))
+
     def test_indian_entry_range_and_trigger_use_0915_open(self):
         old = entry.market_config.current()
         try:

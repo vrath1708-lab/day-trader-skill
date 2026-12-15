@@ -87,6 +87,8 @@ import urllib.request
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 import market_cache
 
@@ -216,17 +218,21 @@ def yahoo_get(path):
             except market_cache.CacheError as e:
                 raise ScanError(str(e))
             except urllib.error.HTTPError as e:
-                last = "HTTP %d" % e.code
+                code = e.code
+                last = "HTTP %d" % code
                 try:
-                    body = e.read().decode("utf-8", "replace") if 400 <= e.code < 500 and e.code != 429 else ""
-                except Exception:
-                    body = ""
+                    body = e.read().decode("utf-8", "replace") if 400 <= code < 500 and code != 429 else ""
+                except OSError as exc:
+                    raise ScanError("could not read Yahoo's HTTP %d response: %s" % (code, exc))
                 finally:
-                    e.close()
-                if e.code == 429:
+                    try:
+                        e.close()
+                    except OSError as exc:
+                        raise ScanError("could not close Yahoo's HTTP %d response: %s" % (code, exc))
+                if code == 429:
                     saw_429 = True
                     continue
-                if e.code >= 500:
+                if code >= 500:
                     continue
                 if body.strip().startswith("{"):
                     return body  # Yahoo's JSON error ("No data found"), parsed by the caller
@@ -330,7 +336,7 @@ def _absorb(doc, name_hint, data, errors):
                 sym = (doc["chart"].get("result") or [{}])[0]["meta"]["symbol"]
             except (AttributeError, KeyError, TypeError, IndexError):
                 raise ScanError("an offline v8 chart without a symbol: name the file <TICKER>.json")
-        sym = sym.upper().replace("-", ".")
+        sym = market_config.base_symbol(sym.upper().replace("-", "."))
         try:
             data[sym] = parse_chart(doc, sym)
         except ScanError as e:
@@ -1060,7 +1066,7 @@ def _p(x):
     return "{:,.2f}".format(x)
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Chart Scanner (trader-scanner): daily setups and opening-range breakouts.")
     sub = ap.add_subparsers(dest="cmd")
 

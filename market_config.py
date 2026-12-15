@@ -5,7 +5,10 @@ import datetime
 import json
 import os
 import re
+from typing import Any, Dict, Optional, Tuple
 import market_costs
+
+MarketProfile = Dict[str, Any]
 
 
 class MarketConfigError(ValueError):
@@ -40,7 +43,7 @@ US_EARLY_CLOSES = {
     "2027-11-26": "day after Thanksgiving",
 }
 
-PROFILES = {
+PROFILES: Dict[str, MarketProfile] = {
     "US": {
         "market": "US",
         "timezone": "America/New_York",
@@ -94,18 +97,18 @@ PROFILES = {
     },
 }
 
-_ACTIVE = copy.deepcopy(PROFILES["US"])
+_ACTIVE: MarketProfile = copy.deepcopy(PROFILES["US"])
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
-def parse_time(value, name="time"):
+def parse_time(value: Any, name: str = "time") -> datetime.time:
     match = _HHMM.match(str(value or ""))
     if not match:
         raise MarketConfigError("%s must be a 24-hour time like 09:15" % name)
     return datetime.time(int(match.group(1)), int(match.group(2)))
 
 
-def _validate(profile):
+def _validate(profile: MarketProfile) -> MarketProfile:
     market = profile.get("market")
     if market not in PROFILES:
         raise MarketConfigError("market must be exactly 'US' or 'IN', got %r" % market)
@@ -132,7 +135,7 @@ def _validate(profile):
     return profile
 
 
-def configure(values=None):
+def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     """Activate a profile merged with the user's shared trader/config.json values."""
     global _ACTIVE
     raw = values or {}
@@ -184,7 +187,7 @@ def configure(values=None):
     return copy.deepcopy(profile)
 
 
-def load_config(path="trader/config.json"):
+def load_config(path: Optional[str] = "trader/config.json") -> MarketProfile:
     """Load the shared runtime config, using US defaults when the file is absent."""
     values = {}
     if path and os.path.exists(path):
@@ -200,11 +203,11 @@ def load_config(path="trader/config.json"):
     return configure(values)
 
 
-def current():
+def current() -> MarketProfile:
     return copy.deepcopy(_ACTIVE)
 
 
-def session_minutes(config=None):
+def session_minutes(config: Optional[MarketProfile] = None) -> int:
     cfg = config or _ACTIVE
     opening = parse_time(cfg["open_time"], "open_time")
     closing = parse_time(cfg["close_time"], "close_time")
@@ -212,12 +215,12 @@ def session_minutes(config=None):
                 - datetime.datetime.combine(datetime.date(2000, 1, 1), opening)).total_seconds() // 60)
 
 
-def calendar_known(day, config=None):
+def calendar_known(day: datetime.date, config: Optional[MarketProfile] = None) -> bool:
     cfg = config or _ACTIVE
     return day.year in cfg.get("calendar_years", ())
 
 
-def calendar_note(day, config=None):
+def calendar_note(day: datetime.date, config: Optional[MarketProfile] = None) -> str:
     if calendar_known(day, config):
         return ""
     cfg = config or _ACTIVE
@@ -225,7 +228,7 @@ def calendar_note(day, config=None):
             % (cfg["market"], day.year))
 
 
-def trading_day(day, config=None):
+def trading_day(day: datetime.date, config: Optional[MarketProfile] = None) -> Tuple[bool, str]:
     cfg = config or _ACTIVE
     if day.weekday() >= 5:
         return False, "weekend"
@@ -235,7 +238,7 @@ def trading_day(day, config=None):
     return True, calendar_note(day, cfg)
 
 
-def session(day, config=None):
+def session(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[Tuple[datetime.time, datetime.time]]:
     cfg = config or _ACTIVE
     if not trading_day(day, cfg)[0]:
         return None
@@ -247,18 +250,18 @@ def session(day, config=None):
     return opening, closing
 
 
-def early_close(day, config=None):
+def early_close(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[str]:
     cfg = config or _ACTIVE
     return cfg.get("early_closes", {}).get(day.isoformat())
 
 
-def _nth_sunday(year, month, n):
+def _nth_sunday(year: int, month: int, n: int) -> datetime.date:
     day = datetime.date(year, month, 1)
     day += datetime.timedelta(days=(6 - day.weekday()) % 7)
     return day + datetime.timedelta(weeks=n - 1)
 
 
-def utc_offset_hours(utc, config=None):
+def utc_offset_hours(utc: datetime.datetime, config: Optional[MarketProfile] = None) -> float:
     cfg = config or _ACTIVE
     if cfg["market"] == "IN":
         return 5.5
@@ -269,13 +272,13 @@ def utc_offset_hours(utc, config=None):
     return -4 if starts <= naive < ends else -5
 
 
-def to_local(utc, config=None):
+def to_local(utc: datetime.datetime, config: Optional[MarketProfile] = None) -> datetime.datetime:
     if utc.tzinfo is not None:
         utc = utc.astimezone(datetime.timezone.utc).replace(tzinfo=None)
     return utc + datetime.timedelta(hours=utc_offset_hours(utc, config))
 
 
-def utc_offset(utc, config=None):
+def utc_offset(utc: datetime.datetime, config: Optional[MarketProfile] = None) -> datetime.timedelta:
     return datetime.timedelta(hours=utc_offset_hours(utc, config))
 
 
@@ -292,7 +295,7 @@ def to_utc(local, config=None):
     return local + datetime.timedelta(hours=5)
 
 
-def yahoo_symbol(symbol, config=None):
+def yahoo_symbol(symbol: str, config: Optional[MarketProfile] = None) -> str:
     cfg = config or _ACTIVE
     symbol = str(symbol).upper()
     suffix = cfg.get("symbol_suffix", "")
@@ -301,7 +304,21 @@ def yahoo_symbol(symbol, config=None):
     return symbol.replace(".", "-")
 
 
-def format_money(value, config=None, decimals=2, trim_zeros=False):
+def base_symbol(symbol: str, config: Optional[MarketProfile] = None) -> str:
+    """Return a market's canonical symbol without its data-source suffix."""
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise MarketConfigError("symbol must be a non-empty string")
+    cfg = config or _ACTIVE
+    symbol = symbol.strip().upper()
+    suffix = cfg.get("symbol_suffix", "").upper()
+    result = symbol[:-len(suffix)] if suffix and symbol.endswith(suffix) else symbol
+    if not result:
+        raise MarketConfigError("symbol must include a ticker before its market suffix")
+    return result
+
+
+def format_money(value: float, config: Optional[MarketProfile] = None, decimals: int = 2,
+                 trim_zeros: bool = False) -> str:
     cfg = config or _ACTIVE
     amount = float(value)
     text = ("{:,.%df}" % decimals).format(amount)

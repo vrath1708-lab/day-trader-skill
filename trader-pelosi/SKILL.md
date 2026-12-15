@@ -145,16 +145,29 @@ does not click it or automate it. The route:
 - Never places an order, and never copies options trades.
 - Never automates the Senate agreement or any login.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. This skill is limited to US Congressional disclosures; in
+India mode it prints an unavailable message and makes no House or Senate
+requests. See [README](../README.md#market-selection-and-indian-setup) for
+the shared setup steps.
+
+## Known limitations
+
+- Congressional reports are delayed disclosures, often weeks after a trade;
+  they are not current trade signals.
+- No Indian political disclosure source is configured.
+
 ## Safety
 
 - Education and tooling, not financial advice. Nothing in this pack is a
   recommendation to buy or sell anything.
-- Paper trading by default (`"paper": true` in `trader/config.json`).
-- Nothing places an order except `/trader-broker`, and only after
-  `/trader-risk` passes AND the user types an explicit yes for that order in
-  the chat, AND the brokerage tool is set to "Needs approval" in Claude
-  (Customize > Connectors > tool permissions) so Claude's own "Allow once /
-  Deny" card appears too. Never "Always allow" an order tool.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
+- No live order may be sent. US orders are paper-only, blocked when
+  `"paper": false`, and require `/trader-risk` PASS, the user's explicit yes
+  and Claude's "Allow once / Deny" card. Never "Always allow" an order tool.
 - No options, margin, shorting or leverage unless the config allows it and
   the user confirms.
 - Congressional trades are PUBLIC disclosures filed up to 45 days after the

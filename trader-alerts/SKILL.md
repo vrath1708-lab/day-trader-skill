@@ -4,10 +4,10 @@ description: >-
   Price Alerts. Rings when a price, a stop or the opening bell hits. Turns
   the trade plan into three alerts in one go (the stop, the target and "flat
   by close" at your flat-by time), plus above / below / stop / target levels,
-  percent moves from the previous close, any time of day, and the NYSE
-  opening bell, each ringing once so you are not spammed. Knows NYSE hours
-  with the 2026 and 2027 holidays and 1:00 p.m. early closes, works out New
-  York time itself, fetches free delayed quotes (Yahoo chart JSON, Stooq
+  percent moves from the previous close, any time of day, and the configured
+  market's opening bell, each ringing once so you are not spammed. Uses the
+  shared US or India session profile and timezone, fetches free delayed quotes
+  (Yahoo chart JSON, Stooq
   CSV) one ticker at a time, and writes trader/prices.json for sizing and the
   risk check. Use when the user says "alert me when", "tell me if TSLA hits",
   "watch my stop", "watch my trade", "remind me to close by 3:55", "is the
@@ -27,7 +27,7 @@ user what happened and when it is time to be flat.
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" clock                          # NYSE open or closed, next open
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" clock                          # selected market open or closed, next open
 python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --from-plan                # stop, target, flat by close from trader/plan.json
 python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --opening-bell
 python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol TSLA --stop 358.32
@@ -41,7 +41,7 @@ python3 "${CLAUDE_SKILL_DIR}/alerts.py" list
 python3 "${CLAUDE_SKILL_DIR}/alerts.py" reset tsla-plan-stop
 ```
 
-`--now "2026-10-19 15:55"` pins the clock (New York time); `--offline DIR`
+`--now "2026-10-19 15:55"` pins the clock (configured market-local time); `--offline DIR`
 reads saved quote files instead of the network.
 
 ## What it reads and writes
@@ -61,10 +61,10 @@ reads saved quote files instead of the network.
 | `above` / `target` | price at or above `price` | after `reset`, or on its own if `"rearm": true` and the price fell back |
 | `below` / `stop` | price at or below `price` | same |
 | `pct_move` | moved `pct` percent from the previous close (or `ref`), optional `direction` up or down | once per day at most |
-| `time` | the New York clock passed `at` ("15:55") on a trading day | once per trading day |
-| `opening_bell` | the NYSE is open | once per trading day |
+| `time` | the configured market clock passed `at` on a trading day | once per trading day |
+| `opening_bell` | the selected exchange is open | once per trading day |
 
-A rule with `"date"` is watched on that New York date only; `--from-plan`
+A rule with `"date"` is watched on that market-local date only; `--from-plan`
 rules carry the plan's date, so yesterday's stop never rings today. A `time`
 rule with `"before_close": true` moves 3 hours earlier on a 1:00 p.m. early
 close, so "flat by close" at 15:55 rings at 12:55 on those days.
@@ -85,10 +85,11 @@ close, so "flat by close" at 15:55 rings at 12:55 on those days.
   `get_stock_snapshot`, IBKR `get_price_snapshot`) and write it into
   `trader/prices.json` as `{"as_of": "...Z", "prices": {"TSLA": 366.48}}`.
 
-## The NYSE clock
+## The market clock
 
-Regular session 9:30 a.m. to 4:00 p.m. New York time, closed on weekends and
-on these holidays, from nyse.com/markets/hours-calendars (read 2026-10-13):
+For US, the regular session is 9:30 a.m. to 4:00 p.m. New York time, closed
+on weekends and on these holidays, from nyse.com/markets/hours-calendars
+(read 2026-10-13):
 
 - 2026: Jan 1, Jan 19, Feb 16, Apr 3 (Good Friday), May 25, Jun 19, Jul 3
   (Independence Day observed), Sep 7, Nov 26, Dec 25. Early close 1:00 p.m. on
@@ -97,9 +98,11 @@ on these holidays, from nyse.com/markets/hours-calendars (read 2026-10-13):
   (Juneteenth observed), Jul 5 (Independence Day observed), Sep 6, Nov 25,
   Dec 24 (Christmas observed). Early close 1:00 p.m. on Nov 26.
 
-Daylight saving time is worked out in the tool, so it needs no time zone
-files and ignores the computer's own zone. For any other year it says the
-holiday list is unknown.
+For India, the profile uses 09:15-15:30 Asia/Kolkata and weekdays only; the
+NSE holiday calendar is unavailable and the tool reports that fallback.
+Daylight saving time for US is worked out in the tool, so it needs no time
+zone files and ignores the computer's own zone. For unsupported years it
+says the holiday list is unknown.
 
 ## Steps
 
@@ -148,10 +151,25 @@ watched; with `add --opening-bell`, the bell rings at 9:30.
 It never places, cancels or changes an order, never claims a quote is
 live, and never predicts where a price is going.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. India rules use Asia/Kolkata, NSE hours, INR and `.NS`
+Yahoo symbols; time and flat-by alerts use the configured session. See
+[README](../README.md#market-selection-and-indian-setup) for setup steps.
+
+## Known limitations
+
+- Quotes are delayed and unofficial; an alert can miss a move between checks.
+- The default India holiday calendar is unavailable and falls back to
+  weekdays only.
+- Stooq is a US-symbol fallback and is not configured for NSE symbols.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
   user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"

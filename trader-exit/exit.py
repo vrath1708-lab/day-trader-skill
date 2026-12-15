@@ -53,6 +53,8 @@ from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 import market_cache
 
@@ -332,10 +334,13 @@ def yahoo_get(path):
                 try:
                     if code == 404:     # Yahoo says why in the body: an unknown ticker
                         body = e.read().decode("utf-8", "replace")
-                except Exception:
-                    body = None
+                except OSError as exc:
+                    raise PlanError("could not read Yahoo's HTTP 404 response: %s" % exc)
                 finally:
-                    e.close()
+                    try:
+                        e.close()
+                    except OSError as exc:
+                        raise PlanError("could not close Yahoo's HTTP %d response: %s" % (code, exc))
                 if code == 404:
                     if body:
                         return body
@@ -588,12 +593,11 @@ def build_plan(a, now_utc):
     if flat_note:
         warnings.append("Flat-by %s: %s." % (flat_by, flat_note))
     mrr = cfg.get("min_reward_risk")
-    try:
-        if mrr is not None and c["reward_risk"] < D(mrr):
+    if mrr is not None:
+        min_reward_risk = D(mrr)
+        if c["reward_risk"] < min_reward_risk:
             warnings.append("Reward:risk %s is under your min_reward_risk %s in the config: trader-risk checks that."
-                            % (ratio(c["reward_risk"]), num(D(mrr))))
-    except PlanError:
-        pass
+                            % (ratio(c["reward_risk"]), num(min_reward_risk)))
     today = to_eastern(now_utc).date()
     if day != today:
         warnings.append("This plan is for %s, not today (%s)." % (day.isoformat(), today.isoformat()))
@@ -671,7 +675,7 @@ def cmd_show(a):
     return 0
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Exit Planner (trader-exit): the stop and target before the entry.")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("plan", help="set the stop and target")

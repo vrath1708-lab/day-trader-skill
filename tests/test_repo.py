@@ -11,6 +11,8 @@ SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trade
           "trader-pelosi"]
 ABOUT = ("11 Claude skills for day trading: scan thousands of charts, track breaking news, time every "
          "entry and exit, and replay every outcome before you risk a dollar.")
+README_ABOUT = ("11 Claude skills for day trading US markets or NSE-first Indian markets: scan charts, "
+                "track news, time entries and exits, and replay outcomes before you risk money.")
 # skills on the way to an order carry the safety block
 ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine", "trader-budget",
               "trader-pelosi", "trader-risk", "trader-broker", "trader-alerts"]
@@ -41,7 +43,7 @@ class Repo(unittest.TestCase):
     def test_root_matches_the_reel(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__")
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
-                                       "market_costs.py", "tests"] + SKILLS))
+                                       "market_costs.py", "scripts", "tests"] + SKILLS))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
@@ -73,7 +75,7 @@ class Repo(unittest.TestCase):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = " ".join(fh.read().split())
         self.assertTrue(readme.startswith("# The Day Trader skill"))
-        for line in (ABOUT,
+        for line in (README_ABOUT,
                      "https://github.com/Jakeschincariol/day-trader-skill install skill",
                      "/plugin marketplace add Jakeschincariol/day-trader-skill",
                      "/plugin install day-trader-skill@day-trader-skill",

@@ -83,6 +83,8 @@ import urllib.request
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 import market_cache
 import market_costs
@@ -248,8 +250,8 @@ def fetch_chart(sym):
                 last = e.code
                 try:
                     e.close()
-                except Exception:
-                    pass
+                except OSError as exc:
+                    raise TMError("could not close Yahoo's HTTP %d response: %s" % (e.code, exc))
                 if e.code == 429 and attempt == 0:
                     _sleep(BACKOFF)
                     continue
@@ -1044,7 +1046,7 @@ def cmd_chart(a):
     return 0
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Time Machine: replay a planned day trade (trader-timemachine).")
     sub = ap.add_subparsers(dest="cmd")
 

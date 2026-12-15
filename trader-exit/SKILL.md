@@ -34,8 +34,8 @@ python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --symbol TSLA --entry 364.18 --or-hig
 python3 "${CLAUDE_SKILL_DIR}/exit.py" show                          # the current trader/plan.json
 ```
 
-Other flags: `--flat-by 15:55`, `--json`, `--now "2026-10-19 10:15"` (New
-York time), `--entry PRICE` with a waiting entry.json to plan ahead, `--setup
+Other flags: `--flat-by 15:55`, `--json`, `--now "2026-10-19 10:15"` (configured
+market-local time), `--entry PRICE` with a waiting entry.json to plan ahead, `--setup
 level`, `--offline FILE` (a saved Yahoo chart JSON for an ATR stop).
 
 ## What it reads and writes
@@ -120,10 +120,24 @@ sizes it: a $50 max loss per trade buys floor(50 / 5.86) = 8 shares.
 It never places an order, never sizes a position, never widens a stop to
 make a plan pass, and never calls a stop a guarantee.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. The selected profile supplies the timezone, currency and
+flatten time; an India plan uses INR and defaults to flattening 15 minutes
+before the NSE close. See
+[README](../README.md#market-selection-and-indian-setup) for setup steps.
+
+## Known limitations
+
+- This is a plan, not an order; a stop can fill beyond its stated price.
+- India holiday checks use weekdays only unless you provide a calendar.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
   user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"

@@ -1,10 +1,12 @@
 # The Day Trader skill
 
-11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.
+11 Claude skills for day trading US markets or NSE-first Indian markets:
+scan charts, track news, time entries and exits, and replay outcomes before
+you risk money.
 
-Free, MIT, no signup, no API key. The tools are plain Python that read free
-public data: Yahoo Finance charts, Nasdaq Trader's symbol lists, SEC EDGAR
-and the House Clerk.
+Free, MIT, no signup or market-data API key. The tools are plain Python that
+read public data: Yahoo Finance charts, Nasdaq Trader's US symbol lists, SEC
+EDGAR, NSE announcements and the House Clerk.
 
 One scans thousands of charts for setups. Another tracks breaking news on
 every stock you watch. One watches a setup bar by bar and tells you the moment
@@ -57,6 +59,34 @@ The tools need Python 3.8 or newer. Nothing to pip install. The SEC tools
 email in `trader/config.json` (`"sec_user_agent": "Your Name you@example.com"`)
 or in the `SEC_USER_AGENT` environment variable.
 
+## Market selection and Indian setup
+
+The shared `trader/config.json` controls the market for the skills. Start by
+copying `trader-budget/config.example.json` to `trader/config.json`; US is the
+default and preserves Nasdaq Trader, New York time, USD and US broker flows.
+For India, set `"market": "IN"`. That profile uses Asia/Kolkata, NSE hours
+09:15-15:30, INR, Yahoo's `.NS` suffix and a flatten alert 15 minutes before
+the configured close.
+
+The default India universe is the editable
+[`trader-scanner/nse_nifty50.csv`](trader-scanner/nse_nifty50.csv). To use the
+NIFTY 200 file or your own list, set `universe_file` to its path in the shared
+config. Use bare NSE symbols such as `INFY` in trader files; data tools append
+`.NS` when requesting Yahoo data. Set an INR budget and review the
+configurable India cost model and slippage before using estimates.
+
+Market-data and news reads use public endpoints without API keys. For India,
+the broker step is deliberately a manual MIS ticket: it has no Zerodha or
+Upstox API connection and cannot transmit an order. Risk must pass the exact
+proposal and the user must explicitly approve ticket generation; the user
+then decides whether to enter it manually. The US Alpaca connector is
+separate and uses its own credentials.
+
+For a deterministic, network-free India workflow check, run
+`python3 scripts/smoke_india.py`. It exercises scanner -> news -> entry -> exit
+-> Time Machine -> budget -> risk -> ticket-only broker using the captured INFY
+fixtures. It does not submit an order.
+
 ## The eleven
 
 | command | job | what it does |
@@ -68,7 +98,7 @@ or in the `SEC_USER_AGENT` environment variable.
 | `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk a dollar: 10,000 simulated sessions plus every past time the setup fired. |
 | `/trader-risk` | Risk Manager | Checks every trade against your limits and stops anything over them. |
 | `/trader-budget` | Budget Manager | Sizes every position to your budget and your max loss per trade. |
-| `/trader-broker` | Order Executor | Sends approved orders to your broker, paper trading by default, never without your yes. |
+| `/trader-broker` | Order Executor | US connector flow behind approval; India generates a manual ticket only. |
 | `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
 | `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
@@ -84,7 +114,7 @@ alerts: stop, target, flat by the close                                       (w
 news / analyst / pelosi                                                        (on a schedule)
 ```
 
-An example, the trade in the reel: Tesla, Monday October 19 2026, real data.
+The example below is the US reel: Tesla, Monday October 19 2026, real data.
 
 1. **`/trader-scanner`** at 10:15 AM ET: of the 231 charts in the reel's
    scan, 42 had closed above their 15-minute opening range. TSLA is one: range 354.47 to 362.18,
@@ -147,10 +177,10 @@ python3 trader-pelosi/ptr.py index --member pelosi                     # her PTR
 python3 -m unittest discover -s tests -v
 ```
 
-The tests run offline, on fixtures cut from real data: TSLA's 5-minute bars
-for the 60 days to October 19 2026, the 10:15 AM opening-range scan, Yahoo's
-TSLA headlines that morning, the House Clerk's 2026 index, real PTR text and
-real XBRL facts. They reproduce every number in the example above.
+The tests run offline on fixtures cut from real US and NSE data: TSLA's
+5-minute bars, an INFY.NS 60-day 5-minute chart, an NSE announcement, the
+House Clerk's 2026 index, real PTR text and real XBRL facts. The US fixtures
+reproduce the numbers in the example above.
 
 ## Fine print
 
@@ -159,16 +189,19 @@ arithmetic. It does not know your situation and it cannot see the future.
 Most people who day trade lose money. You can lose money. Decide for
 yourself, and talk to a licensed professional if you need advice.
 
-**No trade goes through until you say yes.** Only `/trader-broker` can lead to
-an order, and only after `/trader-risk` passes that exact order and you type
-yes for it in the chat. Set your brokerage tool to "Needs approval" in Claude
-(Customize, Connectors, tool permissions), never "Always allow", so Claude's
-own "Allow once / Deny" card is a second check. No options, margin, short
-selling or leverage unless you turn them on.
+**No live order may be sent.** The US connector workflow is paper-account
+only; the risk check and broker ticket block US orders when `"paper": false`.
+The connector account must also be visibly confirmed as paper before any
+connector call. If that cannot be confirmed, stop at the dry-run ticket.
+Ticket generation for India never contacts a broker. For US paper orders,
+`/trader-risk` must pass the exact order, you must type yes for it in chat,
+and Claude must show "Allow once / Deny"; set the brokerage tool to "Needs
+approval", never "Always allow".
 
-**Paper first.** `"paper": true` is the default in `config.example.json`, and
-Alpaca's MCP server defaults to its paper account. Keys live in environment
-variables, never in the chat.
+**Paper only.** `"paper": true` is the default and mandatory for US order
+checks; `"paper": false` blocks connector tickets. Alpaca's MCP setup must
+use paper keys and the paper account. Never configure this workflow to use a
+live account. Keys live in environment variables, never in the chat.
 
 **The Time Machine is a simulation, not a prediction.** It is built from the
 stock's own last 60 days of 5-minute bars. The future can do things those 60
@@ -195,6 +228,20 @@ public filings the minute they post.
 
 **Taxes.** Day-trading gains are short-term gains, and frequent trading makes
 wash sales likely. Nothing here is tax advice.
+
+## Known limitations
+
+- Yahoo Finance data and RSS feeds are unofficial, may lag, rate-limit, or
+  have no items for a particular symbol. India 5-minute history is currently
+  capped at 15:15 for Time Machine calculations.
+- India's holiday calendar is unavailable in the default profile, so session
+  checks use weekdays only and display that fallback. Verify NSE holidays and
+  special sessions independently.
+- NSE announcements are matched by company names in the configured CSV;
+  unmatched names may not be attributed. BSE announcements are not configured.
+- The analyst and Pelosi skills are US-only (SEC and Congress filings).
+- The India broker adapter is ticket-only; it does not connect to a broker
+  or submit protective orders. The user must manually review any order.
 
 ## Files
 

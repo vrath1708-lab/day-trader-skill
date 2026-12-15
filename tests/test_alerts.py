@@ -10,10 +10,12 @@ import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
+import market_config
 
 alerts = load("trader-alerts", "alerts")
 
 QDIR = os.path.join(FIX, "trader-alerts")
+NSE_CHART = os.path.join(FIX, "trader-india", "INFY.NS-60d5m.json.gz")
 PLAN = os.path.join(FIX, "trader-budget", "plan-tsla.json")
 DT = datetime.datetime
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
@@ -97,6 +99,19 @@ class Quotes(unittest.TestCase):
             q = alerts.parse_yahoo(fh.read(), "TSLA")
         self.assertEqual((q["price"], q["prev_close"], round(q["open"], 2)), (366.475, 354.72, 357.48))
         self.assertEqual(q["time"], "2026-10-19T14:52:13Z")
+
+    def test_real_nse_chart_fixture_parses_as_an_inr_quote(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            with gzip.open(NSE_CHART, "rt", encoding="utf-8") as fh:
+                q = alerts.parse_yahoo(fh.read(), "INFY.NS")
+            formatted = market_config.format_money(q["price"])
+        finally:
+            market_config.configure(old)
+        self.assertEqual(q["currency"], "INR")
+        self.assertTrue(formatted.startswith("INR "))
+        self.assertGreater(q["price"], 0)
 
     def test_stooq_fixture(self):
         with open(os.path.join(QDIR, "stooq-AAPL.csv")) as fh:

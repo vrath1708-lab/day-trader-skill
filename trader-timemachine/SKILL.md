@@ -168,10 +168,27 @@ and never calls a result a sure thing. It never prints a P&L or a profit.
 It never uses a bar that has not closed yet, and never mixes today's bars
 into the pool.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. For India, use bare NSE symbols in the plan and configure
+an INR budget/cost model; Yahoo requests add `.NS`. The India replay horizon
+uses the configured flatten time and Yahoo history cutoff. See
+[README](../README.md#market-selection-and-indian-setup) for setup steps.
+
+## Known limitations
+
+- The replay is a statistical scenario, not a forecast; it cannot model
+  halts, news gaps or future conditions absent from its historical bars.
+- India 5-minute history is currently capped at 15:15; costs and slippage
+  are estimates that must be checked and configured.
+- The default India holiday calendar falls back to weekdays only.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
   user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"

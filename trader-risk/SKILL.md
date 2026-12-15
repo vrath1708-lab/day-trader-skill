@@ -78,6 +78,7 @@ batch that is fine order by order but breaks a limit together is caught.
 | pdt | (US entries only, with `pdt_guard` true) 3 day trades already in the last 5 business days; ignored for `market=IN` |
 | duplicate | (entries) the same symbol and side twice in one batch, or already placed today |
 | daily limit | (entries) `max_orders_per_day` orders already placed today |
+| safety | US orders are blocked unless `paper` is exactly `true`; live order transmission is not allowed |
 
 How the numbers work:
 
@@ -107,8 +108,8 @@ How the numbers work:
   in until October 20, 2027), so some brokers still apply the old rule: turn
   `pdt_guard` on if yours does.
 
-Warnings do not block, but say them to the user: a LIVE account, a number
-sent as a number instead of a string, a stop that lives only in the plan and
+Warnings do not block, but say them to the user: a number sent as a number
+instead of a string, a stop that lives only in the plan and
 not at the broker, a price too old to use, an early close today.
 
 ## Steps
@@ -169,10 +170,26 @@ It never places an order, never edits an order to make it pass, never
 loosens a limit, never blocks a sell that only gets the user out, and never
 treats a PASS as the user's yes.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. India checks use bare NSE symbols from `universe_file`,
+INR risk overrides, whole shares and the configured NSE session. PDT checks
+apply only in the US. See
+[README](../README.md#market-selection-and-indian-setup) for setup steps.
+
+## Known limitations
+
+- The India holiday calendar is unavailable by default, so risk checks use
+  weekdays only and report this fallback.
+- Legacy `_usd` limit values are interpreted as INR in India when an `_inr`
+  override is absent; update the config to avoid ambiguity.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
   user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"

@@ -60,6 +60,8 @@ import urllib.request
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 import market_cache
 
@@ -230,16 +232,17 @@ def _get(url, timeout=20):
         with _urlopen(req, timeout=timeout) as r:
             return 200, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
+        code = e.code
         try:
-            body = e.read().decode("utf-8", "replace")
-        except Exception:
-            body = ""
+            body = e.read().decode("utf-8", "replace") if code == 404 else ""
+        except OSError as exc:
+            raise AlertError("could not read Yahoo's HTTP %d response: %s" % (code, exc))
         finally:
             try:
                 e.close()
-            except Exception:
-                pass
-        return e.code, body
+            except OSError as exc:
+                raise AlertError("could not close Yahoo's HTTP %d response: %s" % (code, exc))
+        return code, body
     except urllib.error.URLError as e:
         raise AlertError("could not reach %s: %s" % (url.split("/")[2], e.reason))
 
@@ -716,7 +719,7 @@ def cmd_reset(a):
     return 0
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Price alerts and the configured market clock (trader-alerts).")
     sub = ap.add_subparsers(dest="cmd")
 

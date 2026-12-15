@@ -53,6 +53,8 @@ import urllib.request
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -370,7 +372,7 @@ def latest_filings(submissions, cik, fetcher=None):
         if out["earnings_8k"] is None and form == "8-K" and "2.02" in (rec.get("items", [""] * (i + 1))[i] or ""):
             e = {"form": form, "filed": rec["filingDate"][i], "accession": acc,
                  "url": folder + rec["primaryDocument"][i], "exhibit": None,
-                 "index": folder + "%s-index.htm" % acc}
+                 "index": folder + "%s-index.htm" % acc, "index_error": None}
             if fetcher is not None:
                 try:
                     idx = fetcher.json(folder + "index.json", os.path.join(acc.replace("-", ""), "index.json"))
@@ -378,8 +380,8 @@ def latest_filings(submissions, cik, fetcher=None):
                     pick = exhibit_name(names, rec["primaryDocument"][i])
                     if pick:
                         e["exhibit"] = folder + pick
-                except FactsError:
-                    pass
+                except FactsError as exc:
+                    e["index_error"] = str(exc)
             out["earnings_8k"] = e
         if out["report"] and out["earnings_8k"]:
             break
@@ -434,6 +436,9 @@ def render(ticker, result, filings):
         if e8:
             out.append("Latest earnings 8-K (item 2.02): filed %s  %s" % (
                 e8["filed"], e8["exhibit"] or e8["index"]))
+            if e8.get("index_error"):
+                out.append("NOTE: could not find the earnings exhibit automatically: %s" %
+                           e8["index_error"])
     note = stale_note(result, filings)
     if note:
         out.append("")
@@ -472,7 +477,7 @@ def ticker_ciks(fetcher):
     return out
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tickers", nargs="*", help="tickers, e.g. AAPL KO")
     ap.add_argument("--cik", help="use this CIK instead of a ticker lookup (one company)")

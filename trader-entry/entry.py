@@ -64,6 +64,8 @@ import urllib.request
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 import market_cache
 
@@ -238,10 +240,13 @@ def yahoo_get(path):
                 try:
                     if code == 404:     # Yahoo says why in the body: an unknown ticker
                         body = e.read().decode("utf-8", "replace")
-                except Exception:
-                    body = None
+                except OSError as exc:
+                    raise EntryError("could not read Yahoo's HTTP 404 response: %s" % exc)
                 finally:
-                    e.close()
+                    try:
+                        e.close()
+                    except OSError as exc:
+                        raise EntryError("could not close Yahoo's HTTP %d response: %s" % (code, exc))
                 if code == 404:
                     if body:
                         return body
@@ -289,7 +294,12 @@ def parse_chart(text, sym):
         o, h, lo = at("open", i), at("high", i), at("low", i)
         bars.append({"t": int(t), "o": float(c if o is None else o), "h": float(c if h is None else h),
                      "l": float(c if lo is None else lo), "c": float(c), "v": int(at("volume", i) or 0)})
-    return {"symbol": str(meta.get("symbol") or sym).upper(), "meta": meta, "bars": bars,
+    chart_symbol = str(meta.get("symbol") or sym).upper()
+    try:
+        canonical_symbol = market_config.base_symbol(chart_symbol)
+    except market_config.MarketConfigError as exc:
+        raise EntryError(str(exc))
+    return {"symbol": canonical_symbol, "meta": meta, "bars": bars,
             "prev_close": meta.get("previousClose") or meta.get("chartPreviousClose"),
             "data_time": meta.get("regularMarketTime")}
 
@@ -327,7 +337,7 @@ def get_chart(sym, interval, day=None, offline=None, today=None):
         today = today or to_eastern(utc_now()).date()
         text = yahoo_get(chart_path(sym, chart_range(day or today, today, interval), interval))
     ch = parse_chart(text, sym)
-    if ch["symbol"] != yahoo_symbol(sym):
+    if yahoo_symbol(ch["symbol"]) != yahoo_symbol(sym):
         raise EntryError("the chart file holds %s, not %s" % (ch["symbol"], sym))
     gran = ch["meta"].get("dataGranularity")
     if gran and gran != interval:
@@ -893,7 +903,7 @@ def cmd_watchlist(a):
     return 0 if any(r and r["status"] == "triggered" for _, r, _ in rows) else 1
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Entry Timer (trader-entry): watches a setup bar by bar.")
     sub = ap.add_subparsers(dest="cmd")
 

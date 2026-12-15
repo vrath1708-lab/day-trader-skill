@@ -48,6 +48,8 @@ import zipfile
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from typing import Optional, Sequence
+
 import market_config
 
 INDEX_URL = "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/%d%s.zip"
@@ -481,7 +483,7 @@ def _fetch_and_read(doc_id, year, pdf_dir, filed=None):
     return path, report
 
 
-def main(argv=None):
+def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
     if not args.cmd:
         _parser().print_help()
@@ -534,8 +536,9 @@ def _run(args):
         if today.month == 1 and args.year == today.year:
             try:
                 rows += load_index(args.year - 1)
-            except PtrError:
-                pass
+            except PtrError as exc:
+                print("ptr: warning: could not include the previous-year index: %s" % exc,
+                      file=sys.stderr)
     picked = select(rows, args.member, args.type or None, args.since)
 
     if args.cmd == "index":

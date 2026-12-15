@@ -19,9 +19,12 @@ argument-hint: "[order number]"
 
 # trader-broker
 
-The Order Executor is the only skill in this pack that can lead to a real
-order, so it is the strictest. An order reaches the market only after three
-separate gates, every time, for every order:
+The Order Executor is the only skill in this pack that can call a broker
+connector, so it is the strictest. US connector calls are paper-account only:
+`"paper": false` is blocked by both trader-risk and trader-broker. Confirm the
+connector is visibly using its paper account before any call; if uncertain,
+stop at the ticket. No live order may be sent. The US paper order still needs
+three separate gates, every time:
 
 1. **trader-risk passed this exact order today** (matched by fingerprint).
 2. **The user typed an explicit yes for this one order** in the chat.
@@ -72,6 +75,21 @@ The user must review any manual entry themselves.
 
 Use the bare NSE symbol (for example `INFY`, not the Yahoo symbol `INFY.NS`).
 India orders require a whole-share `qty`; notional orders are blocked.
+
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. For India, set `"market": "IN"` and keep the India broker
+profile as `ticket_only`; do not configure a broker API. trader-risk must
+pass first and the user must explicitly approve ticket generation. See
+[README](../README.md#market-selection-and-indian-setup) for complete steps.
+
+## Known limitations
+
+- The India ticket is not connected to Zerodha or Upstox and cannot send an
+  order. The approval records a manual ticket decision only.
+- Stop and target values are reference fields; this adapter does not submit
+  protective orders or validate a manually placed fill with a broker.
 
 ## Setup A: Alpaca (official MCP server, Claude Desktop)
 
@@ -149,9 +167,10 @@ Interactive Brokers publishes a verified connector: claude.ai/directory/interact
 Connectors > Browse connectors and sign in to IBKR there, not in the chat.
 Its listing says Claude can draft trade instructions that are sent to the
 user's IBKR account for their review and approval, and that Claude never
-submits orders directly to the market. So with IBKR the final yes happens in
-IBKR as well. Set `"broker": "ibkr"` in `trader/config.json`. Set its tools
-that draft orders to Needs approval too.
+submits orders directly to the market. Use it only when the connected account
+is explicitly confirmed to be a paper account; otherwise do not call the
+connector and stop at the dry-run ticket. Set `"broker": "ibkr"` in
+`trader/config.json`. Set its tools that draft orders to Needs approval too.
 
 ## Steps: the entry
 
@@ -163,9 +182,13 @@ that draft orders to Needs approval too.
    If it prints "Not recorded", the reply was not an explicit yes for this
    order (for example "sure", "yes to all", or a yes that names a different
    stock or amount). Ask again. Never turn a reply into a yes yourself.
-4. Only after "Recorded your yes", call `place_stock_order` with exactly the
-   JSON the ticket printed. Claude's card appears: Allow once or Deny.
-5. Record what happened: `ticket.py result --index N --status placed
+4. With `market=US`, `"paper": true`, and a connector visibly confirmed to be
+   on its paper account, only after "Recorded your yes", call the approved
+   broker tool with exactly the JSON the ticket printed. Claude's card
+   appears: Allow once or Deny. If the account is not clearly paper, do not
+   call a broker tool. With `market=IN`, approval only prints a manual ticket;
+   do not call any broker tool.
+5. For US connector orders, record what happened: `ticket.py result --index N --status placed
    --broker-id <id> --filled-qty Q --filled-price P` (the fill from the
    response or `get_open_position`), or `--status denied`, or `--status failed`
    with `--note`. A failed order is not retried without a new check and a new yes.
@@ -175,19 +198,23 @@ that draft orders to Needs approval too.
 
 - trader-alerts watches the stop, the target and the flat-by time
   (`alerts.py add --from-plan`). The bracket's own orders do the stopping.
+- For India, alerts are reminders only. The ticket-only adapter has no live
+  stop or target at the broker; the user must manage any manual position.
 - When the stop-loss or the take-profit fills, record it:
   `ticket.py fill --symbol TSLA --side sell --qty 8 --price 358.32`.
-- By `flat_by` (15:55 New York), anything still open gets closed:
-  1. Ask Alpaca how many shares are held: `get_open_position` (read only).
-  2. `ticket.py flatten --symbol TSLA --qty 8` writes a market sell for those
-     shares to `trader/orders.json`.
-  3. `/trader-risk`. A sell that only closes what the user holds is never
-     blocked by the daily limits or the entry window.
-  4. `ticket.py show`, then the user's yes for that one order, as above.
-  5. The bracket's stop-loss and take-profit still hold those shares, so
-     Alpaca rejects a new sell until they are canceled: `get_orders` (status
-     open, nested true) shows them; `cancel_order_by_id` each one (Needs
-     approval). Then `place_stock_order` with the ticket, then `result`.
+- By `flat_by` (15:55 New York for US; 15:15 by default for India), anything
+  still open should be reviewed:
+  - India: `flatten` creates a manual ticket after risk approval; the user
+    enters it themselves if they choose.
+  - US paper account:
+    1. Ask the broker how many shares are held using a read-only position tool.
+    2. `ticket.py flatten --symbol TSLA --qty 8` writes a market sell for those
+       shares to `trader/orders.json`.
+    3. `/trader-risk`, then `ticket.py show` and the user's yes for that order.
+    4. Confirm the connector is still on its paper account. If it is not
+       clearly paper, stop and do not send the ticket.
+    5. Follow the broker's documented process to cancel any attached bracket
+       legs and submit the approved paper order.
 
 ## Example: the reel
 
@@ -214,14 +241,16 @@ buttons: Allow once, Deny. Allow once sends it to the paper account. The
 - Never places an order without all three gates, and never two orders on one yes.
 - Never places orders from a scheduled or background task: nobody is there to say yes.
 - Never asks for, reads, stores or repeats API keys or passwords.
-- Never switches `ALPACA_PAPER_TRADE` or `"paper"` to live. The user does that themselves.
+- Never switches `ALPACA_PAPER_TRADE` or `"paper"` to live or calls a live
+  account. If paper status cannot be confirmed, stop at the ticket.
 - Never calls `close_all_positions`, `cancel_all_orders`, option or crypto order tools on its own.
 - Never promises a fill price: a market order and a stop fill at whatever the market gives.
 
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
   user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"

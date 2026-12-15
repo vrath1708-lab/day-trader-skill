@@ -2,11 +2,11 @@
 name: trader-scanner
 description: >-
   Chart Scanner. Scans thousands of charts for setups: opening-range
-  breakouts, flags, oversold bounces. Builds the list of US-listed common
-  stocks, ordinary shares and ADRs from Nasdaq Trader's symbol directories,
-  runs a pre-market scan of daily closes (20-day closing-high breakout, bull
-  flag, reclaimed the 20-day average, oversold, oversold bounce) and an
-  intraday opening-range breakout scan on 5-minute bars, then writes
+  breakouts, flags and oversold bounces. Builds the selected market's symbol
+  list (Nasdaq Trader for US, editable NSE CSV for India), runs a pre-market
+  scan of daily closes (20-day closing-high breakout, bull flag, reclaimed
+  the 20-day average, oversold, oversold bounce) and an intraday
+  opening-range breakout scan on 5-minute bars, then writes
   trader/watchlist.json for trader-news and trader-entry. Free Yahoo data,
   bar by bar. Use when the user says "scan the market", "find me setups",
   "what is breaking out", "opening range breakouts", "scan for bull flags",
@@ -37,7 +37,7 @@ python3 "${CLAUDE_SKILL_DIR}/scan.py" orb --watchlist trader/watchlist.json --js
 
 Flags: `--min-price 5` and `--min-volume` (daily 1,000,000, orb 0),
 `--or-minutes 15`, `--max-confirm 200` (orb stage 2),
-`--now "2026-10-19 10:15"` (New York time) to pin the clock, `--offline PATH`
+`--now "2026-10-19 10:15"` (configured market-local time) to pin the clock, `--offline PATH`
 to read saved Yahoo files, `--no-write`, `--show N`, `--json`. Exit code 0
 when the scan found something, 1 when it found nothing or could not run (the
 reason is one plain line).
@@ -191,10 +191,29 @@ oversold bounce).
 It never places, sizes or checks an order, never says which stock to buy,
 never calls data real time, and never promises that a setup works.
 
+## Market switch and India setup
+
+The shared `trader/config.json` selects `"market": "US"` (default) or
+`"market": "IN"`. For India, set `"market": "IN"` and choose
+`trader-scanner/nse_nifty50.csv` or `nse_nifty200.csv` with `universe_file`.
+The scan sends `.NS` symbols to Yahoo and writes bare NSE symbols for the
+other skills. See [README](../README.md#market-selection-and-indian-setup)
+for the complete setup.
+
+## Known limitations
+
+- Yahoo data can be delayed, missing or rate-limited; a partial scan is not a
+  complete-market scan.
+- The default India holiday calendar is unavailable and falls back to
+  weekdays only. Verify holidays and special sessions separately.
+- The India universe is a CSV snapshot that you must keep current; BSE is not
+  included.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
-- Paper trading by default (`"paper": true`). Going live is the user's own decision, in their own config.
+- Paper only for US orders (`"paper": true`); live orders are blocked and must
+  never be sent.
 - Nothing in this pack places an order except trader-broker, and only when all three hold: trader-risk
   passed that exact order today, the user typed an explicit yes for that one order in the chat, and the
   user clicked Allow once on Claude's own card because the order tool is set to "Needs approval"
