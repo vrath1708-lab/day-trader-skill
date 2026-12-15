@@ -6,7 +6,7 @@ you risk money.
 
 Free, MIT, no signup or market-data API key. The tools are plain Python that
 read public data: Yahoo Finance charts, Nasdaq Trader's US symbol lists, SEC
-EDGAR, NSE announcements and the House Clerk.
+EDGAR, NSE/BSE announcements and the House Clerk.
 
 One scans thousands of charts for setups. Another tracks breaking news on
 every stock you watch. One watches a setup bar by bar and tells you the moment
@@ -249,8 +249,14 @@ wash sales likely. Nothing here is tax advice.
 - The bundled US exchange holiday calendar is verified through 2028; later
   years report that the holiday list is unknown. Verify future dates against
   the exchange calendar.
-- NSE announcements are matched by company names in the configured CSV;
-  unmatched names may not be attributed. BSE announcements are not configured.
+- NSE and BSE announcements are matched by company names in the configured
+  CSV; unmatched names may not be attributed. BSE's market-wide feed can
+  include debt and other non-equity notices, and its RSS descriptions may not
+  contain the full linked filing.
+- BSE `pubDate` values omit a timezone offset; the news monitor preserves the
+  original value and interprets it in the configured market timezone.
+- Exchange-announcement categories are keyword inferences, not exchange-issued
+  classifications.
 - The analyst and Pelosi skills are US-only (SEC and Congress filings).
 - The India broker adapter is ticket-only; it does not connect to a broker
   or submit protective orders. The user must manually review any order.

@@ -8,16 +8,18 @@ stock has moved today and a flag on anything that touches your tickers.
     python3 news.py                                  # watchlist + plan + portfolio tickers
     python3 news.py --tickers TSLA NVDA AMD
     python3 news.py --tickers TSLA --all --hours 72  # everything in the last 3 days, seen or not
-    python3 news.py --no-sec                         # headlines only
+    python3 news.py --no-sec                         # skip SEC filings
     python3 news.py --no-moves                       # skip the price line per ticker
 
 Your tickers, when --tickers is not given: every hit in trader/watchlist.json
 (trader-scanner), the symbol in trader/plan.json (trader-exit) and the
 positions in trader/portfolio.json.
 
-Sources, one request each per ticker:
+Sources:
   - Yahoo Finance headline RSS:
     https://feeds.finance.yahoo.com/rss/2.0/headline?s=<TICKER>&region=<MARKET>&lang=<LANGUAGE>
+  - NSE and BSE public corporate-announcement RSS feeds in market=IN, one request
+    each per run.
   - SEC EDGAR filings Atom feed for the company (8-K by default: earnings,
     executive changes, deals, restatements):
     https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=<CIK>&type=8-K&count=10&output=atom
@@ -63,6 +65,7 @@ import market_config
 
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline"
 NSE_ANNOUNCEMENTS = "https://nsearchives.nseindia.in/content/RSS/Online_announcements.xml"
+BSE_ANNOUNCEMENTS = "https://www.bseindia.com/data/xml/announcements.aspx"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
 SEC_FEED = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=%s&type=%s"
             "&dateb=&owner=include&count=%d&output=atom")
@@ -95,6 +98,17 @@ KEYWORDS = [
     ("halt", r"\bhalt(?:s|ed)?\b|\btrading (?:pause|suspen)"),
     ("regulatory", r"\bFDA\b|\bapproval\b|\bapproves\b|\bclinical\b|\bFTC\b|\bDOJ\b"),
     ("macro", r"\bFed\b|\bFOMC\b|\bCPI\b|\binflation\b|\bjobs report\b|\bpayrolls\b|\btariffs?\b|\bfutures\b"),
+]
+ANNOUNCEMENT_CATEGORY_PATTERNS = [
+    ("results", r"\b(?:audited|unaudited|financial|quarterly|annual|half-yearly|half yearly|q[1-4])\s+(?:financial\s+)?results?\b|\bfinancial results?\b|\bresults announcement\b"),
+    ("board_meeting", r"\bboard of directors\b|\bboard meeting\b|\bmeeting of the board\b"),
+    ("dividend", r"\bdividend\b"),
+    ("stock_split", r"\bstock split\b|\bsub-division\b|\bsubdivision of shares\b"),
+    ("bonus_issue", r"\bbonus issue\b|\bbonus shares?\b"),
+    ("merger_acquisition", r"\bmerger\b|\bacquisition\b|\bamalgamation\b|\btakeover\b|\bscheme of arrangement\b"),
+    ("fundraising", r"\bfund[ -]?rais(?:e|ing)\b|\bpreferential issue\b|\bqualified institutions placement\b|\bqip\b|\bright issue\b|\bissue of securities\b"),
+    ("insider_promoter_disclosure", r"\bpromoter\b|\binsider trading\b|\bshareholding pattern\b|\bsubstantial acquisition\b|\bsast\b|\bpit regulations?\b"),
+    ("material_development", r"\bregulation 30\b|\bmaterial event\b|\bmaterial development\b|\bmajor order\b|\bcommencement of commercial operations\b"),
 ]
 
 
@@ -233,7 +247,7 @@ def _text(el, name):
 
 
 def parse_time(value):
-    """Yahoo/NSE RSS or SEC Atom timestamp -> aware UTC datetime, or None."""
+    """Yahoo/NSE/BSE RSS or SEC Atom timestamp -> aware UTC datetime, or None."""
     value = (value or "").strip()
     if not value:
         return None
@@ -277,19 +291,111 @@ def _company_key(value):
     return " ".join(re.sub(r"[^a-z0-9]+", " ", value).split())
 
 
+def _official_bse_url(value):
+    try:
+        parsed = urllib.parse.urlsplit(str(value or "").strip())
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if (parsed.scheme.lower() != "https"
+                or host not in ("www.bseindia.com", "bseindia.com")
+                or parsed.username is not None or parsed.password is not None):
+            return False
+        return parsed.port in (None, 443)
+    except ValueError:
+        return False
+
+
+def _publication_timezone(value):
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+        if parsed and parsed.tzinfo:
+            return str(parsed.tzinfo)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        parsed = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo:
+            return "source UTC offset"
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return "%s (assumed; source omitted offset)" % market_config.current()["timezone"]
+
+
+def classify_announcement(headline, content="", source_category=""):
+    """Return heuristic topic labels for an exchange announcement."""
+    searchable = " ".join((headline or "", content or "", source_category or ""))
+    categories = [name for name, pattern in ANNOUNCEMENT_CATEGORY_PATTERNS
+                  if re.search(pattern, searchable, re.I)]
+    return categories or ["other_corporate"]
+
+
+def _announcement_item(exchange, ticker, company, item_id, headline, content, link,
+                       published_at, retrieved_at, feed_url, source_category=None,
+                       security_code=None, publication_time_raw=None,
+                       display_title=None):
+    headline = (headline or "").strip()
+    content = (content or "").strip()
+    source_category = (source_category or "").strip() or None
+    categories = classify_announcement(headline, content, source_category or "")
+    if retrieved_at is None:
+        retrieved_at = _dt.datetime.now(_dt.timezone.utc)
+    elif retrieved_at.tzinfo is None:
+        retrieved_at = retrieved_at.replace(tzinfo=_dt.timezone.utc)
+    else:
+        retrieved_at = retrieved_at.astimezone(_dt.timezone.utc)
+    item = {
+        "id": item_id,
+        "source_ids": [item_id],
+        "source": exchange,
+        "kind": "filing",
+        "ticker": ticker,
+        "symbol": ticker,
+        "company": company,
+        "exchange": exchange,
+        "announcement_category": categories[0],
+        "announcement_categories": categories,
+        "category_source": "keyword_inference",
+        "source_category": source_category,
+        "title": display_title or content or headline,
+        "summary": content,
+        "link": link,
+        "time": published_at,
+        "published_at": published_at,
+        "published_at_raw": publication_time_raw,
+        "retrieved_at": retrieved_at,
+        "source_url": link,
+        "original_headline": headline,
+        "original_content": content or None,
+        "content_source": "RSS description" if content else None,
+        "publication_timezone": _publication_timezone(
+            publication_time_raw or (published_at.isoformat() if published_at else "")),
+        "feed_url": feed_url,
+        "source_type": "official_exchange_rss",
+        "source_verified": True,
+        "source_references": [{
+            "exchange": exchange,
+            "source_url": link,
+            "feed_url": feed_url,
+        }],
+        "source_exchanges": [exchange],
+    }
+    if security_code:
+        item["scrip_code"] = security_code
+    return item
+
+
 def nse_company_names(watch, errors=None):
     """Resolve watched NSE symbols to names using the configured universe CSV."""
     errors = [] if errors is None else errors
     names = {ticker: str(name) for ticker, name in watch.items() if name}
     path = market_config.current().get("universe_file")
     if not path:
-        errors.append("NSE announcements need a configured universe_file with company names.")
+        errors.append("NSE/BSE announcements need a configured universe_file with company names.")
         return names
     try:
         with open(path, newline="", encoding="utf-8-sig") as fh:
             reader = csv.DictReader(fh)
             if not reader.fieldnames or not {"Symbol", "Company Name"}.issubset(reader.fieldnames):
-                errors.append("NSE announcements need Symbol and Company Name columns in %s." % path)
+                errors.append("NSE/BSE announcements need Symbol and Company Name columns in %s." % path)
                 return names
             for row in reader:
                 ticker = (row.get("Symbol") or "").strip().upper()
@@ -297,16 +403,16 @@ def nse_company_names(watch, errors=None):
                 if ticker in watch and company:
                     names.setdefault(ticker, company)
     except (OSError, UnicodeError, csv.Error) as exc:
-        errors.append("NSE announcements cannot read company names from %s: %s" % (path, exc))
+        errors.append("NSE/BSE announcements cannot read company names from %s: %s" % (path, exc))
         return names
     missing = sorted(set(watch) - set(names))
     if missing:
-        errors.append("NSE announcements cannot match company names for %s; add names to the "
+        errors.append("NSE/BSE announcements cannot match company names for %s; add names to the "
                       "configured universe CSV or watchlist." % ", ".join(missing))
     return names
 
 
-def parse_nse_announcements(data, watch, names):
+def parse_nse_announcements(data, watch, names, retrieved_at=None):
     """NSE's public announcements RSS -> items for watched companies."""
     try:
         root = ET.fromstring(data)
@@ -332,10 +438,72 @@ def parse_nse_announcements(data, watch, names):
             title = rss_title
         link = _text(entry, "link")
         guid = _text(entry, "guid") or link
+        published_at = parse_time(_text(entry, "pubDate"))
+        subject_match = re.search(r"\|\s*SUBJECT:\s*(.*)$", summary, re.I)
+        source_category = subject_match.group(1).strip() if subject_match else None
         for ticker in tickers:
-            out.append({"id": "nse:" + guid, "source": "NSE", "kind": "filing",
-                        "ticker": ticker, "title": title, "summary": summary, "link": link,
-                        "time": parse_time(_text(entry, "pubDate"))})
+            out.append(_announcement_item(
+                "NSE", ticker, names.get(ticker) or ticker, "nse:" + guid,
+                rss_title, summary, link, published_at, retrieved_at,
+                NSE_ANNOUNCEMENTS, source_category,
+                publication_time_raw=_text(entry, "pubDate"), display_title=title))
+    return out
+
+
+def parse_bse_announcements(data, watch, names, retrieved_at=None, errors=None):
+    """BSE's public RSS -> verified, company-matched exchange announcements."""
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise NewsError("BSE announcements are not valid XML: %s" % exc)
+    channel_title = _text(root, "title")
+    if (_local(root.tag).lower() != "rss"
+            or "bse" not in channel_title.lower()
+            or "announcement" not in channel_title.lower()):
+        raise NewsError("BSE announcements response is not the expected corporate RSS feed")
+
+    company_keys = [(ticker, _company_key(name)) for ticker, name in names.items()
+                    if ticker in watch and _company_key(name)]
+    out = []
+    rejected = {"title": 0, "url": 0, "time": 0}
+    for entry in root.iter():
+        if _local(entry.tag) != "item":
+            continue
+        rss_title = _text(entry, "title")
+        summary = _text(entry, "description")
+        searchable = _company_key("%s %s" % (rss_title, summary))
+        matches = [(ticker, key) for ticker, key in company_keys if key in searchable]
+        if not matches:
+            continue
+        longest = max(len(key) for _, key in matches)
+        tickers = sorted({ticker for ticker, key in matches if len(key) == longest})
+        if not rss_title:
+            rejected["title"] += 1
+            continue
+        link = _text(entry, "link")
+        if not _official_bse_url(link):
+            rejected["url"] += 1
+            continue
+        raw_time = _text(entry, "pubDate")
+        published_at = parse_time(raw_time)
+        if published_at is None:
+            rejected["time"] += 1
+            continue
+        security_code = _text(entry, "scripcode") or None
+        guid = _text(entry, "guid") or link
+        source_category = _text(entry, "category") or None
+        for ticker in tickers:
+            item_id = "bse:%s:%s:%s" % (
+                security_code or ticker, published_at.isoformat(), guid)
+            out.append(_announcement_item(
+                "BSE", ticker, names.get(ticker) or ticker, item_id,
+                rss_title, summary, link, published_at, retrieved_at,
+                BSE_ANNOUNCEMENTS, source_category, security_code,
+                raw_time, summary))
+    if errors is not None and any(rejected.values()):
+        errors.append("BSE announcements skipped matched items with missing titles (%d), "
+                      "untrusted attachment links (%d), or invalid publication times (%d)." %
+                      (rejected["title"], rejected["url"], rejected["time"]))
     return out
 
 
@@ -439,15 +607,36 @@ def dedupe(items):
     """One item per story: same id, or same link, or same title the same day."""
     seen, out = {}, []
     for it in items:
-        keys = [it["id"], it["link"],
-                "%s|%s" % (re.sub(r"\W+", " ", it["title"].lower()).strip(),
-                           it["time"].date() if it["time"] else "")]
+        if it.get("announcement_category"):
+            keys = [it["id"]]
+            content = _company_key(it.get("original_content") or it.get("title"))
+            when = it.get("time")
+            company = _company_key(it.get("company") or it.get("ticker"))
+            if content and company and when:
+                keys.append("announcement|%s|%s|%s" %
+                            (company, content, when.date()))
+        else:
+            keys = [it["id"], it["link"],
+                    "%s|%s" % (re.sub(r"\W+", " ", it["title"].lower()).strip(),
+                               it["time"].date() if it["time"] else "")]
         hit = next((seen[k] for k in keys if k and k in seen), None)
         if hit is not None:
             for t in it.get("touches", []):
                 if t not in hit["touches"]:
                     hit["touches"].append(t)
             hit["touches"].sort()
+            if it.get("announcement_category"):
+                source_ids = hit.setdefault("source_ids", [hit["id"]])
+                for source_id in it.get("source_ids", [it["id"]]):
+                    if source_id not in source_ids:
+                        source_ids.append(source_id)
+                references = hit.setdefault("source_references", [])
+                for reference in it.get("source_references", []):
+                    if reference not in references:
+                        references.append(reference)
+                exchanges = set(hit.get("source_exchanges", []))
+                exchanges.update(it.get("source_exchanges", []))
+                hit["source_exchanges"] = sorted(exchanges)
             continue
         for k in keys:
             if k:
@@ -460,6 +649,12 @@ def fingerprint(it):
     return hashlib.sha1(it["id"].encode("utf-8")).hexdigest()[:16]
 
 
+def fingerprints(it):
+    source_ids = it.get("source_ids") or [it["id"]]
+    return [hashlib.sha1(source_id.encode("utf-8")).hexdigest()[:16]
+            for source_id in source_ids]
+
+
 # ---------------------------------------------------------------- the check
 
 def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=None):
@@ -467,8 +662,8 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
     profile = market_config.current()
     india_market = profile["market"] == "IN"
     if sec and india_market:
-        errors.append("SEC filings skipped for market=IN; public NSE announcements are enabled. "
-                      "BSE announcements are not configured.")
+        errors.append("SEC filings skipped for market=IN; public NSE announcements are enabled, "
+                      "and BSE announcements are also enabled.")
         sec = False
     items = []
     for t in sorted(watch):
@@ -480,9 +675,17 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
         names = nse_company_names(watch, errors)
         try:
             data = fetcher.get(NSE_ANNOUNCEMENTS, "nse-announcements.xml")
-            items += parse_nse_announcements(data, watch, names)
+            retrieved_at = _dt.datetime.now(_dt.timezone.utc)
+            items += parse_nse_announcements(data, watch, names, retrieved_at)
         except NewsError as exc:
             errors.append("NSE announcements: %s" % exc)
+        try:
+            data = fetcher.get(BSE_ANNOUNCEMENTS, "bse-announcements.xml")
+            retrieved_at = _dt.datetime.now(_dt.timezone.utc)
+            items += parse_bse_announcements(
+                data, watch, names, retrieved_at, errors)
+        except NewsError as exc:
+            errors.append("BSE announcements: %s" % exc)
     if sec:
         try:
             ciks = cik_map(fetcher, state)
@@ -514,8 +717,7 @@ def select(items, state, now, hours=48, show_all=False):
     for it in items:
         if it["time"] is not None and (it["time"] < cutoff or it["time"] > ahead):
             continue
-        fp = fingerprint(it)
-        it["new"] = fp not in seen
+        it["new"] = not any(fp in seen for fp in fingerprints(it))
         if it["new"] or show_all:
             out.append(it)
     out.sort(key=lambda i: (i["time"] or now), reverse=True)
@@ -526,7 +728,8 @@ def remember(items, state, now):
     seen = state.setdefault("seen", {})
     stamp = now.isoformat()
     for it in items:
-        seen.setdefault(fingerprint(it), stamp)
+        for fp in fingerprints(it):
+            seen.setdefault(fp, stamp)
     cutoff = (now - _dt.timedelta(days=KEEP_DAYS)).isoformat()
     state["seen"] = {k: v for k, v in seen.items() if v >= cutoff}
     state["last_check"] = stamp
@@ -580,7 +783,9 @@ def _json_ready(items):
     out = []
     for it in items:
         d = dict(it)
-        d["time"] = it["time"].isoformat() if it["time"] else None
+        for key in ("time", "published_at", "retrieved_at"):
+            value = it.get(key)
+            d[key] = value.isoformat() if value else None
         out.append(d)
     return out
 
@@ -595,7 +800,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--hours", type=float, default=48, help="ignore items older than this")
     ap.add_argument("--all", action="store_true", help="show seen items too")
     ap.add_argument("--forms", default="8-K", help="SEC forms to watch, comma separated")
-    ap.add_argument("--no-sec", action="store_true", help="headlines only")
+    ap.add_argument("--no-sec", action="store_true", help="skip SEC filings")
     ap.add_argument("--no-moves", action="store_true", help="skip the price line per ticker")
     ap.add_argument("--move-pct", type=float, default=MOVE_PCT, help="flag a move this big (percent)")
     ap.add_argument("--user-agent", help="SEC User-Agent: \"Your Name you@example.com\"")
@@ -626,8 +831,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     errors = []
     sec = not args.no_sec
     if sec and market_config.current()["market"] == "IN":
-        errors.append("SEC filings skipped for market=IN; public NSE announcements are enabled. "
-                      "BSE announcements are not configured.")
+        errors.append("SEC filings skipped for market=IN; public NSE announcements are enabled, "
+                      "and BSE announcements are also enabled.")
         sec = False
     ua = sec_user_agent(args.user_agent, args.config) if sec else None
     if sec and not ua and not args.offline:

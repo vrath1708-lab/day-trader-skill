@@ -40,16 +40,24 @@ python3 "${CLAUDE_SKILL_DIR}/news.py" --no-sec --json
 | Yahoo Finance chart endpoint | the last price against yesterday's close (unofficial, can lag) |
 | SEC EDGAR company Atom feed | 8-K by default (`--forms 8-K,10-Q` for more); needs `sec_user_agent` in `trader/config.json` or `SEC_USER_AGENT`, else filings are skipped with a note |
 | NSE announcements RSS | [Public NSE feed](https://nsearchives.nseindia.in/content/RSS/Online_announcements.xml), matched using the configured universe CSV |
+| BSE announcements RSS | [Official BSE RSS feed](https://www.bseindia.com/rss-feed), matched using the configured universe CSV; attachment URLs are restricted to `bseindia.com` |
 | `trader/state/news.json` | items already shown (kept 30 days), and SEC CIKs when applicable |
 
 With `market` set to `IN`, the tool keeps Yahoo headlines and chart moves using
 `.NS` symbols and the India RSS locale. Yahoo returned headline items for
 several tested NSE symbols, but may return an empty feed for a particular
-symbol. SEC filings are skipped and the public NSE announcements RSS is used
-instead; BSE announcements are not configured. The NSE feed does not carry
-symbols, so the tool matches its company names against the configured
-`universe_file` CSV and reports when a watched ticker has no company-name
-match.
+symbol. SEC filings are skipped, and the public NSE and BSE announcement RSS
+feeds are read instead. Both feeds are matched against company names in the
+configured `universe_file` CSV; unmatched notices are not attributed to a
+ticker.
+
+Exchange announcements expose a common JSON shape: symbol, company, exchange,
+category, publication and retrieval times, source URL, original headline and
+RSS description. Category labels are keyword inferences, not exchange-issued
+classifications. BSE's RSS description may be shorter than its linked
+attachment, which the tool does not download. Its `pubDate` omits a timezone;
+the raw value is preserved and interpreted in the configured market timezone
+(Asia/Kolkata for India).
 
 ## The rules
 
@@ -104,23 +112,29 @@ ticker has no news, say so rather than padding the brief.
 - Never invents or embellishes a story, a quote or a number.
 - Never trades on news, and never tells the user to buy or sell because of a
   headline.
-- Never hammers a server: one request per feed per ticker, a pause between
-  calls, and SEC's 10 requests a second limit stays far away.
+- Never hammers a server: one request per NSE/BSE market-wide feed per run,
+  one Yahoo request per ticker, a pause between calls, and SEC's 10 requests a
+  second limit stays far away.
 
 ## Market switch and India setup
 
 The shared `trader/config.json` selects `"market": "US"` (default) or
 `"market": "IN"`. In India, use bare NSE symbols such as `INFY`; Yahoo gets
 the `.NS` suffix automatically. SEC filings are skipped and the public NSE
-announcements feed is used. See
+and BSE announcements feeds are used. See
 [README](../README.md#market-selection-and-indian-setup) for setup steps.
 
 ## Known limitations
 
 - Yahoo RSS can be empty for an individual NSE symbol.
-- NSE announcements do not include symbols; company names are matched against
-  the configured universe CSV, so some notices may remain unmatched.
-- BSE announcements are not configured. The analyst's SEC source is US-only.
+- NSE and BSE announcements do not include usable ticker symbols in every
+  record; matching uses company names in the configured universe CSV. BSE may
+  include debt and other non-equity notices for a matched company.
+- BSE's `pubDate` has no timezone offset; timestamps are interpreted in the
+  configured market timezone, and the original timestamp is retained for
+  review. The RSS description may not include the full linked filing.
+- Announcement categories are heuristic keyword matches. The analyst's SEC
+  source is US-only.
 
 ## Safety
 

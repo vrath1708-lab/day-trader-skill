@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>BSE - Latest Corporate Announcements</title>
+    <link>https://www.bseindia.com/corporates/ann</link>
+    <description>Official BSE corporate announcements</description>
+    <item>
+      <title>Reliance Industries Ltd (732573)</title>
+      <link>https://www.bseindia.com/xml-data/corpfiling/AttachLive/4b296395-62c9-48f7-a096-f4235c34dbc0.pdf</link>
+      <scripcode>732573</scripcode>
+      <description>We confirm that the maturity proceeds of Commercial Papers (CP) bearing ISIN - INE002A14LV4 has been duly paid to all the holders of the said CP on the maturity date i.e. December 15, 2026. Kindly take the same on record.</description>
+      <pubDate>15-Dec-2026 19:15:56</pubDate>
+    </item>
+  </channel>
+</rss>

@@ -85,9 +85,112 @@ class Feeds(unittest.TestCase):
         item = items[0]
         self.assertEqual(item["ticker"], "INFY")
         self.assertEqual(item["source"], "NSE")
+        self.assertEqual(item["symbol"], "INFY")
+        self.assertEqual(item["company"], "Infosys Ltd.")
+        self.assertEqual(item["exchange"], "NSE")
+        self.assertIn("board_meeting", item["announcement_categories"])
         self.assertIn("Board Meeting", item["title"])
         self.assertEqual(item["time"].isoformat(), "2026-12-15T10:03:43+00:00")
         self.assertTrue(item["link"].startswith("https://nsearchives.nseindia.in/"))
+
+    def test_bse_announcements_are_matched_and_normalized(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            errors = []
+            names = news.nse_company_names({"RELIANCE": None}, errors)
+            retrieved_at = datetime.datetime(2026, 12, 15, 20, 0,
+                                             tzinfo=datetime.timezone.utc)
+            items = news.parse_bse_announcements(
+                raw("bse-announcements.xml"), {"RELIANCE": None}, names,
+                retrieved_at=retrieved_at, errors=errors)
+        finally:
+            market_config.configure(old)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["ticker"], "RELIANCE")
+        self.assertEqual(item["symbol"], "RELIANCE")
+        self.assertEqual(item["company"], "Reliance Industries Ltd.")
+        self.assertEqual(item["exchange"], "BSE")
+        self.assertEqual(item["scrip_code"], "732573")
+        self.assertEqual(item["published_at"].isoformat(), "2026-12-15T13:45:56+00:00")
+        self.assertEqual(item["published_at_raw"], "15-Dec-2026 19:15:56")
+        self.assertEqual(item["retrieved_at"], retrieved_at)
+        self.assertIn("Asia/Kolkata (assumed", item["publication_timezone"])
+        self.assertEqual(item["source_url"], item["link"])
+        self.assertTrue(item["source_verified"])
+        self.assertEqual(item["original_headline"], "Reliance Industries Ltd (732573)")
+        self.assertIn("maturity proceeds", item["original_content"])
+        self.assertEqual(item["announcement_category"], "other_corporate")
+        serialized = news._json_ready(items)[0]
+        self.assertEqual(serialized["published_at"], "2026-12-15T13:45:56+00:00")
+        self.assertEqual(serialized["retrieved_at"], retrieved_at.isoformat())
+        self.assertEqual(serialized["source_references"][0]["exchange"], "BSE")
+
+    def test_bse_parser_rejects_non_exchange_attachment_links(self):
+        xml = b"""<rss><channel><title>BSE - Latest Corporate Announcements</title>
+        <item><title>Reliance Industries Ltd (500325)</title>
+        <link>https://example.invalid/notice.pdf</link><scripcode>500325</scripcode>
+        <description>Board meeting intimation</description>
+        <pubDate>15-Dec-2026 19:15:56</pubDate></item></channel></rss>"""
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            errors = []
+            items = news.parse_bse_announcements(
+                xml, {"RELIANCE": None}, {"RELIANCE": "Reliance Industries Ltd."},
+                errors=errors)
+        finally:
+            market_config.configure(old)
+        self.assertEqual(items, [])
+        self.assertTrue(any("untrusted attachment links (1)" in error for error in errors))
+
+    def test_bse_empty_rss_channel_is_a_valid_no_announcements_result(self):
+        xml = b"""<rss><channel><title>BSE - Latest Corporate Announcements</title>
+        </channel></rss>"""
+        errors = []
+        items = news.parse_bse_announcements(
+            xml, {"RELIANCE": None}, {"RELIANCE": "Reliance Industries Ltd."},
+            errors=errors)
+        self.assertEqual(items, [])
+        self.assertEqual(errors, [])
+
+    def test_announcement_category_labels_are_explicit_keyword_inferences(self):
+        cases = {
+            "results": "Unaudited financial results for the quarter",
+            "board_meeting": "Meeting of the Board of Directors scheduled",
+            "dividend": "Recommendation of final dividend",
+            "stock_split": "Sub-division of equity shares",
+            "bonus_issue": "Issue of bonus shares",
+            "merger_acquisition": "Scheme of amalgamation with the subsidiary",
+            "fundraising": "Qualified institutions placement",
+            "insider_promoter_disclosure": "Promoter shareholding pattern disclosure",
+            "material_development": "Intimation under Regulation 30",
+        }
+        for expected, text in cases.items():
+            with self.subTest(category=expected):
+                self.assertIn(expected, news.classify_announcement("", text))
+
+    def test_india_collect_uses_the_bse_feed(self):
+        class NoYahooFetcher(news.Fetcher):
+            def get(self, url, name, sec=False):
+                if name.startswith("yahoo-"):
+                    return b"<rss><channel /></rss>"
+                return super().get(url, name, sec)
+
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            errors = []
+            items = news.collect(NoYahooFetcher(offline=DIR), {"RELIANCE": None}, {},
+                                 sec=True, errors=errors)
+        finally:
+            market_config.configure(old)
+        self.assertTrue(any(item["source"] == "BSE" and item["ticker"] == "RELIANCE"
+                            for item in items))
+        self.assertFalse(any(error.startswith("BSE announcements:") for error in errors))
+        self.assertTrue(any("BSE announcements are also enabled" in error for error in errors))
 
     def test_india_collect_uses_nse_feed_without_sec_requests(self):
         old = market_config.current()
@@ -126,6 +229,45 @@ class Tagging(unittest.TestCase):
         items = news.dedupe(news.tag(a + b, {"AAPL": None, "GOOGL": None}))
         self.assertEqual(len(items), 6)
         self.assertEqual(items[0]["touches"], ["AAPL", "GOOGL"])
+
+    def test_dedupe_merges_cross_exchange_announcements_without_losing_sources(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            bse_items = news.parse_bse_announcements(
+                raw("bse-announcements.xml"), {"RELIANCE": None},
+                {"RELIANCE": "Reliance Industries Ltd."})
+        finally:
+            market_config.configure(old)
+        bse_item = bse_items[0]
+        nse_item = dict(bse_item)
+        nse_item.update({
+            "id": "nse:duplicate-announcement",
+            "source_ids": ["nse:duplicate-announcement"],
+            "source": "NSE",
+            "exchange": "NSE",
+            "source_url": "https://nsearchives.nseindia.in/content/duplicate.xml",
+            "feed_url": news.NSE_ANNOUNCEMENTS,
+            "source_references": [{
+                "exchange": "NSE",
+                "source_url": "https://nsearchives.nseindia.in/content/duplicate.xml",
+                "feed_url": news.NSE_ANNOUNCEMENTS,
+            }],
+            "source_exchanges": ["NSE"],
+        })
+        merged = news.dedupe(news.tag(
+            [bse_item, nse_item], {"RELIANCE": "Reliance Industries Ltd."}))
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["source_exchanges"], ["BSE", "NSE"])
+        self.assertEqual(
+            {ref["exchange"] for ref in merged[0]["source_references"]}, {"BSE", "NSE"})
+        now = bse_item["time"] + datetime.timedelta(minutes=5)
+        previously_seen = {news.fingerprint(nse_item): now.isoformat()}
+        self.assertEqual(news.select(merged, {"seen": previously_seen}, now), [])
+        state = {}
+        news.remember(merged, state, now)
+        self.assertIn(news.fingerprint(bse_item), state["seen"])
+        self.assertIn(news.fingerprint(nse_item), state["seen"])
 
 
 class Check(unittest.TestCase):
