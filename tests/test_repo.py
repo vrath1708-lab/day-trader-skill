@@ -123,7 +123,7 @@ class Repo(unittest.TestCase):
         with open(os.path.join(ROOT, "trader-budget", "config.example.json")) as fh:
             cfg = json.load(fh)
         for k in ("market", "max_loss_per_trade_usd", "max_daily_loss_usd", "max_trades_per_day",
-                  "min_reward_risk", "require_stop", "no_entries_after", "flat_by"):
+                  "max_open_positions", "min_reward_risk", "require_stop", "no_entries_after", "flat_by"):
             self.assertIn(k, cfg, k)
         self.assertIn(cfg["market"], ("US", "IN"))
         self.assertIs(cfg["require_stop"], True)

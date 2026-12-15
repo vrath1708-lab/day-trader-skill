@@ -60,9 +60,11 @@ so trader-broker only shows an order as ready if THIS exact order passed today.
 """
 
 import argparse
+import csv
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -77,6 +79,7 @@ DEFAULTS = {
     "min_order_usd": 5, "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_trades_per_day": 3,
     "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True,
     "no_entries_before": "09:45", "no_entries_after": "15:30", "flat_by": "15:55",
+    "max_open_positions": 0,
     "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
     "pdt_guard": False,
 }
@@ -256,6 +259,30 @@ def _f(x):
         return None
 
 
+def configured_amount(cfg, key):
+    """Use an INR-specific override in India, keeping legacy USD keys compatible."""
+    if market_config.current()["market"] == "IN" and key.endswith("_usd"):
+        inr_key = key[:-4] + "_inr"
+        if cfg.get(inr_key) is not None:
+            return cfg[inr_key]
+    return cfg.get(key)
+
+
+def nse_symbols(profile):
+    """Read the configured NSE universe used by the scanner."""
+    path = profile.get("universe_file")
+    if not path:
+        raise RiskError("market=IN needs a configured universe_file for NSE symbol validation")
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames or "Symbol" not in reader.fieldnames:
+                raise RiskError("%s must contain a Symbol column for NSE risk checks" % path)
+            return {(row.get("Symbol") or "").strip().upper() for row in reader if row.get("Symbol")}
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise RiskError("cannot read the NSE universe file %s: %s" % (path, exc))
+
+
 def money(x):
     return market_config.format_money(x, trim_zeros=True)
 
@@ -355,6 +382,17 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         raise RiskError(str(e))
     c = dict(DEFAULTS)
     c.update(profile)
+    if c.get("max_open_positions") is None:
+        open_cap = 0
+    else:
+        raw_open_cap = c["max_open_positions"]
+        open_cap_value = _f(raw_open_cap)
+        if (isinstance(raw_open_cap, bool) or open_cap_value is None
+                or not math.isfinite(open_cap_value) or not open_cap_value.is_integer()
+                or open_cap_value < 0):
+            raise RiskError("max_open_positions must be a non-negative whole number (0 means unlimited)")
+        open_cap = int(open_cap_value)
+    allowed_nse_symbols = nse_symbols(profile) if profile["market"] == "IN" else None
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
     now_utc = now or parse_now(None)
     now_et = to_eastern(now_utc)
@@ -374,12 +412,19 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             loss_today += ml
     placed_keys = {(str(r.get("symbol", "")).upper(), r.get("side")) for r in done_today}
     win_reasons, win_warns = window_check(now_et, c)
-    pdt_n, pdt_list = day_trades(state, today) if c.get("pdt_guard") else (0, [])
+    pdt_enabled = bool(c.get("pdt_guard")) and profile["market"] == "US"
+    pdt_n, pdt_list = day_trades(state, today) if pdt_enabled else (0, [])
     seen = set()
     results = []
     batch_entries, batch_loss = 0, 0.0
     if not c.get("paper", True):
-        top_warn.append("LIVE account (\"paper\": false): these orders use real money")
+        if profile["market"] == "IN":
+            top_warn.append("paper is false, but the India adapter only generates a manual ticket and "
+                            "cannot transmit an order")
+        else:
+            top_warn.append("LIVE account (\"paper\": false): these orders use real money")
+    if c.get("pdt_guard") and profile["market"] == "IN":
+        top_warn.append("pdt_guard is ignored for market=IN; the US pattern day trader rule does not apply")
     top_warn.extend(win_warns)
 
     def fresh(sym):
@@ -457,9 +502,19 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                "(\"allow_options\": false)" % sym)
             else:
                 warns.append("option order: options can lose 100%% of what you pay")
-        elif sym and ("/" in sym or not TICKER.match(sym)):
+        elif sym and profile["market"] == "IN" and sym not in allowed_nse_symbols:
+            reasons.append("asset: %s is not in the configured NSE universe; use a listed symbol from %s"
+                           % (sym, profile["universe_file"]))
+        elif sym and profile["market"] == "US" and ("/" in sym or not TICKER.match(sym)):
             reasons.append("asset: %s does not look like a US stock or ETF ticker; "
                            "this pack trades stocks and ETFs only" % sym)
+        if profile["market"] == "IN":
+            quantity = _f(qty)
+            if notional is not None:
+                reasons.append("format: market=IN tickets require qty; notional orders are unsupported")
+            elif (quantity is None or not math.isfinite(quantity) or quantity <= 0
+                  or not quantity.is_integer()):
+                reasons.append("format: market=IN ticket qty must be a positive whole number of shares")
 
         # the reference price: what one share costs to get in
         plan_entry = _f(plan.get("entry"))
@@ -509,18 +564,25 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if sym in blocked:
             later.append("blocked: %s is on your blocked list" % sym)
         if value is not None:
-            if value < float(c.get("min_order_usd") or 0) - CENT:
+            min_order = _f(configured_amount(c, "min_order_usd")) or 0
+            max_order = _f(configured_amount(c, "max_order_usd"))
+            if value < min_order - CENT:
                 later.append("size: %s is under your %s minimum order"
-                             % (money(value), money(c["min_order_usd"])))
-            if c.get("max_order_usd") and value > float(c["max_order_usd"]) + CENT:
+                             % (money(value), money(min_order)))
+            if max_order and value > max_order + CENT:
                 later.append("size: %s is over your %s max order"
-                             % (money(value), money(c["max_order_usd"])))
+                             % (money(value), money(max_order)))
 
         # account effects, simulated in order
         cash = acct["cash"]
         total = cash + sum(acct["values"].values())
         buffer_usd = total * float(c.get("cash_buffer_pct") or 0) / 100.0
         if value is not None and side == "buy" and kind == "entry":
+            if open_cap and held <= 1e-9:
+                open_count = sum(1 for shares in acct["shares"].values() if abs(shares) > 1e-9)
+                if open_count >= open_cap:
+                    later.append("positions: %d open position%s already at your max_open_positions limit of %d"
+                                 % (open_count, "" if open_count == 1 else "s", open_cap))
             after_cash = cash - value
             if after_cash < -CENT and not c.get("allow_margin"):
                 later.append("cash: needs %s but only %s cash; that would be margin (borrowed money)"
@@ -573,7 +635,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
-                    cap = _f(c.get("max_loss_per_trade_usd"))
+                    cap = _f(configured_amount(c, "max_loss_per_trade_usd"))
                     if cap and max_loss > cap + CENT:
                         later.append("loss: %s shares x %s risk a share = %s at the stop, over your %s max loss "
                                      "per trade" % (_num(shares), _p(risk_ps), money(max_loss), money(cap)))
@@ -590,7 +652,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     elif min_rr:
                         later.append("reward:risk: no target to measure it against (min_reward_risk %s)"
                                      % _num(min_rr))
-            daily = _f(c.get("max_daily_loss_usd"))
+            daily = _f(configured_amount(c, "max_daily_loss_usd"))
             if daily and max_loss is not None:
                 used = loss_today + batch_loss
                 if used + max_loss > daily + CENT:
@@ -602,7 +664,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
             later.extend(win_reasons)
-            if c.get("pdt_guard") and pdt_n >= 3:
+            if pdt_enabled and pdt_n >= 3:
                 later.append("pdt: %d day trades in the last 5 business days (%s); a 4th trips the "
                              "pattern-day-trader rule your broker applies (\"pdt_guard\": true)"
                              % (pdt_n, ", ".join(pdt_list)))
@@ -611,8 +673,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                             % (_p(ref), REF_WORDS.get(ref_from, ref_from), _p(stop),
                                _p(target) if target else "none", _p(risk_ps)))
                 info.append("max loss %s%s, reward:risk %s%s"
-                            % (money(max_loss), (" (limit %s)" % money(c["max_loss_per_trade_usd"]))
-                               if _f(c.get("max_loss_per_trade_usd")) else "",
+                            % (money(max_loss), (" (limit %s)" % money(configured_amount(
+                                c, "max_loss_per_trade_usd")))
+                               if _f(configured_amount(c, "max_loss_per_trade_usd")) else "",
                                ("%.2f" % rr) if rr is not None else "n/a",
                                (" (min %s)" % _num(c["min_reward_risk"])) if _f(c.get("min_reward_risk")) else ""))
             if daily or cap_t:
@@ -679,7 +742,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         "warnings": top_warn,
         "cash_after": round(acct["cash"], 2),
         "today": {"orders_placed": count_today, "entries_placed": len(entries_today),
-                  "loss_at_risk": round(loss_today, 2), "day_trades_5d": pdt_n if c.get("pdt_guard") else None},
+                  "loss_at_risk": round(loss_today, 2), "day_trades_5d": pdt_n if pdt_enabled else None},
     }
 
 
@@ -759,6 +822,8 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
+        cfg = read_json(a.config, "config", required=False) or {}
+        market_config.configure(cfg)
         now = parse_now(a.now)
         if a.today and not re.match(r"^\d{4}-\d{2}-\d{2}$", a.today):
             raise RiskError("--today wants a date like 2026-10-19")
@@ -766,7 +831,6 @@ def main(argv=None):
         orders = doc.get("orders", doc) if isinstance(doc, dict) else doc
         if not isinstance(orders, list) or not orders:
             raise RiskError("no orders in %s" % a.orders)
-        cfg = read_json(a.config, "config", required=False) or {}
         portfolio = read_json(a.portfolio, "portfolio", required=False)
         pdoc = read_json(a.prices, "prices", required=False) or {}
         prices, times = load_prices(pdoc)

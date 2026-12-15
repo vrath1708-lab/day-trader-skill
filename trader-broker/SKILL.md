@@ -1,8 +1,8 @@
 ---
 name: trader-broker
 description: >-
-  Order Executor. Sends approved orders to your broker, paper trading by
-  default, never without your yes. Shows each order as a plain ticket (a
+  Order Executor. For US, prepares approved orders for your broker, paper trading by
+  default, never without your yes. For India, it only generates a manual ticket. Shows each order as a plain ticket (a
   bracket shows its stop-loss, take-profit and the max loss at the stop)
   plus the exact JSON for Alpaca's place_stock_order, records your yes word
   for word, then Claude's own Allow once / Deny card asks again. Builds the
@@ -43,7 +43,8 @@ python3 "${CLAUDE_SKILL_DIR}/ticket.py" log
 
 `ticket.py` never talks to a broker. It renders tickets, checks that a reply
 is a real yes for that order, builds the flatten ticket, and keeps the log in
-`trader/state/broker.json`. `--now "2026-10-19 10:15"` pins the clock (New York time).
+`trader/state/broker.json`. `--now "2026-10-19 10:15"` pins the clock in the
+configured market timezone.
 
 ## What it reads and writes
 
@@ -54,6 +55,23 @@ is a real yes for that order, builds the flatten ticket, and keeps the log in
 | `trader/state/broker.json` | every yes, no, placed, failed and filled, with each entry's max loss |
 | `trader/portfolio.json` | cash and shares, updated by `fill` and by `result --filled-qty` |
 | `trader/plan.json` | the flat-by time for `flatten` |
+
+## India: ticket-only adapter
+
+With `"market": "IN"`, trader-broker uses a local ticket-only adapter intended
+for manual entry into Zerodha Kite or Upstox. It produces an NSE ticket with
+symbol, side, whole-share quantity, order type, stop, target, and product
+type `MIS`. It has no broker API integration, needs no API keys, and cannot
+submit a live order, even if `"paper": false`.
+
+The normal gates still apply: trader-risk must pass the exact order, then the
+user must explicitly reply yes before the tool generates the final ticket.
+That yes approves ticket generation only, not a trade. Stop and target are
+reference values in the ticket; this stub does not submit protective orders.
+The user must review any manual entry themselves.
+
+Use the bare NSE symbol (for example `INFY`, not the Yahoo symbol `INFY.NS`).
+India orders require a whole-share `qty`; notional orders are blocked.
 
 ## Setup A: Alpaca (official MCP server, Claude Desktop)
 

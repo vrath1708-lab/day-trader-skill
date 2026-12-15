@@ -341,6 +341,8 @@ def status_of(order, risk, state, today):
     if rec:
         st = rec.get("status")
         if st == "approved":
+            if market_config.current()["market"] == "IN":
+                return False, "APPROVED for a manual ticket; this tool has not sent an order", rv
             return False, "APPROVED by you at %s, waiting for the place_stock_order call" % rec.get("at"), rv
         return False, "DONE: %s at %s" % (st, rec.get("at")), rv
     return True, "READY: trader-risk PASS, waiting for your yes", rv
@@ -353,11 +355,51 @@ def kind_of(order, rv):
     return "entry" if str(order.get("side", "")).lower() == "buy" else "exit"
 
 
+def india_order_ticket(order):
+    """Build a manual NSE ticket; this adapter has no broker connection."""
+    profile = market_config.current()
+    symbol = str(order.get("symbol", "")).strip().upper()
+    suffix = profile.get("symbol_suffix", "")
+    if suffix and symbol.endswith(suffix):
+        symbol = symbol[:-len(suffix)]
+    plan = order.get("plan") if isinstance(order.get("plan"), dict) else {}
+    stop = order.get("stop_loss_stop_price") or plan.get("stop")
+    target = order.get("take_profit_limit_price") or plan.get("target")
+    return {
+        "exchange": profile["exchange_name"],
+        "symbol": symbol,
+        "side": str(order.get("side", "")).upper(),
+        "qty": _str_num(order["qty"]) if order.get("qty") is not None else None,
+        "order_type": str(order.get("type", "market")).upper().replace("_", " "),
+        "limit_price": _str_num(order["limit_price"]) if order.get("limit_price") is not None else None,
+        "stop": _str_num(stop) if stop is not None else None,
+        "target": _str_num(target) if target is not None else None,
+        "product_type": profile["product_type"],
+    }
+
+
 # ---------------------------------------------------------------- rendering
 
 def render(order, idx, total, cfg, risk, state, today):
     ready, label, rv = status_of(order, risk, state, today)
     broker = str(cfg.get("broker", "alpaca")).lower()
+    if market_config.current()["market"] == "IN":
+        lines = ["INDIA TICKET %d of %d, ticket-only adapter (no order transmission)" % (idx, total)]
+        for part in plain_parts(order):
+            lines.append("  " + part)
+        if order.get("why"):
+            lines.append("  why: " + order["why"])
+        lines.append("  " + label)
+        for w in (rv or {}).get("warnings", []):
+            lines.append("  note: " + w)
+        lines.append("  Manual NSE ticket:")
+        for line in json.dumps(india_order_ticket(order), indent=2).splitlines():
+            lines.append("    " + line)
+        lines.append("  Stop and target are reference values only; this stub does not submit protective orders.")
+        if ready:
+            lines.append("  Reply \"yes\" to approve generating this ticket, or \"no\" to skip it.")
+            lines.append("  Approval does not place an order. Nothing is sent to Zerodha, Upstox, or any broker.")
+        return "\n".join(lines), ready
     paper = cfg.get("paper", True)
     acct = "PAPER account" if paper else "LIVE ACCOUNT, REAL MONEY"
     lines = ["ORDER %d of %d, %s, %s" % (idx, total, acct, "Interactive Brokers" if broker == "ibkr" else "Alpaca")]
@@ -388,6 +430,11 @@ def render(order, idx, total, cfg, risk, state, today):
 def ticket_json(order, idx, cfg, risk, state, today):
     ready, label, rv = status_of(order, risk, state, today)
     loss, stop = max_loss(order)
+    if market_config.current()["market"] == "IN":
+        return {"index": idx, "ready": ready, "status": label, "ticket_only": True,
+                "live_submission": False, "broker": cfg.get("broker", "ticket_only"),
+                "ticket": india_order_ticket(order), "why": order.get("why", ""),
+                "bracket": is_bracket(order), "max_loss": loss, "stop": stop}
     return {"index": idx, "ready": ready, "status": label, "plain": plain(order),
             "fingerprint": fingerprint(order), "paper": bool(cfg.get("paper", True)),
             "broker": cfg.get("broker", "alpaca"), "tool": "place_stock_order",
@@ -522,7 +569,11 @@ def cmd_approve(a):
     state.setdefault("orders", []).append(rec)
     write_json(a.state, state)
     print("Recorded your yes for order %d: %s." % (a.index, plain(order)))
-    if str(cfg.get("broker", "alpaca")).lower() == "ibkr":
+    if market_config.current()["market"] == "IN":
+        print("Approval is for ticket generation only. No order has been sent.")
+        print(json.dumps(india_order_ticket(order), indent=2))
+        print("If you decide to proceed, enter the ticket manually in your broker.")
+    elif str(cfg.get("broker", "alpaca")).lower() == "ibkr":
         print("Now draft it with the Interactive Brokers connector; approve it in your IBKR account.")
     else:
         print("Now call place_stock_order with exactly:")
@@ -568,6 +619,8 @@ def cmd_result(a):
         log_fill(a.state, now, today, rec["symbol"], rec["side"], a.filled_qty, a.filled_price)
         print("Added the fill to %s." % a.portfolio)
     elif a.status == "placed":
+        if market_config.current()["market"] == "IN":
+            print("This records your manual action only; ticket.py did not send an order.")
         print("When it fills, record it: ticket.py fill --symbol %s --side %s --qty Q --price P"
               % (rec["symbol"], rec["side"]))
         if rec.get("kind") == "entry" and is_bracket(order):
@@ -629,9 +682,13 @@ def cmd_flatten(a):
     print("  1. trader-risk: check.py. A sell that only closes what you hold is never blocked by the daily")
     print("     limits or the entry window.")
     print("  2. ticket.py show, then the user's yes for this one order.")
-    print("  3. If the bracket's stop-loss and take-profit are still open, Alpaca holds these shares for them")
-    print("     and rejects a new sell. Cancel them first: get_orders (status open, nested true), then")
-    print("     cancel_order_by_id for each open leg (Needs approval). Then place_stock_order with the ticket.")
+    if market_config.current()["market"] == "IN":
+        print("  3. Approval only generates a manual NSE ticket. Nothing is sent to a broker; enter it yourself")
+        print("     only if you choose. Stop and target are references and are not submitted by this stub.")
+    else:
+        print("  3. If the bracket's stop-loss and take-profit are still open, Alpaca holds these shares for them")
+        print("     and rejects a new sell. Cancel them first: get_orders (status open, nested true), then")
+        print("     cancel_order_by_id for each open leg (Needs approval). Then place_stock_order with the ticket.")
     return 0
 
 

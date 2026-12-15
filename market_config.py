@@ -79,6 +79,7 @@ PROFILES = {
         "symbol_suffix": ".NS",
         "universe_source": "csv",
         "universe_file": "trader-scanner/nse_nifty50.csv",
+        "product_type": "MIS",
         "cost_model": market_costs.DEFAULT_INDIA_COST_MODEL,
         "broker": "ticket_only",
         "yahoo_region": "IN",

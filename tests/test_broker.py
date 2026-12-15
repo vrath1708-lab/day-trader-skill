@@ -7,6 +7,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
+import market_config
 
 ticket = load("trader-broker", "ticket")
 check = load("trader-risk", "check")
@@ -192,6 +193,45 @@ class Flow(unittest.TestCase):
         res = check.check([tsla()], {"budget": 5000}, state=st, now=check.parse_now("2026-10-19 10:30"))
         self.assertIn("already placed today", " ".join(res["results"][0]["reasons"]))
         self.assertEqual((res["today"]["entries_placed"], res["today"]["loss_at_risk"]), (1, 46.88))
+
+    def test_india_generates_an_approved_mis_ticket_without_order_submission(self):
+        old = market_config.current()
+        try:
+            self._assert_india_ticket_flow()
+        finally:
+            market_config.configure(old)
+
+    def _assert_india_ticket_flow(self):
+        with open(self.cfg) as fh:
+            config = json.load(fh)
+        config.update({"market": "IN", "broker": "ticket_only", "paper": False, "budget": 10000,
+                       "cash_buffer_pct": 0, "max_position_pct": 100, "max_open_positions": 3,
+                       "max_order_inr": 10000, "min_order_inr": 1, "max_loss_per_trade_inr": 100,
+                       "max_daily_loss_inr": 150, "min_reward_risk": 0})
+        with open(self.cfg, "w") as fh:
+            json.dump(config, fh)
+        order = {"symbol": "INFY", "side": "buy", "qty": "5", "type": "market", "time_in_force": "day",
+                 "order_class": "bracket", "take_profit_limit_price": "1020",
+                 "stop_loss_stop_price": "990", "plan": {"entry": 1000, "stop": 990, "target": 1020}}
+        with open(self.orders, "w") as fh:
+            json.dump({"orders": [order]}, fh)
+        self.assertEqual(self.run_risk(), 0)
+
+        code, out, err = run(self.args("show", "--index", "1", "--json"))
+        self.assertEqual(code, 0, err)
+        shown = json.loads(out)
+        self.assertTrue(shown["ticket_only"])
+        self.assertFalse(shown["live_submission"])
+        self.assertEqual(shown["ticket"]["product_type"], "MIS")
+        self.assertEqual(shown["ticket"]["symbol"], "INFY")
+        self.assertNotIn("tool", shown)
+
+        code, out, err = run(self.args("approve", "--index", "1", "--reply", "yes"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("No order has been sent", out)
+        self.assertIn('"product_type": "MIS"', out)
+        self.assertNotIn("place_stock_order", out)
+        self.assertEqual([r["status"] for r in self.state_doc()["orders"]], ["approved"])
 
     def test_flatten_by_the_close(self):
         self.run_risk()

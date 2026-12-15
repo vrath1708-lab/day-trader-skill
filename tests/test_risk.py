@@ -7,6 +7,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
+import market_config
 
 check = load("trader-risk", "check")
 ticket = load("trader-broker", "ticket")
@@ -267,6 +268,78 @@ class DayTradeChecks(unittest.TestCase):
         self.assertIn("pdt: 3 day trades", reasons(res))
         buy_only = {"orders": [placed("AMD", day="2026-10-15"), placed("NVDA", day="2026-10-16")]}
         self.assertEqual(check.day_trades(buy_only, TODAY)[0], 0)
+
+    def test_pdt_guard_is_ignored_in_india(self):
+        def trade(day):
+            return [placed("X" + day[-2:], day=day),
+                    placed("X" + day[-2:], side="sell", day=day, kind="exit",
+                           status="filled", max_loss=None)]
+        state = {"orders": trade("2026-10-13") + trade("2026-10-14") + trade("2026-10-15")}
+        india = cfg(market="IN", pdt_guard=True, budget=10000, max_position_pct=100,
+                    cash_buffer_pct=0, min_reward_risk=0, max_loss_per_trade_inr=200,
+                    max_daily_loss_inr=500, max_order_inr=10000, min_order_inr=1)
+        order = bracket("INFY", 5, 1000, 990, 1020)
+        old = market_config.current()
+        try:
+            market_config.configure(india)
+            res = check.check([order], india, state=state, now=at(NOW))
+        finally:
+            market_config.configure(old)
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertIn("pdt_guard is ignored for market=IN", " ".join(res["warnings"]))
+        self.assertIsNone(res["today"]["day_trades_5d"])
+
+    def test_indian_limits_use_inr_overrides(self):
+        india = cfg(market="IN", budget=10000, max_position_pct=100, cash_buffer_pct=0,
+                    max_loss_per_trade_inr=80, max_daily_loss_inr=90,
+                    max_order_inr=10000, min_order_inr=1, min_reward_risk=0)
+        order = bracket("INFY", 10, 1000, 990, 1020)
+        old = market_config.current()
+        try:
+            market_config.configure(india)
+            res = check.check([order], india, now=at(NOW))
+        finally:
+            market_config.configure(old)
+        why = reasons(res)
+        self.assertIn("max loss per trade", why)
+        self.assertIn("daily loss", why)
+        self.assertIn("INR", why)
+
+    def test_indian_symbol_uses_the_configured_nse_universe(self):
+        india = cfg(market="IN", budget=10000, max_position_pct=100, cash_buffer_pct=0,
+                    max_loss_per_trade_inr=0, max_daily_loss_inr=0,
+                    max_order_inr=10000, min_order_inr=1, min_reward_risk=0)
+        order = bracket("BAJAJ-AUTO", 1, 1000, 990, 1020)
+        old = market_config.current()
+        try:
+            market_config.configure(india)
+            res = check.check([order], india, now=at(NOW))
+            unknown = check.check([bracket("NOTANSE", 1, 1000, 990, 1020)], india, now=at(NOW))
+        finally:
+            market_config.configure(old)
+        self.assertNotIn("asset:", reasons(res))
+        self.assertIn("configured NSE universe", reasons(unknown))
+
+    def test_open_positions_and_capital_are_limited(self):
+        india = cfg(market="IN", budget=10000, max_position_pct=100, cash_buffer_pct=0,
+                    max_open_positions=1, max_loss_per_trade_inr=0, max_daily_loss_inr=0,
+                    max_order_inr=20000, min_order_inr=1, min_reward_risk=0)
+        first = bracket("INFY", 6, 1000, 990, 1020)
+        second = bracket("TCS", 1, 1000, 990, 1020)
+        old = market_config.current()
+        try:
+            market_config.configure(india)
+            positions = check.check([first, second], india, now=at(NOW))
+            notional = {"symbol": "INFY", "side": "buy", "notional": "1000",
+                        "type": "market", "time_in_force": "day"}
+            notional_result = check.check([notional], india, prices={"INFY": 1000}, now=at(NOW))
+            over_capital = check.check([bracket("INFY", 11, 1000, 990, 1020)], india, now=at(NOW))
+        finally:
+            market_config.configure(old)
+        self.assertEqual(verdicts(positions), ["PASS", "BLOCK"])
+        self.assertIn("max_open_positions", reasons(positions, 1))
+        self.assertIn("notional orders are unsupported", reasons(notional_result))
+        self.assertIn("would be margin", reasons(over_capital))
 
     def test_a_short_entry_when_allowed(self):
         short = {"symbol": "TSLA", "side": "sell", "qty": "8", "type": "market", "time_in_force": "day",
