@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 
-from _load import load, FIX
+from _load import load, FIX, ROOT
 
 scan = load("trader-scanner", "scan")
 
@@ -75,6 +75,34 @@ class Universe(unittest.TestCase):
         self.assertEqual(self.counts["rows"], 36)
         self.assertEqual(self.created, "2026-10-19 10:01")
         self.assertEqual(dict(self.kept)["TSLA"], "Tesla, Inc. - Common Stock")
+
+    def test_nse_constituent_csvs_load_with_the_indian_profile(self):
+        old = scan.market_config.current()
+        try:
+            path50 = os.path.join(ROOT, "trader-scanner", "nse_nifty50.csv")
+            path200 = os.path.join(ROOT, "trader-scanner", "nse_nifty200.csv")
+            cfg = scan.market_config.configure({"market": "IN", "universe_file": path50})
+            args = type("Args", (), {"symbols": None, "watchlist": None, "universe": None, "limit": None})()
+            self.assertEqual(len(scan.read_symbols(args)), 50)
+            self.assertEqual(scan.to_yahoo("RELIANCE"), "RELIANCE.NS")
+            scan.market_config.configure(dict(cfg, universe_file=path200))
+            self.assertEqual(len(scan.read_symbols(args)), 200)
+        finally:
+            scan.market_config.configure(old)
+
+    def test_universe_command_uses_the_configured_indian_csv(self):
+        old = scan.market_config.current()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                config = os.path.join(directory, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"market": "IN", "universe_file": os.path.join(
+                        ROOT, "trader-scanner", "nse_nifty50.csv")}, fh)
+                code, text, error = run(["universe", "--config", config, "--json"])
+            self.assertEqual(code, 0, error)
+            self.assertEqual(json.loads(text)["count"], 50)
+        finally:
+            scan.market_config.configure(old)
 
     def test_one_case_per_rule(self):
         cases = {
@@ -173,13 +201,16 @@ class Network(unittest.TestCase):
 
     def setUp(self):
         self.calls, self.sleeps = [], []
-        self._get, self._sleep = scan.http_get, scan.SLEEP
+        self._get, self._sleep, self._cache = scan.http_get, scan.SLEEP, scan.CACHE_DIR
+        self.cache = tempfile.TemporaryDirectory()
+        scan.CACHE_DIR = self.cache.name
         scan.SLEEP = self.sleeps.append
         with open(LIVE, encoding="utf-8") as fh:
             self.body = fh.read()
 
     def tearDown(self):
-        scan.http_get, scan.SLEEP = self._get, self._sleep
+        scan.http_get, scan.SLEEP, scan.CACHE_DIR = self._get, self._sleep, self._cache
+        self.cache.cleanup()
 
     def answers(self, codes):
         codes = list(codes)

@@ -309,13 +309,16 @@ class Network(unittest.TestCase):
 
     def setUp(self):
         self.calls, self.sleeps = [], []
-        self._open, self._sleep = entry._open_url, entry._sleep
+        self._open, self._sleep, self._cache = entry._open_url, entry._sleep, entry.CACHE_DIR
+        self.cache = tempfile.TemporaryDirectory()
+        entry.CACHE_DIR = self.cache.name
         entry._sleep = lambda s: self.sleeps.append(s)
         with open(TSLA) as fh:
             self.body = fh.read()
 
     def tearDown(self):
-        entry._open_url, entry._sleep = self._open, self._sleep
+        entry._open_url, entry._sleep, entry.CACHE_DIR = self._open, self._sleep, self._cache
+        self.cache.cleanup()
 
     def answers(self, *codes):
         seq = list(codes)

@@ -15,10 +15,11 @@ session in the data.
     python3 timemachine.py chart --from trader/timemachine.json
 
 How the replays work (the reel's sim.py, same algorithm, same random draws):
-  1. Fetch 60 days of 5-minute bars (Yahoo v8 chart, range=60d interval=5m;
-     one request). Keep only FULL sessions before the plan's date: 78 bars,
-     9:30 to 4:00 New York time. Half days, gaps and today are left out.
-  2. The pool: for every bar slot 1..77 of the day, each past session's bar as
+  1. Fetch Yahoo's available 5-minute history (range=60d interval=5m; one
+     request). Keep only FULL sessions before the plan's date: bars per session
+     come from the configured market's open and close,
+     so half days, gaps and today are left out.
+  2. The pool: for every five-minute slot after the open, each past session's bar as
      ratios to the previous bar's close: (open, high, low, close) / prev close.
   3. One replay starts at the entry price and walks the rest of the session.
      For each bar i it picks a slot j = i + randint(-window, window), kept in
@@ -82,6 +83,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
+import market_cache
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
@@ -91,7 +93,9 @@ INTERVAL = 300       # 5-minute bars, in seconds
 SESSION_BARS = 78
 OPEN_MIN = 9 * 60 + 30
 CLOSE_MIN = 16 * 60
+HISTORY_CLOSE_MIN = CLOSE_MIN
 MIN_SESSIONS = 20
+CACHE_DIR = market_cache.CACHE_DIR
 SAMPLE_PATHS = 160
 BAND_PATHS = 2000
 BAND_Q = (0.05, 0.25, 0.5, 0.75, 0.95)
@@ -130,7 +134,7 @@ def eastern_to_utc(local):
 
 
 def configure_market(values=None):
-    global SESSION_BARS, OPEN_MIN, CLOSE_MIN, EARLY_MIN, NYSE_EARLY_CLOSE
+    global SESSION_BARS, OPEN_MIN, CLOSE_MIN, HISTORY_CLOSE_MIN, EARLY_MIN, NYSE_EARLY_CLOSE
     try:
         cfg = (market_config.load_config(values) if isinstance(values, str)
                else market_config.configure(values or {}))
@@ -138,11 +142,16 @@ def configure_market(values=None):
         raise TMError(str(e))
     opening = market_config.parse_time(cfg["open_time"])
     closing = market_config.parse_time(cfg["close_time"])
+    history_close = market_config.parse_time(cfg.get("history_close_time", cfg["close_time"]),
+                                             "history_close_time")
     if market_config.session_minutes(cfg) % 5:
         raise TMError("market session length must be a multiple of the five-minute replay interval")
     OPEN_MIN = opening.hour * 60 + opening.minute
     CLOSE_MIN = closing.hour * 60 + closing.minute
-    SESSION_BARS = (CLOSE_MIN - OPEN_MIN) // 5
+    HISTORY_CLOSE_MIN = history_close.hour * 60 + history_close.minute
+    if (HISTORY_CLOSE_MIN - OPEN_MIN) % 5:
+        raise TMError("history session length must be a multiple of the five-minute replay interval")
+    SESSION_BARS = (HISTORY_CLOSE_MIN - OPEN_MIN) // 5
     early = market_config.parse_time(cfg["early_close_time"])
     EARLY_MIN = early.hour * 60 + early.minute
     NYSE_EARLY_CLOSE = cfg.get("early_closes", {})
@@ -205,6 +214,10 @@ def chart_url(sym, host="query2"):
         host, urllib.parse.quote(market_config.yahoo_symbol(sym)))
 
 
+def chart_symbol_matches(symbol, yahoo_symbol):
+    return not yahoo_symbol or yahoo_symbol.upper() == market_config.yahoo_symbol(symbol).upper()
+
+
 def _sleep(seconds):
     time.sleep(seconds)
 
@@ -219,13 +232,16 @@ def fetch_chart(sym):
     """One request for 60 days of 5-min bars. query2 first, one retry after a 429,
     then query1 on 429 or 5xx."""
     last = None
+    network_error = None
     for n, host in enumerate(HOSTS):
         if n:
             _sleep(PAUSE)
         for attempt in (0, 1):
             url = chart_url(sym, host)
             try:
-                return _get(url)
+                return market_cache.cached_get(url, lambda: _get(url), CACHE_DIR)
+            except market_cache.CacheError as e:
+                raise TMError(str(e))
             except urllib.error.HTTPError as e:
                 last = e.code
                 try:
@@ -241,11 +257,15 @@ def fetch_chart(sym):
                     raise TMError("Yahoo has no chart for %s (HTTP 404): check the ticker" % sym.upper())
                 raise TMError("Yahoo answered HTTP %d for %s" % (e.code, sym.upper()))
             except urllib.error.URLError as e:
-                raise TMError("could not reach Yahoo: %s" % e.reason)
+                network_error = str(e.reason)
+                break
             except OSError as e:
-                raise TMError("could not reach Yahoo: %s" % e)
+                network_error = str(e)
+                break
     if last == 429:
         raise TMError("Yahoo is rate limiting (HTTP 429). Wait a minute and run it again.")
+    if network_error:
+        raise TMError("could not reach Yahoo on either host: %s" % network_error)
     raise TMError("Yahoo answered HTTP %s for %s on both hosts. Try again later." % (last, sym.upper()))
 
 
@@ -301,7 +321,7 @@ def parse_bars(result, now_utc):
     bars = {}
     for i, ts in enumerate(stamps):
         o, h, l, c, v = [col[i] if i < len(col) else None for col in cols]
-        if ts is None or None in (o, h, l, c):
+        if ts is None:
             dropped["no_price"] += 1
             continue
         ts = int(ts)
@@ -313,6 +333,9 @@ def parse_bars(result, now_utc):
         mins = local.hour * 60 + local.minute - OPEN_MIN
         if mins < 0 or mins >= SESSION_BARS * 5:
             dropped["outside_hours"] += 1
+            continue
+        if None in (o, h, l, c):
+            dropped["no_price"] += 1
             continue
         if start + datetime.timedelta(seconds=INTERVAL) > as_of:
             dropped["not_complete"] += 1
@@ -331,8 +354,7 @@ def split_sessions(bars):
 
 
 def full_sessions(days, before):
-    """Full sessions (all 78 bars) strictly before the plan's date, oldest first,
-    and the short ones that were left out (half days, gaps)."""
+    """Full configured-history sessions before the plan's date, oldest first."""
     full, short = [], []
     for d in sorted(days):
         if d >= before:
@@ -584,15 +606,16 @@ def normalize_plan(raw, src="flags"):
     if k is None:
         raise TMError("the plan needs entry_time (the entry bar's close, e.g. 10:15 AM) or entry_bar")
     if not 0 <= k <= SESSION_BARS - 2:
-        raise TMError("the entry must close between 9:35 AM and 3:55 PM to leave bars to replay "
-                      "(got %s)" % clock12(OPEN_MIN + 5 * (k + 1)))
+        raise TMError("the entry must close between %s and %s to leave bars to replay (got %s)" % (
+            clock12(OPEN_MIN + 5), clock12(HISTORY_CLOSE_MIN - 5),
+            clock12(OPEN_MIN + 5 * (k + 1))))
     orng = raw.get("opening_range") or {}
     or_min = orng.get("minutes", 15) if isinstance(orng, dict) else 15
     try:
         or_min = int(or_min)
     except (TypeError, ValueError):
         raise TMError("opening_range.minutes must be a number")
-    if or_min < 5 or or_min % 5 or or_min >= 390:
+    if or_min < 5 or or_min % 5 or or_min >= SESSION_BARS * 5:
         raise TMError("opening_range.minutes must be a multiple of 5 (got %s)" % or_min)
     risk = (entry - stop) if long else (stop - entry)
     return {
@@ -639,7 +662,8 @@ def resolve_rule(plan, entry_day):
 # ---------------------------------------------------------------- the run
 
 def _until12(mc):
-    t = mc.get("until") or market_config.current()["close_time"]
+    cfg = market_config.current()
+    t = mc.get("until") or cfg.get("history_close_time", cfg["close_time"])
     return clock12(int(t[:2]) * 60 + int(t[3:]))
 
 
@@ -701,7 +725,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     result = chart_result(text, sym)
     meta, bars, dropped = parse_bars(result, now_utc)
     msym = str(meta.get("symbol") or "").upper()
-    if msym and msym != sym.replace(".", "-"):
+    if not chart_symbol_matches(sym, msym):
         raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
     gran = meta.get("dataGranularity")
     if gran and gran != "5m":
@@ -710,7 +734,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
     k = plan["entry_bar"]
     early = plan["date"] in NYSE_EARLY_CLOSE
-    end_min = EARLY_MIN if early else CLOSE_MIN
+    end_min = min(EARLY_MIN if early else CLOSE_MIN, HISTORY_CLOSE_MIN)
     until_min = end_min if until is None else parse_clock(until, "--until")
     if (until_min - OPEN_MIN) % 5 or until_min > end_min:
         raise TMError("--until must be on the 5-minute grid and no later than %s%s"
@@ -728,6 +752,15 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
                       % (clock24(OPEN_MIN + 5 * k), plan["entry_time"], plan["date"], sym, reason))
     eb = entry_day[k]
     warn = []
+    profile = market_config.current()
+    market_close = market_config.parse_time(profile["close_time"])
+    history_close = market_config.parse_time(
+        profile.get("history_close_time", profile["close_time"]))
+    if history_close < market_close:
+        warn.append("Yahoo 5-minute history is only available through %s; %s closes at %s, so this replay "
+                    "does not cover the final part of the session."
+                    % (history_close.strftime("%H:%M"), profile["exchange_name"],
+                       market_close.strftime("%H:%M")))
     if not eb["l"] - 0.01 <= plan["entry"] <= eb["h"] + 0.01:
         warn.append("the plan's entry %.2f is outside that bar's range %.2f to %.2f"
                     % (plan["entry"], eb["l"], eb["h"]))
@@ -755,6 +788,8 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source,
         "data": {"symbol": msym or sym, "interval": "5m", "range": "60d",
+                 "history_cutoff": clock24(HISTORY_CLOSE_MIN),
+                 "market_close": profile["close_time"],
                  "last_bar": "%s %s %s" % (
                      last_bar["date"], last_bar["start"],
                      market_config.current()["timezone_label"]),

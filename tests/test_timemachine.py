@@ -448,11 +448,14 @@ class Plans(unittest.TestCase):
 class Network(unittest.TestCase):
     def setUp(self):
         self.calls, self.sleeps = [], []
-        self._get, self._sleep = tm._get, tm._sleep
+        self._get, self._sleep, self._cache = tm._get, tm._sleep, tm.CACHE_DIR
+        self.cache = tempfile.TemporaryDirectory()
+        tm.CACHE_DIR = self.cache.name
         tm._sleep = self.sleeps.append
 
     def tearDown(self):
-        tm._get, tm._sleep = self._get, self._sleep
+        tm._get, tm._sleep, tm.CACHE_DIR = self._get, self._sleep, self._cache
+        self.cache.cleanup()
 
     def answer(self, codes):
         codes = list(codes)

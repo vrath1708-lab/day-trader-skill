@@ -153,12 +153,18 @@ class FakeNet(object):
 
 class Network(unittest.TestCase):
     def setUp(self):
-        self.saved = (alerts._urlopen, alerts._sleep)
+        self.saved = (alerts._urlopen, alerts._sleep, alerts.CACHE_DIR)
+        self.caches = []
 
     def tearDown(self):
-        alerts._urlopen, alerts._sleep = self.saved
+        alerts._urlopen, alerts._sleep, alerts.CACHE_DIR = self.saved
+        for cache in self.caches:
+            cache.cleanup()
 
     def net(self, codes):
+        cache = tempfile.TemporaryDirectory()
+        self.caches.append(cache)
+        alerts.CACHE_DIR = cache.name
         f = FakeNet(codes)
         alerts._urlopen = f.urlopen
         alerts._sleep = f.sleeps.append
@@ -172,6 +178,12 @@ class Network(unittest.TestCase):
         q, errors = alerts.get_quotes(["TSLA"])
         self.assertEqual((q["TSLA"]["price"], errors), (366.475, []))
         self.assertEqual(f.calls, [("query2.finance.yahoo.com", UA)])
+
+    def test_successful_yahoo_responses_are_cached(self):
+        f = self.net([200])
+        alerts.get_quotes(["TSLA"])
+        alerts.get_quotes(["TSLA"])
+        self.assertEqual(len(f.calls), 1)
 
     def test_one_retry_with_a_pause_on_429(self):
         f = self.net([429, 200])

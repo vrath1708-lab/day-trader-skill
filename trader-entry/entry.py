@@ -65,10 +65,12 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
+import market_cache
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5      # seconds between requests to the free endpoint
 BACKOFF = 5.0    # seconds before the one retry after an HTTP 429
+CACHE_DIR = market_cache.CACHE_DIR
 GRACE = 2        # seconds after a bar closes before watch asks for it
 SETTLE = 60      # seconds a closed bar may wait for Yahoo's data to catch up
 HOSTS = ("query2", "query1")
@@ -228,7 +230,9 @@ def yahoo_get(path):
         url = "https://%s.finance.yahoo.com%s" % (host, path)
         for attempt in (0, 1):
             try:
-                return _open_url(url)
+                return market_cache.cached_get(url, lambda: _open_url(url), CACHE_DIR)
+            except market_cache.CacheError as e:
+                raise EntryError(str(e))
             except urllib.error.HTTPError as e:
                 code, body = e.code, None
                 try:

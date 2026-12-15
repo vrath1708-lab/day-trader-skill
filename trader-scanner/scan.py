@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Chart Scanner for trader-scanner: scan thousands of charts for setups. Standard library only.
 
-    python3 scan.py universe                          # Nasdaq Trader lists -> trader/universe.txt
+    python3 scan.py universe                          # configured market's editable universe
     python3 scan.py daily                             # before the open: daily setups -> trader/watchlist.json
     python3 scan.py daily --symbols TSLA,NVDA,AMD     # or --watchlist FILE, or --limit 200
     python3 scan.py orb                               # after 9:50 AM ET: opening-range breakouts so far
     python3 scan.py orb --at 10:15 --or-minutes 15    # cut the clock at 10:15 AM ET
     python3 scan.py orb --offline wall5m.json.gz --now "2026-10-19 10:15" --min-price 0
 
-universe  Downloads Nasdaq Trader's symbol directories (nasdaqlisted.txt and
+universe  US downloads Nasdaq Trader's symbol directories (nasdaqlisted.txt and
           otherlisted.txt) and keeps US-listed common stocks, ordinary shares
           and ADRs. The rule, in order:
             1. not a test issue, not an ETF, not NextShares
@@ -24,6 +24,8 @@ universe  Downloads Nasdaq Trader's symbol directories (nasdaqlisted.txt and
                Global depositary shares, or partnership / trust units
             5. out: the name still says unit, right, bond, preferred or preference
             6. in: everything else (plain names like "AMETEK, Inc.")
+            India loads the configured universe_file CSV (NIFTY 50 by default;
+            NIFTY 200 is also supplied).
 
 daily     Pre-market scan of daily CLOSES (Yahoo spark: 20 symbols a request,
           3 months of 1-day bars, closes only). Liquidity from the spark meta:
@@ -52,15 +54,16 @@ orb       Opening-range breakouts, 5-minute bars. The range is the first
 
 Bars: null closes are dropped, a bar off the 5-minute grid (the live tick,
 like 10:49:45) is dropped, and a bar counts only once it is complete
-(start + 5 minutes <= the clock). Times are New York (ET). --now pins the
-clock ("2026-10-19 10:15", New York time; ...Z for UTC).
+(start + 5 minutes <= the clock). Times use the configured market timezone.
+--now pins the clock ("2026-10-19 10:15" market-local; ...Z for UTC).
 
 Yahoo's endpoints are free, unofficial and can lag. query2 first, query1 on
 a 429 or 5xx, one retry after a pause on a 429. A polite pause between
 requests (--pause). Partial results are reported as partial.
 
---offline PATH reads files instead of the network: universe wants a folder
-with nasdaqlisted.txt and otherlisted.txt; daily and orb take a folder of
+--offline PATH reads files instead of the network: US universe wants a folder
+with nasdaqlisted.txt and otherlisted.txt; India universe uses its configured
+CSV; daily and orb take a folder of
 <T>.json v8 chart files or spark responses, or one file that is a spark
 response, a v8 chart, or a bundle {"TSLA": <v8 json>, ...}. .json.gz is fine.
 
@@ -69,8 +72,10 @@ Exit code 0 when the scan found something, 1 when it did not or could not run.
 """
 
 import argparse
+import csv
 import datetime
 import gzip
+import io
 import json
 import os
 import re
@@ -83,6 +88,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
+import market_cache
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
@@ -96,6 +102,7 @@ BAR_MIN = 5
 MAX_CONFIRM = 200   # stage-2 v8 charts per orb scan, most traded first
 MIN_DAILY_BARS = 30
 DEFAULT_UNIVERSE = "trader/universe.txt"
+CACHE_DIR = market_cache.CACHE_DIR
 NOTE = "A scan is a list of charts that match a rule, not a list of stocks to buy."
 
 NYSE_HOLIDAYS = market_config.US_HOLIDAYS
@@ -203,7 +210,11 @@ def yahoo_get(path):
         saw_429 = False
         for host in YAHOO_HOSTS:
             try:
-                return http_get(host + path)
+                url = host + path
+                return market_cache.cached_get(
+                    url, lambda: http_get(url), CACHE_DIR)
+            except market_cache.CacheError as e:
+                raise ScanError(str(e))
             except urllib.error.HTTPError as e:
                 last = "HTTP %d" % e.code
                 try:
@@ -744,9 +755,11 @@ def read_symbols(a, offline_syms=None):
     elif offline_syms is not None and not a.universe:
         syms = sorted(offline_syms)  # offline: every chart in the file, unless a list was given
     else:
-        path = a.universe or DEFAULT_UNIVERSE
+        path = (a.universe or market_config.current().get("universe_file")
+                or DEFAULT_UNIVERSE)
         if not os.path.exists(path):
-            raise ScanError("no %s yet: run `scan.py universe` first, or pass --symbols" % path)
+            raise ScanError("no universe file at %s; run `scan.py universe`, set universe_file in "
+                            "trader/config.json or pass --symbols" % path)
         syms = symbols_from_file(path)
     out = []
     for s in syms:
@@ -771,6 +784,25 @@ def symbols_from_file(path):
             raise ScanError("%s is not valid JSON: %s" % (path, e))
         items = doc.get("hits", []) if isinstance(doc, dict) else doc
         return [str(x.get("symbol") if isinstance(x, dict) else x).upper() for x in items if x]
+    if path.lower().endswith(".csv"):
+        try:
+            reader = csv.DictReader(io.StringIO(text))
+            fields = {str(name).strip().lower(): name for name in (reader.fieldnames or [])}
+            symbol_field = fields.get("symbol") or fields.get("ticker")
+            if not symbol_field:
+                raise ScanError("%s must have a Symbol or Ticker CSV column" % path)
+            out = []
+            for line_number, row in enumerate(reader, 2):
+                symbol = (row.get(symbol_field) or "").strip().upper()
+                if symbol:
+                    out.append(symbol)
+                elif any(value for value in row.values() if value):
+                    raise ScanError("%s has a row without a symbol at line %d" % (path, line_number))
+        except csv.Error as e:
+            raise ScanError("%s is not a valid CSV: %s" % (path, e))
+        if not out:
+            raise ScanError("%s contains no ticker rows" % path)
+        return out
     out = []
     for ln in text.splitlines():
         ln = ln.strip()
@@ -803,6 +835,30 @@ def money(x):
 
 def cmd_universe(a):
     t0 = time.time()
+    cfg = market_config.current()
+    if cfg["market"] == "IN" or a.input:
+        source = a.input or cfg.get("universe_file")
+        if not source:
+            raise ScanError("no CSV universe_file is configured for %s" % cfg["market"])
+        symbols = symbols_from_file(source)
+        out_path = a.out or (None if cfg["market"] == "IN" else DEFAULT_UNIVERSE)
+        if out_path and not a.no_write:
+            directory = os.path.dirname(out_path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as fh:
+                for symbol in symbols:
+                    fh.write(symbol + "\n")
+        if a.json:
+            print(json.dumps({"count": len(symbols), "source": source,
+                              "out": out_path if out_path and not a.no_write else None,
+                              "seconds": round(time.time() - t0, 1)}, indent=2))
+        else:
+            print("Loaded %s symbols from %s." % ("{:,}".format(len(symbols)), source))
+            if out_path and not a.no_write:
+                print("Wrote %s (one ticker per line)." % out_path)
+        return 0
+
     texts = {}
     for k, fname in enumerate(NASDAQ_FILES):
         if a.offline:
@@ -822,16 +878,17 @@ def cmd_universe(a):
                 raise ScanError("could not reach nasdaqtrader.com: %s" % getattr(e, "reason", e))
     kept, counts, created = build_universe(texts)
     if not a.no_write:
-        d = os.path.dirname(a.out)
+        out_path = a.out or DEFAULT_UNIVERSE
+        d = os.path.dirname(out_path)
         if d:
             os.makedirs(d, exist_ok=True)
-        with open(a.out, "w", encoding="utf-8") as fh:
+        with open(out_path, "w", encoding="utf-8") as fh:
             for sym, name in kept:
                 fh.write("%s|%s\n" % (sym, name))
     dropped = {k: v for k, v in counts.items() if k not in ("keep", "rows")}
     if a.json:
         print(json.dumps({"count": len(kept), "rows": counts.get("rows", 0), "files_created": created,
-                          "dropped": dropped, "out": None if a.no_write else a.out,
+                          "dropped": dropped, "out": None if a.no_write else (a.out or DEFAULT_UNIVERSE),
                           "seconds": round(time.time() - t0, 1)}, indent=2))
     else:
         print("Nasdaq Trader symbol directories%s: %s rows." % (
@@ -841,7 +898,7 @@ def cmd_universe(a):
         print("Dropped: " + ", ".join("%s %s" % ("{:,}".format(v), k)
                                       for k, v in sorted(dropped.items(), key=lambda kv: -kv[1])) + ".")
         if not a.no_write:
-            print("Wrote %s (one SYMBOL|Name a line)." % a.out)
+            print("Wrote %s (one SYMBOL|Name a line)." % (a.out or DEFAULT_UNIVERSE))
     return 0 if kept else 1
 
 
@@ -1007,8 +1064,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Chart Scanner (trader-scanner): daily setups and opening-range breakouts.")
     sub = ap.add_subparsers(dest="cmd")
 
-    p = sub.add_parser("universe", help="download Nasdaq Trader's lists -> trader/universe.txt")
-    p.add_argument("--out", default=DEFAULT_UNIVERSE)
+    p = sub.add_parser("universe", help="load the configured market universe")
+    p.add_argument("--config", default="trader/config.json")
+    p.add_argument("--input", help="CSV file to load instead of the configured source")
+    p.add_argument("--out", help="write a text copy of the loaded universe")
     p.add_argument("--offline", metavar="DIR", help="a folder with nasdaqlisted.txt and otherlisted.txt")
     p.add_argument("--no-write", action="store_true")
     p.add_argument("--pause", type=float, default=PAUSE)

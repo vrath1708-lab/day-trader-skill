@@ -70,10 +70,12 @@ PROFILES = {
         "exchange_name": "NSE",
         "open_time": "09:15",
         "close_time": "15:30",
+        "history_close_time": "15:15",
         "early_close_time": "15:30",
         "currency": "INR",
         "symbol_suffix": ".NS",
         "universe_source": "csv",
+        "universe_file": "trader-scanner/nse_nifty50.csv",
         "cost_model": {"name": "india", "rates": {}},
         "broker": "ticket_only",
         "flatten_minutes_before_close": 15,
@@ -105,6 +107,10 @@ def _validate(profile):
     closing = parse_time(profile.get("close_time"), "close_time")
     if closing <= opening:
         raise MarketConfigError("close_time must be after open_time")
+    history_close = parse_time(profile.get("history_close_time", profile.get("close_time")),
+                               "history_close_time")
+    if not opening < history_close <= closing:
+        raise MarketConfigError("history_close_time must be after open_time and no later than close_time")
     flatten = profile.get("flatten_minutes_before_close")
     if isinstance(flatten, bool) or not isinstance(flatten, int) or flatten < 0:
         raise MarketConfigError("flatten_minutes_before_close must be a non-negative integer")

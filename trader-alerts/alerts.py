@@ -61,10 +61,12 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
+import market_cache
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5    # seconds between requests: be polite to free endpoints
 BACKOFF = 2.0  # seconds to wait before the one retry after a 429
+CACHE_DIR = market_cache.CACHE_DIR
 YAHOO_HOSTS = ("query2.finance.yahoo.com", "query1.finance.yahoo.com")
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -78,6 +80,12 @@ EARLY = datetime.time(13, 0)
 
 class AlertError(Exception):
     pass
+
+
+class _YahooResponseError(Exception):
+    def __init__(self, code, body):
+        self.code = code
+        self.body = body
 
 
 # ---------------------------------------------------------------- time
@@ -249,12 +257,25 @@ def fetch_yahoo(sym, timeout=20):
     last = None
     for host in YAHOO_HOSTS:
         url = yahoo_url(sym, host)
-        code, text = _get(url, timeout)
+        def request():
+            code, text = _get(url, timeout)
+            if code != 200:
+                raise _YahooResponseError(code, text)
+            return text
+        try:
+            return market_cache.cached_get(url, request, CACHE_DIR)
+        except market_cache.CacheError as e:
+            raise AlertError(str(e))
+        except _YahooResponseError as e:
+            code, text = e.code, e.body
         if code == 429:
             _sleep(BACKOFF)
-            code, text = _get(url, timeout)
-        if code == 200:
-            return text
+            try:
+                return market_cache.cached_get(url, request, CACHE_DIR)
+            except market_cache.CacheError as e:
+                raise AlertError(str(e))
+            except _YahooResponseError as e:
+                code, text = e.code, e.body
         if code == 404 and text.strip().startswith("{"):
             return text
         last = (url, code)
