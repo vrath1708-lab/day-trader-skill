@@ -28,6 +28,27 @@ CONTRACT_CFG = {
     "fractional": False, "broker": "alpaca", "paper": True, "blocked": [],
     "allow_options": False, "allow_margin": False, "allow_short": False, "pdt_guard": False,
     "sec_user_agent": "Your Name you@example.com",
+    "swing": {
+        "history_period": "2y", "intraday_period": "60d", "min_history_bars": 200,
+        "relative_strength_bars": 63, "max_symbols": 200, "min_average_volume": 0,
+        "fundamentals_file": "",
+        "indicator_periods": {
+            "ema_fast": 20, "ema_mid": 50, "ema_slow": 200, "rsi": 14,
+            "macd_fast": 12, "macd_slow": 26, "macd_signal": 9,
+            "volume": 20, "atr": 14, "weekly_fast": 20, "weekly_slow": 50,
+        },
+        "momentum_rsi_target": 60, "momentum_rsi_penalty_per_point": 2.5,
+        "relative_strength_score_per_pct": 5, "relative_volume_score_cap": 2,
+        "score_weights": {
+            "trend": 0.35, "momentum": 0.2, "relative_strength": 0.25,
+            "volume": 0.1, "fundamentals": 0.1,
+        },
+        "fundamental_max_age_days": 180,
+        "fundamental_thresholds": {
+            "roe_pct_min": 15, "revenue_growth_yoy_pct_min": 0,
+            "debt_equity_max": 1, "pe_ratio_max": 40,
+        },
+    },
 }
 # v1's rules, for the weights mode tests
 V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_usd": 2000, "min_order_usd": 5,

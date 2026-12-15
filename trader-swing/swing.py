@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+"""Rule-based, non-executing multi-timeframe market scanner."""
+
+import argparse
+import csv
+import datetime
+import importlib.util
+import json
+import math
+import os
+import sys
+import time
+from urllib.parse import quote
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import market_config
+import market_indicators
+
+_SCANNER_PATH = os.path.join(_ROOT, "trader-scanner", "scan.py")
+_SCANNER_SPEC = importlib.util.spec_from_file_location("_trader_swing_scanner", _SCANNER_PATH)
+if _SCANNER_SPEC is None or _SCANNER_SPEC.loader is None:
+    raise RuntimeError("could not load shared Yahoo chart helpers from %s" % _SCANNER_PATH)
+_SCANNER = importlib.util.module_from_spec(_SCANNER_SPEC)
+_SCANNER_SPEC.loader.exec_module(_SCANNER)
+
+EPOCH = datetime.datetime(1970, 1, 1)
+BAR_SECONDS = {"1d": None, "60m": 3600}
+TIMEFRAMES = {"daily": ("1d", "history_period"), "1h": ("60m", "intraday_period")}
+
+
+class SwingError(ValueError):
+    """Swing scanner input or market-data error."""
+
+
+def parse_as_of(value, config):
+    if not value:
+        utc = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        return utc.replace(tzinfo=None), market_config.to_local(utc, config)
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        raise SwingError('--as-of wants ISO time, for example "2026-10-20 16:00"')
+    if parsed.tzinfo is None:
+        utc = market_config.to_utc(parsed, config)
+    else:
+        utc = parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return utc, market_config.to_local(utc, config)
+
+
+def _number(value, label, allow_none=False):
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool):
+        raise SwingError("%s must be a finite number" % label)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise SwingError("%s must be a finite number" % label)
+    if not math.isfinite(number):
+        raise SwingError("%s must be a finite number" % label)
+    return number
+
+
+def validate_swing_config(config):
+    settings = config.get("swing")
+    if not isinstance(settings, dict):
+        raise SwingError("market config swing settings must be an object")
+    for key in ("history_period", "intraday_period", "benchmark"):
+        if not isinstance(settings.get(key), str) or not settings[key].strip():
+            raise SwingError("market config swing.%s must be a non-empty string" % key)
+    for key in ("min_history_bars", "relative_strength_bars", "max_symbols",
+                "fundamental_max_age_days"):
+        value = settings.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise SwingError("market config swing.%s must be a positive integer" % key)
+    periods = settings.get("indicator_periods")
+    period_names = ("ema_fast", "ema_mid", "ema_slow", "rsi", "macd_fast", "macd_slow",
+                    "macd_signal", "volume", "atr", "weekly_fast", "weekly_slow")
+    if not isinstance(periods, dict) or set(periods) != set(period_names):
+        raise SwingError("swing.indicator_periods must define " + ", ".join(period_names))
+    for name in period_names:
+        value = periods[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise SwingError("swing.indicator_periods.%s must be a positive integer" % name)
+    if periods["macd_fast"] >= periods["macd_slow"]:
+        raise SwingError("swing.indicator_periods.macd_fast must be shorter than macd_slow")
+    required_history = max(
+        periods["ema_slow"], periods["macd_slow"] + periods["macd_signal"] - 1,
+        periods["rsi"] + 1, periods["volume"] + 1, periods["atr"],
+        settings["relative_strength_bars"] + 1)
+    if settings["min_history_bars"] < required_history:
+        raise SwingError("swing.min_history_bars must cover the longest configured indicator warmup (%d)"
+                         % required_history)
+    for key in ("momentum_rsi_penalty_per_point", "relative_strength_score_per_pct",
+                "relative_volume_score_cap"):
+        if _number(settings.get(key), "swing.%s" % key) <= 0:
+            raise SwingError("swing.%s must be a positive finite number" % key)
+    _number(settings.get("momentum_rsi_target"), "swing.momentum_rsi_target")
+    minimum_volume = _number(settings.get("min_average_volume"), "swing.min_average_volume")
+    if minimum_volume < 0:
+        raise SwingError("swing.min_average_volume must be non-negative")
+    if not isinstance(settings.get("fundamentals_file"), str):
+        raise SwingError("swing.fundamentals_file must be a string")
+    weights = settings.get("score_weights")
+    expected = ("trend", "momentum", "relative_strength", "volume", "fundamentals")
+    if not isinstance(weights, dict) or set(weights) != set(expected):
+        raise SwingError("swing.score_weights must define trend, momentum, relative_strength, volume, fundamentals")
+    if any(_number(weights[key], "swing.score_weights.%s" % key) < 0 for key in expected):
+        raise SwingError("swing score weights must be non-negative")
+    if sum(float(weights[key]) for key in expected) <= 0:
+        raise SwingError("at least one swing score weight must be positive")
+    thresholds = settings.get("fundamental_thresholds")
+    required = ("roe_pct_min", "revenue_growth_yoy_pct_min", "debt_equity_max", "pe_ratio_max")
+    if not isinstance(thresholds, dict) or any(key not in thresholds for key in required):
+        raise SwingError("swing.fundamental_thresholds must define " + ", ".join(required))
+    for key in required:
+        _number(thresholds[key], "swing.fundamental_thresholds.%s" % key)
+    return settings
+
+
+def _local_datetime(timestamp, config):
+    try:
+        seconds = _number(timestamp, "Yahoo timestamp")
+        return market_config.to_local(EPOCH + datetime.timedelta(seconds=seconds), config)
+    except (OverflowError, OSError, TypeError, ValueError) as exc:
+        raise SwingError("Yahoo returned an invalid timestamp: %s" % exc)
+
+
+def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
+    """Validate quote arrays and retain only complete bars knowable by the cutoff."""
+    if timeframe not in TIMEFRAMES:
+        raise SwingError("timeframe must be 'daily' or '1h'")
+    timestamps = series.get("t")
+    if not isinstance(timestamps, list) or not timestamps:
+        raise SwingError("%s has no timestamped Yahoo bars" % symbol)
+    columns = {key: series.get(key) for key in ("o", "h", "l", "c", "v")}
+    if any(not isinstance(values, list) or len(values) != len(timestamps)
+           for values in columns.values()):
+        raise SwingError("%s has missing or misaligned OHLCV arrays" % symbol)
+    interval = BAR_SECONDS["60m"] if timeframe == "1h" else None
+    bars = []
+    seen = set()
+    for index, timestamp in enumerate(timestamps):
+        timestamp_seconds = _number(timestamp, "%s timestamp[%d]" % (symbol, index))
+        if not timestamp_seconds.is_integer():
+            raise SwingError("%s timestamp[%d] must have whole-second precision" % (symbol, index))
+        if timestamp_seconds > (as_of_utc - EPOCH).total_seconds():
+            continue
+        local = _local_datetime(timestamp, config)
+        day = local.date()
+        if timeframe == "daily":
+            close_time = market_config.parse_time(config["close_time"], "close_time")
+            if day == as_of_local.date() and as_of_local.time() < close_time:
+                continue
+            key = day.isoformat()
+        else:
+            bounds = market_config.session(day, config)
+            if bounds is None:
+                note = market_config.calendar_note(day, config)
+                if day.weekday() < 5 and note:
+                    raise SwingError("%s: cannot validate %s intraday sessions: %s"
+                                     % (symbol, day.isoformat(), note))
+                continue
+            opening, closing = bounds
+            if local.time() < opening or local.time() >= closing:
+                continue
+            if local.second or local.microsecond:
+                raise SwingError("%s has a sub-minute hourly timestamp at %s"
+                                 % (symbol, local.isoformat()))
+            if (local.hour * 60 + local.minute -
+                    (opening.hour * 60 + opening.minute)) % 60 != 0:
+                raise SwingError("%s has an off-grid hourly bar at %s" % (symbol, local.isoformat()))
+            if timestamp_seconds + interval > (as_of_utc - EPOCH).total_seconds():
+                continue
+            if (local + datetime.timedelta(seconds=interval)).time() > closing:
+                continue
+            key = int(timestamp)
+        if key in seen:
+            raise SwingError("%s has duplicate bars for %s" % (symbol, key))
+        seen.add(key)
+        row = {}
+        for field in ("o", "h", "l", "c"):
+            row[field] = _number(columns[field][index], "%s %s[%d]" % (symbol, field, index),
+                                 allow_none=True)
+        row["v"] = _number(columns["v"][index], "%s volume[%d]" % (symbol, index),
+                           allow_none=True)
+        if any(row[field] is None for field in ("o", "h", "l", "c")):
+            continue
+        if min(row[field] for field in ("o", "h", "l", "c")) <= 0:
+            raise SwingError("%s has non-positive OHLC prices at %s" % (symbol, key))
+        if row["h"] < max(row["o"], row["c"]) or row["l"] > min(row["o"], row["c"]) \
+                or row["h"] < row["l"]:
+            raise SwingError("%s has inconsistent OHLC prices at %s" % (symbol, key))
+        if row["v"] is not None and row["v"] < 0:
+            raise SwingError("%s has negative volume at %s" % (symbol, key))
+        row["date"] = day
+        row["timestamp"] = int(timestamp)
+        row["local_time"] = local
+        row["key"] = key
+        bars.append(row)
+    bars.sort(key=lambda bar: bar["timestamp"])
+    return bars
+
+
+def aggregate_weekly(bars, as_of_local, config):
+    """Aggregate only completed ISO weeks; never carry the current partial week forward."""
+    grouped = {}
+    for bar in bars:
+        day = bar["date"]
+        iso = day.isocalendar()
+        key = (iso[0], iso[1])
+        group = grouped.setdefault(key, {
+            "date": day, "o": bar["o"], "h": bar["h"], "l": bar["l"],
+            "c": bar["c"], "v": 0.0, "timestamp": bar["timestamp"], "key": key,
+        })
+        if bar["timestamp"] < group["timestamp"]:
+            group["timestamp"], group["o"] = bar["timestamp"], bar["o"]
+        group["h"] = max(group["h"], bar["h"])
+        group["l"] = min(group["l"], bar["l"])
+        if bar["timestamp"] >= group["timestamp"]:
+            group["c"] = bar["c"]
+        if bar["v"] is not None:
+            group["v"] += bar["v"]
+    current_iso = as_of_local.date().isocalendar()
+    current_key = (current_iso[0], current_iso[1])
+    week_is_closed = (as_of_local.weekday() >= 5 or
+                      (as_of_local.weekday() == 4 and
+                       as_of_local.time() >= market_config.parse_time(config["close_time"])))
+    current_week_complete = False
+    if week_is_closed and current_key in grouped:
+        monday = as_of_local.date() - datetime.timedelta(days=as_of_local.weekday())
+        expected_sessions = [
+            monday + datetime.timedelta(days=offset)
+            for offset in range(5)
+            if market_config.session(monday + datetime.timedelta(days=offset), config) is not None
+        ]
+        latest_observed = max(
+            bar["date"] for bar in bars
+            if bar["date"].isocalendar()[:2] == current_key)
+        current_week_complete = bool(expected_sessions) and latest_observed >= max(expected_sessions)
+    output = []
+    for key in sorted(grouped):
+        if key == current_key and not current_week_complete:
+            continue
+        output.append(grouped[key])
+    return output
+
+
+def relative_strength(bars, benchmark, lookback):
+    stock_by_key = {bar["key"]: bar["c"] for bar in bars}
+    market_by_key = {bar["key"]: bar["c"] for bar in benchmark}
+    common = sorted(set(stock_by_key) & set(market_by_key))
+    if len(common) <= lookback:
+        return None
+    start, end = common[-lookback - 1], common[-1]
+    stock_return = stock_by_key[end] / stock_by_key[start] - 1.0
+    market_return = market_by_key[end] / market_by_key[start] - 1.0
+    return (stock_return - market_return) * 100.0
+
+
+def _fundamental_component(row, thresholds):
+    if row is None:
+        return None
+    checks = []
+    rules = (
+        ("roe_pct", "roe_pct_min", lambda value, limit: value >= limit),
+        ("revenue_growth_yoy_pct", "revenue_growth_yoy_pct_min", lambda value, limit: value >= limit),
+        ("debt_equity", "debt_equity_max", lambda value, limit: value <= limit),
+        ("pe_ratio", "pe_ratio_max", lambda value, limit: 0 <= value <= limit),
+    )
+    for field, threshold, predicate in rules:
+        value = row.get(field)
+        if value is not None:
+            checks.append(100.0 if predicate(value, thresholds[threshold]) else 0.0)
+    return sum(checks) / len(checks) if checks else None
+
+
+def score_components(bars, benchmark, settings, fundamentals=None):
+    closes = [bar["c"] for bar in bars]
+    highs = [bar["h"] for bar in bars]
+    lows = [bar["l"] for bar in bars]
+    volumes = [bar["v"] for bar in bars]
+    periods = settings["indicator_periods"]
+    ema_fast = market_indicators.ema(closes, periods["ema_fast"])[-1]
+    ema_mid = market_indicators.ema(closes, periods["ema_mid"])[-1]
+    ema_slow = market_indicators.ema(closes, periods["ema_slow"])[-1]
+    rsi = market_indicators.latest_rsi(closes, periods["rsi"])
+    macd = market_indicators.macd(
+        closes, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
+    macd_line, macd_signal = macd["macd"][-1], macd["signal"][-1]
+    average_volume = market_indicators.volume_average(volumes, periods["volume"])[-1]
+    relative_volume = market_indicators.relative_volume(volumes, periods["volume"])[-1]
+    atr_percent = market_indicators.atr_percent(
+        [{"high": high, "low": low, "close": close} for high, low, close in zip(highs, lows, closes)],
+        periods["atr"]
+    )[-1]
+    rs = relative_strength(bars, benchmark, settings["relative_strength_bars"])
+    if any(value is None for value in (ema_fast, ema_mid, ema_slow, rsi, macd_line, macd_signal, rs)):
+        raise SwingError("insufficient aligned history for configured indicators or benchmark")
+    trend = (sum((closes[-1] > ema_fast, ema_fast > ema_mid, ema_mid > ema_slow)) / 3.0) * 100.0
+    rsi_score = max(0.0, 100.0 - abs(rsi - settings["momentum_rsi_target"]) *
+                    settings["momentum_rsi_penalty_per_point"])
+    momentum = (rsi_score + (100.0 if macd_line > macd_signal else 0.0)) / 2.0
+    rs_score = max(0.0, min(100.0, 50.0 + rs * settings["relative_strength_score_per_pct"]))
+    volume_score = (max(0.0, min(100.0, relative_volume * 100.0 /
+                                 settings["relative_volume_score_cap"]))
+                    if relative_volume is not None else None)
+    fundamental_score = _fundamental_component(
+        fundamentals, settings["fundamental_thresholds"])
+    components = {
+        "trend": trend,
+        "momentum": momentum,
+        "relative_strength": rs_score,
+        "volume": volume_score,
+        "fundamentals": fundamental_score,
+    }
+    weights = settings["score_weights"]
+    active = {name: float(weights[name]) for name, value in components.items()
+              if value is not None and float(weights[name]) > 0}
+    total_weight = sum(active.values())
+    if total_weight <= 0:
+        raise SwingError("no configured swing score components are available")
+    score = sum(components[name] * weight for name, weight in active.items()) / total_weight
+    breakdown = {name: None if value is None else round(value, 1)
+                 for name, value in components.items()}
+    normalized_weights = {name: round(weight / total_weight, 4)
+                          for name, weight in active.items()}
+    return {
+        "score": round(score, 1),
+        "score_breakdown": breakdown,
+        "weights_used": normalized_weights,
+        "relative_strength_pct": round(rs, 2),
+        "rsi": round(rsi, 1),
+        "ema_fast": round(ema_fast, 2),
+        "ema_mid": round(ema_mid, 2),
+        "ema_slow": round(ema_slow, 2),
+        "indicator_periods": dict(periods),
+        "macd": round(macd_line, 4),
+        "macd_signal": round(macd_signal, 4),
+        "atr_pct": round(atr_percent, 2) if atr_percent is not None else None,
+        "average_volume": round(average_volume, 1) if average_volume is not None else None,
+        "relative_volume": round(relative_volume, 2) if relative_volume is not None else None,
+    }
+
+
+def load_fundamentals(path, as_of_date, max_age_days):
+    if not path:
+        return {}, "unavailable: no fundamentals CSV configured"
+    if not os.path.isfile(path):
+        raise SwingError("fundamentals CSV does not exist: %s" % path)
+    numeric_fields = ("roe_pct", "revenue_growth_yoy_pct", "debt_equity", "pe_ratio")
+    output = {}
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            columns = {str(name or "").strip().lower(): name for name in (reader.fieldnames or [])}
+            normalized_columns = [str(name or "").strip().lower() for name in (reader.fieldnames or [])]
+            if len(normalized_columns) != len(set(normalized_columns)):
+                raise SwingError("fundamentals CSV has duplicate column names")
+            required = ("symbol", "as_of", "source")
+            missing = [field for field in required if field not in columns]
+            if missing:
+                raise SwingError("fundamentals CSV is missing columns: %s" % ", ".join(missing))
+            for line, row in enumerate(reader, 2):
+                symbol = (row.get(columns["symbol"]) or "").strip().upper()
+                if not symbol:
+                    raise SwingError("fundamentals CSV line %d has no symbol" % line)
+                if symbol in output:
+                    raise SwingError("fundamentals CSV has duplicate symbol %s" % symbol)
+                source = (row.get(columns["source"]) or "").strip()
+                try:
+                    report_date = datetime.date.fromisoformat((row.get(columns["as_of"]) or "").strip())
+                except ValueError:
+                    raise SwingError("fundamentals CSV line %d needs an ISO as_of date" % line)
+                if not source:
+                    raise SwingError("fundamentals CSV line %d needs a source" % line)
+                if report_date > as_of_date:
+                    raise SwingError("fundamentals CSV line %d is dated after the analysis cutoff" % line)
+                if (as_of_date - report_date).days > max_age_days:
+                    output[symbol] = {"status": "stale", "as_of": report_date.isoformat(), "source": source}
+                    continue
+                entry = {"status": "provided", "as_of": report_date.isoformat(), "source": source}
+                for field in numeric_fields:
+                    key = columns.get(field)
+                    raw = (row.get(key) or "").strip() if key else ""
+                    entry[field] = _number(raw or None, "fundamentals %s on line %d" % (field, line),
+                                           allow_none=not raw)
+                    if field == "debt_equity" and entry[field] is not None and entry[field] < 0:
+                        raise SwingError("fundamentals debt_equity must be non-negative on line %d" % line)
+                output[symbol] = entry
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise SwingError("could not read fundamentals CSV %s: %s" % (path, exc))
+    return output, os.path.basename(path)
+
+
+def yahoo_chart_path(symbol, interval, period, config):
+    yahoo_symbol = symbol if symbol.startswith("^") else market_config.yahoo_symbol(symbol, config)
+    return "/v8/finance/chart/%s?range=%s&interval=%s" % (
+        quote(yahoo_symbol, safe="-"), quote(period, safe=""), quote(interval, safe=""))
+
+
+def fetch_chart(symbol, interval, period, config):
+    try:
+        return _SCANNER.parse_chart(
+            _SCANNER.yahoo_get(yahoo_chart_path(symbol, interval, period, config)), symbol)
+    except (_SCANNER.ScanError, ValueError) as exc:
+        raise SwingError(str(exc))
+
+
+def _read_symbols(value, config):
+    if value:
+        symbols = [item.strip().upper() for item in value.replace(",", " ").split() if item.strip()]
+    else:
+        path = (config.get("universe_file") or
+                (_SCANNER.DEFAULT_UNIVERSE if config["market"] == "US" else None))
+        if not path:
+            raise SwingError("no universe_file is configured; pass --symbols or set it in trader/config.json")
+        try:
+            symbols = _SCANNER.symbols_from_file(path)
+        except _SCANNER.ScanError as exc:
+            if config["market"] == "US":
+                raise SwingError("%s; for US, first run `python3 trader-scanner/scan.py universe` "
+                                 "or pass --symbols" % exc)
+            raise SwingError(str(exc))
+    result = []
+    for symbol in symbols:
+        base = market_config.base_symbol(symbol, config)
+        if base not in result:
+            result.append(base)
+    if not result:
+        raise SwingError("no symbols were selected")
+    return result
+
+
+def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
+            timeframe="daily", fundamentals=None):
+    settings = validate_swing_config(config)
+    if timeframe not in TIMEFRAMES:
+        raise SwingError("timeframe must be 'daily' or '1h'")
+    benchmark_symbol = settings["benchmark"]
+    interval, _ = TIMEFRAMES[timeframe]
+    benchmark_series = benchmark_data.get(benchmark_symbol)
+    if not benchmark_series:
+        raise SwingError("benchmark %s has no data; relative strength cannot be calculated"
+                         % benchmark_symbol)
+    benchmark_bars = normalize_bars(
+        benchmark_series, benchmark_symbol, config, as_of_utc, as_of_local, timeframe)
+    minimum_history = settings["min_history_bars"]
+    if len(benchmark_bars) < max(minimum_history, settings["relative_strength_bars"] + 1):
+        raise SwingError("benchmark %s has only %d complete %s bars; need at least %d"
+                         % (benchmark_symbol, len(benchmark_bars), timeframe,
+                            max(minimum_history, settings["relative_strength_bars"] + 1)))
+    candidates, failures = [], {}
+    for symbol in symbols:
+        series = data.get(symbol)
+        if not series:
+            failures[symbol] = "no Yahoo chart data"
+            continue
+        try:
+            bars = normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe)
+            if len(bars) < minimum_history:
+                raise SwingError("only %d complete %s bars; need %d"
+                                 % (len(bars), timeframe, minimum_history))
+            average_volume = market_indicators.volume_average(
+                [bar["v"] for bar in bars], settings["indicator_periods"]["volume"])[-1]
+            volume_floor = float(settings["min_average_volume"])
+            if volume_floor > 0 and average_volume is None:
+                raise SwingError("20-bar average volume is unavailable for configured minimum")
+            if average_volume is not None and average_volume < volume_floor:
+                raise SwingError("20-bar average volume is below configured minimum")
+            latest = bars[-1]
+            fundamental = (fundamentals or {}).get(symbol)
+            valid_fundamental = fundamental if fundamental and fundamental.get("status") == "provided" else None
+            metrics = score_components(bars, benchmark_bars, settings, valid_fundamental)
+            weekly_bars = aggregate_weekly(bars, as_of_local, config)
+            weekly_closes = [bar["c"] for bar in weekly_bars]
+            periods = settings["indicator_periods"]
+            weekly_ema_fast = market_indicators.ema(weekly_closes, periods["weekly_fast"])[-1]
+            weekly_ema_slow = market_indicators.ema(weekly_closes, periods["weekly_slow"])[-1]
+            weekly_trend = None
+            if weekly_ema_fast is not None and weekly_ema_slow is not None:
+                weekly_trend = ("up" if weekly_closes[-1] > weekly_ema_fast > weekly_ema_slow else
+                                "mixed" if weekly_closes[-1] > weekly_ema_slow or
+                                weekly_ema_fast > weekly_ema_slow
+                                else "down")
+            candidates.append({
+                "symbol": symbol,
+                "score": metrics["score"],
+                "score_breakdown": metrics["score_breakdown"],
+                "weights_used": metrics["weights_used"],
+                "timeframe": timeframe,
+                "history_bars": len(bars),
+                "close": round(latest["c"], 2),
+                "bar_date": latest["date"].isoformat(),
+                "relative_strength_pct": metrics["relative_strength_pct"],
+                "rsi": metrics["rsi"],
+                "ema_fast": metrics["ema_fast"],
+                "ema_mid": metrics["ema_mid"],
+                "ema_slow": metrics["ema_slow"],
+                "indicator_periods": metrics["indicator_periods"],
+                "macd": metrics["macd"],
+                "macd_signal": metrics["macd_signal"],
+                "atr_pct": metrics["atr_pct"],
+                "average_volume": metrics["average_volume"],
+                "relative_volume": metrics["relative_volume"],
+                "weekly_trend": weekly_trend,
+                "fundamentals": ({
+                    "status": fundamental.get("status"),
+                    "as_of": fundamental.get("as_of"),
+                    "source": fundamental.get("source"),
+                    "values": ({
+                        field: fundamental.get(field)
+                        for field in ("roe_pct", "revenue_growth_yoy_pct", "debt_equity", "pe_ratio")
+                    } if fundamental.get("status") == "provided" else None),
+                } if fundamental else {
+                    "status": "unavailable" if not fundamentals else "not_supplied",
+                    "as_of": None,
+                    "source": None,
+                    "values": None,
+                }),
+            })
+        except (SwingError, market_indicators.IndicatorError) as exc:
+            failures[symbol] = str(exc)
+    candidates.sort(key=lambda item: (-item["score"], item["symbol"]))
+    last_dates = [item["bar_date"] for item in candidates]
+    return {
+        "market": config["market"],
+        "exchange": config.get("exchange", config.get("exchange_name")),
+        "timeframe": timeframe,
+        "benchmark": benchmark_symbol,
+        "as_of": as_of_local.isoformat(timespec="minutes"),
+        "universe": len(symbols),
+        "fetched": sum(1 for symbol in symbols if data.get(symbol)),
+        "scanned": len(candidates),
+        "failed": len(failures),
+        "failures": failures,
+        "last_bar_date": max(last_dates) if last_dates else None,
+        "fundamentals_source": (fundamentals.get("_source") if fundamentals
+                                else "unavailable: no fundamentals CSV configured"),
+        "notes": [
+            "Yahoo Finance is an unofficial public source; data may be delayed, incomplete, or corrected.",
+            "Scores are configurable rule-based rankings, not probabilities, advice, or buy/sell signals.",
+            "No orders, broker calls, or position sizing are available in this tool.",
+            "Fundamentals are excluded from the score unless fresh, sourced CSV values are supplied.",
+        ],
+        "candidates": candidates,
+    }
+
+
+def _fetch_symbols(symbols, settings, timeframe, config, pause):
+    interval = TIMEFRAMES[timeframe][0]
+    period = settings[TIMEFRAMES[timeframe][1]]
+    data, failures = {}, {}
+    for index, symbol in enumerate(symbols):
+        if index and pause:
+            time.sleep(pause)
+        if index and index % 25 == 0:
+            print("Fetched %d of %d chart requests." % (index, len(symbols)), file=sys.stderr)
+        try:
+            data[symbol] = fetch_chart(symbol, interval, period, config)
+        except SwingError as exc:
+            failures[symbol] = str(exc)
+    return data, failures
+
+
+def _offline(path):
+    try:
+        data, errors = _SCANNER.load_offline(path)
+    except _SCANNER.ScanError as exc:
+        raise SwingError(str(exc))
+    for symbol, message in errors.items():
+        if symbol not in data:
+            data[symbol] = None
+    return data
+
+
+def _write_json(path, document):
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(document, stream, indent=2)
+            stream.write("\n")
+    except OSError as exc:
+        raise SwingError("could not write %s: %s" % (path, exc))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Rule-based multi-timeframe swing scanner; no trading.")
+    parser.add_argument("--config", default="trader/config.json")
+    parser.add_argument("--symbols", help="comma- or space-separated symbols")
+    parser.add_argument("--limit", type=int, help="cap the configured universe")
+    parser.add_argument("--timeframe", choices=("daily", "1h"), default="daily")
+    parser.add_argument("--fundamentals", help="optional sourced and dated fundamentals CSV")
+    parser.add_argument("--offline", help="Yahoo chart fixture file or folder; include the benchmark")
+    parser.add_argument("--as-of", help="ISO local-market or offset time cutoff")
+    parser.add_argument("--pause", type=float, default=_SCANNER.PAUSE)
+    parser.add_argument("--out", default="trader/swing-watchlist.json")
+    parser.add_argument("--no-write", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        config = market_config.load_config(args.config)
+        settings = validate_swing_config(config)
+        if isinstance(args.pause, bool) or not math.isfinite(args.pause) or args.pause < 0:
+            raise SwingError("--pause must be a non-negative finite number")
+        symbols = _read_symbols(args.symbols, config)
+        requested_universe = len(symbols)
+        limit = args.limit if args.limit is not None else settings["max_symbols"]
+        if isinstance(limit, bool) or limit < 1:
+            raise SwingError("--limit must be a positive integer")
+        symbols = symbols[:min(limit, settings["max_symbols"])]
+        if not symbols:
+            raise SwingError("no symbols remain after applying the configured universe cap")
+        as_of_utc, as_of_local = parse_as_of(args.as_of, config)
+        fundamentals_path = args.fundamentals or settings.get("fundamentals_file")
+        fundamentals, source = load_fundamentals(
+            fundamentals_path, as_of_local.date(), settings["fundamental_max_age_days"])
+        if fundamentals:
+            fundamentals["_source"] = source
+        if args.offline:
+            data = _offline(args.offline)
+            failures = {}
+        else:
+            data, failures = {}, {}
+        benchmark_symbol = settings["benchmark"]
+        if benchmark_symbol not in data:
+            if args.offline:
+                raise SwingError("offline data must include benchmark chart %s" % benchmark_symbol)
+            benchmark_series, benchmark_failures = _fetch_symbols(
+                [benchmark_symbol], settings, args.timeframe, config, 0)
+            if benchmark_symbol not in benchmark_series:
+                raise SwingError("benchmark fetch failed: %s"
+                                 % benchmark_failures.get(benchmark_symbol, "no data"))
+            data.update(benchmark_series)
+        if not args.offline:
+            stocks, failures = _fetch_symbols(
+                [symbol for symbol in symbols if symbol not in data],
+                settings, args.timeframe, config, args.pause)
+            data.update(stocks)
+        stock_data = {symbol: data.get(symbol) for symbol in symbols}
+        result = analyze(stock_data, symbols, {benchmark_symbol: data.get(benchmark_symbol)},
+                         config, as_of_utc, as_of_local, args.timeframe, fundamentals)
+        for symbol, message in failures.items():
+            result["failures"][symbol] = message
+        result["failed"] = len(result["failures"])
+        result["requested_universe"] = requested_universe
+        result["universe_cap"] = min(limit, settings["max_symbols"])
+        result["created_by"] = "trader-swing"
+        result["source"] = "Yahoo Finance"
+        result["fundamentals_source"] = source
+        if args.offline:
+            result["offline"] = os.path.basename(args.offline.rstrip("\\/"))
+        if not args.no_write:
+            _write_json(args.out, result)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print("Swing scan: %d symbols, %d scored, %d failed (%s, %s; benchmark %s)."
+                  % (result["universe"], result["scanned"], result["failed"],
+                     config["market"], args.timeframe, benchmark_symbol))
+            if result["universe"] < result["requested_universe"]:
+                print("LIMITED: selected %d of %d symbols (--limit or swing.max_symbols)."
+                      % (result["universe"], result["requested_universe"]))
+            for item in result["candidates"][:20]:
+                print("  %-12s score %5.1f  RS %+.2f%%  RSI %.1f  weekly %s"
+                      % (item["symbol"], item["score"], item["relative_strength_pct"],
+                         item["rsi"], item["weekly_trend"] or "unavailable"))
+            print("Rankings are rule-based research only, not trading advice or a signal.")
+            if not args.no_write:
+                print("Wrote %s." % args.out)
+        return 0 if result["candidates"] else 1
+    except (SwingError, market_config.MarketConfigError) as exc:
+        print("swing.py: %s" % exc, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("swing.py: stopped", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

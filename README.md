@@ -1,8 +1,8 @@
 # The Day Trader skill
 
-11 Claude skills for day trading US markets or NSE-first Indian markets:
-scan charts, track news, time entries and exits, and replay outcomes before
-you risk money.
+12 Claude skills for day trading and swing research in US markets or
+NSE-first Indian markets: scan charts, track news, time entries and exits, and
+replay outcomes before you risk money.
 
 Free, MIT, no signup or market-data API key. The tools are plain Python that
 read public data: Yahoo Finance charts, Nasdaq Trader's US symbol lists, SEC
@@ -67,7 +67,7 @@ default and preserves Nasdaq Trader, New York time, USD and US broker flows.
 For India, set `"market": "IN"`. That profile uses Asia/Kolkata, NSE hours
 09:15-15:30, INR, Yahoo's `.NS` suffix and a flatten alert 15 minutes before
 the configured close. NSE is the default exchange; set `"exchange": "BSE"` to
-select BSE's calendar instead.
+select BSE's calendar, `.BO` suffix and `^BSESN` swing benchmark.
 
 The bundled NSE and BSE trading and settlement calendars are verified for
 2026. Settlement-only holidays do not close the regular trading session.
@@ -100,6 +100,25 @@ offset timestamps are converted to UTC. The symbol, prices, OHLC ranges,
 volume and duplicate timestamps are validated. The CSV's provenance is
 included in the Time Machine result.
 
+Swing defaults are in the shared market profile and can be overridden with
+the `swing` object in `trader/config.json`. US uses SPY, NSE uses `^NSEI`, and
+BSE uses `^BSESN` as the default relative-strength benchmark. The swing
+scanner reads up to two years of daily or 60 days of hourly Yahoo history,
+compares only timestamp-aligned bars, and excludes incomplete hourly candles
+and the open ISO week from weekly trend. Yahoo availability varies; insufficient
+history or a missing benchmark is reported rather than backfilled.
+BSE ticker history is uneven across Yahoo symbols, so some BSE listings may
+not meet the configured minimum even when the broad index benchmark is available.
+
+Fundamentals are never fetched or inferred. To include them, provide a CSV
+through `--fundamentals` or `swing.fundamentals_file` with required columns
+`symbol,as_of,source` and optional numeric columns `roe_pct`,
+`revenue_growth_yoy_pct`, `debt_equity`, and `pe_ratio`. The `as_of` date must
+be ISO format; stale rows are excluded using the configurable age limit.
+Scores and thresholds are examples for transparent research, not validated
+investment criteria. Missing fundamentals are explicitly omitted from the
+score and the remaining component weights are normalized.
+
 For India, the broker step is deliberately a manual MIS ticket: it has no Zerodha or
 Upstox API connection and cannot transmit an order. Risk must pass the exact
 proposal and the user must explicitly approve ticket generation; the user
@@ -111,7 +130,10 @@ For a deterministic, network-free India workflow check, run
 -> Time Machine -> budget -> risk -> ticket-only broker using the captured INFY
 fixtures. It does not submit an order.
 
-## The eleven
+The `/trader-swing` skill ranks historical charts against a market benchmark.
+It is separate from the day-trading chain and cannot create orders.
+
+## The twelve
 
 | command | job | what it does |
 | --- | --- | --- |
@@ -126,6 +148,7 @@ fixtures. It does not submit an order.
 | `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
 | `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
+| `/trader-swing` | Swing Research | Ranks daily or hourly charts against the configured benchmark; optional fundamentals are user-supplied and sourced. |
 
 ## How to use it
 
@@ -136,6 +159,7 @@ what the last one wrote:
 scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (one trade)
 alerts: stop, target, flat by the close                                       (while it is open)
 news / analyst / pelosi                                                        (on a schedule)
+swing -> trader/swing-watchlist.json                                           (separate research output; no order path)
 ```
 
 The example below is the US reel: Tesla, Monday October 19 2026, real data.
@@ -195,6 +219,8 @@ python3 trader-alerts/alerts.py add --from-plan                        # stop, t
 python3 trader-alerts/alerts.py check                                  # rings what hit, once
 python3 trader-analyst/facts.py TSLA                                   # quarters, growth, EPS
 python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
+python3 trader-swing/swing.py --json                                   # non-executing swing research
+python3 trader-swing/swing.py --timeframe 1h --symbols INFY,RELIANCE
 ```
 
 ```bash
@@ -312,6 +338,7 @@ trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
 market_indicators.py shared causal indicators, volume tools and market structure
+trader-swing/       SKILL.md, swing.py (non-executing multi-timeframe research)
 tests/              unittest suite + offline fixtures
 ```
 

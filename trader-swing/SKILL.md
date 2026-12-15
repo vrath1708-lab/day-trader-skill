@@ -1,0 +1,133 @@
+---
+name: trader-swing
+description: >-
+  Swing Research. Ranks US or NSE/BSE charts against a configured market
+  benchmark using daily or complete hourly bars, transparent technical and
+  relative-strength rules, and optional fresh fundamentals supplied in a
+  sourced CSV. Reports data gaps and unavailable inputs instead of filling
+  them. It is research only: it has no order, broker, sizing, or execution
+  path. Use when the user asks for swing setups, multi-timeframe stock
+  research, relative strength, or a ranked chart watchlist.
+argument-hint: "[--timeframe daily|1h] [--symbols TICKER,...] [--fundamentals FILE]"
+---
+
+# trader-swing
+
+This tool creates a research ranking, not a buy list or a prediction. A score
+is a weighted match to configurable rules. It is not a probability, expected
+return, financial advice, or a recommendation. The user decides what to
+research next.
+
+`${CLAUDE_SKILL_DIR}` below is this skill's folder.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --json
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --symbols INFY,RELIANCE --timeframe daily
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --timeframe 1h --limit 20
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --fundamentals trader/fundamentals.csv
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --offline trader/saved-chart-folder --no-write --json
+```
+
+For offline replay, the folder or bundle must contain a Yahoo chart for every
+selected stock and the configured benchmark.
+
+The shared `trader/config.json` selects `"market": "US"` or `"market": "IN"`.
+The default benchmarks are SPY for US, `^NSEI` for NSE and `^BSESN` for BSE.
+Set `swing.benchmark` to another Yahoo symbol when appropriate. Bare NSE/BSE
+equity symbols are accepted; the configured Yahoo suffix is added automatically.
+
+## Data and validation
+
+- Daily mode requests up to `swing.history_period` (default `2y`) of 1-day
+  Yahoo chart data. Hourly mode requests `swing.intraday_period` (default
+  `60d`) at Yahoo's `60m` interval.
+- The default NSE universe is the configured editable NIFTY 50 CSV. Set
+  `universe_file`, pass `--symbols`, or cap work with `--limit`.
+- For US, use `--symbols` or first create `trader/universe.txt` with
+  `python3 trader-scanner/scan.py universe`.
+- Yahoo data is public, unofficial and can be delayed, incomplete or corrected.
+  No API key is used. Network retries, host fallback and caching use the
+  existing scanner's shared Yahoo helpers.
+- OHLCV arrays must align, prices and volume must be valid, and duplicate
+  daily bars or timestamps are rejected. Bars after `--as-of` are removed.
+- Daily bars for the current market date are omitted until the configured
+  close. Hourly candles outside regular market hours, off the 60-minute grid,
+  or extending beyond the session close are excluded; the short final Indian
+  15:15 candle is not treated as a full hour.
+- The current ISO week is omitted from weekly trend until the week has closed.
+  Weekly bars are aggregated from available hourly or daily candles; missing
+  candles are never synthesized.
+- The minimum history, number of symbols, timeframe windows, weights,
+  fundamental age limit and thresholds live in `swing` within the market
+  profile. If the stock or benchmark lacks required aligned history, the
+  symbol is reported as failed, not scored using made-up values.
+
+## Ranking rules
+
+The default technical output uses EMA 20/50/200, Wilder RSI 14, MACD 12/26/9,
+ATR percent 14, 20-bar average volume and relative volume. Periods can be
+overridden in `swing.indicator_periods`. Relative strength is the stock's
+percentage return minus the benchmark's return over the same aligned
+`swing.relative_strength_bars` observations.
+
+The composite score is 0-100 and has five named components:
+
+- **Trend:** equal-weight checks for close above EMA 20, EMA 20 above EMA 50,
+  and EMA 50 above EMA 200.
+- **Momentum:** mean of `100 - abs(RSI - momentum_rsi_target) *
+  momentum_rsi_penalty_per_point` (clamped at zero) and 100/0 according to
+  MACD above/below its signal.
+- **Relative strength:** `50 + relative_strength_pct *
+  relative_strength_score_per_pct`, clamped to 0-100.
+- **Volume:** relative volume divided by `relative_volume_score_cap`, scaled
+  to 100 and clamped. These scoring parameters are in the shared config.
+- **Fundamentals:** threshold checks on user-provided ROE, revenue growth,
+  debt/equity and P/E values.
+
+Only available components contribute; the result includes the normalized
+weights actually used. This avoids treating missing fundamentals as a zero
+or silently claiming that they were checked. The thresholds are configurable
+examples, not validated investment criteria.
+
+## Optional fundamentals file
+
+No fundamentals or corporate events are fetched by this skill. To include
+fundamental checks, supply a locally maintained CSV with columns:
+
+```csv
+symbol,as_of,source,roe_pct,revenue_growth_yoy_pct,debt_equity,pe_ratio
+INFY,2026-10-01,company annual report,18.5,10.2,0.12,24.0
+```
+
+`symbol`, ISO `as_of` date, and a human-readable `source` are required.
+Numeric fields are optional; blank cells are not scored. Future-dated rows
+are rejected, duplicate symbols are rejected, and rows older than the
+configured maximum age are labeled stale and excluded from scoring. The
+example row is illustrative only; replace it with values you have verified.
+
+## Output and safety
+
+Results are written to `trader/swing-watchlist.json` unless `--no-write` is
+used. Each candidate includes the bar date, timeframe, benchmark-relative
+return, indicator readings, weekly trend, score breakdown, effective weights
+and fundamentals status/source. Failed symbols and their reasons are listed.
+
+There is deliberately no broker integration, order ticket, position sizing,
+or trade execution in this skill. Never describe a ranked chart as a buy,
+sell, or guaranteed setup. The US paper-only order workflow and the India
+manual ticket flow remain separate.
+
+## Known limitations
+
+- Yahoo chart history limits and availability can change; two years is an
+  observed request window, not a promise of a fixed number of bars.
+- BSE `.BO` history is uneven across symbols; names below the configured
+  history minimum are reported as failures, not scored.
+- Hourly completeness means each included candle is a full in-session hour;
+  this scanner does not reconstruct missing intervals or validate exchange
+  trade-by-trade coverage.
+- Weekly levels are derived from supplied chart bars and use ISO weeks.
+- User-supplied fundamentals are not audited, normalized across accounting
+  standards, or independently verified.
+- No automatic earnings calendar, corporate-action, sector-strength, or
+  filing source is used. Treat unavailable event data as unknown.

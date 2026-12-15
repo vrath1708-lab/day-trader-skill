@@ -55,6 +55,47 @@ US_EARLY_CLOSES = {
     "2028-11-24": "day after Thanksgiving",
 }
 
+SWING_DEFAULTS = {
+    "history_period": "2y",
+    "intraday_period": "60d",
+    "min_history_bars": 200,
+    "relative_strength_bars": 63,
+    "max_symbols": 200,
+    "min_average_volume": 0,
+    "fundamentals_file": "",
+    "indicator_periods": {
+        "ema_fast": 20,
+        "ema_mid": 50,
+        "ema_slow": 200,
+        "rsi": 14,
+        "macd_fast": 12,
+        "macd_slow": 26,
+        "macd_signal": 9,
+        "volume": 20,
+        "atr": 14,
+        "weekly_fast": 20,
+        "weekly_slow": 50,
+    },
+    "momentum_rsi_target": 60,
+    "momentum_rsi_penalty_per_point": 2.5,
+    "relative_strength_score_per_pct": 5,
+    "relative_volume_score_cap": 2,
+    "score_weights": {
+        "trend": 0.35,
+        "momentum": 0.20,
+        "relative_strength": 0.25,
+        "volume": 0.10,
+        "fundamentals": 0.10,
+    },
+    "fundamental_max_age_days": 180,
+    "fundamental_thresholds": {
+        "roe_pct_min": 15,
+        "revenue_growth_yoy_pct_min": 0,
+        "debt_equity_max": 1,
+        "pe_ratio_max": 40,
+    },
+}
+
 PROFILES: Dict[str, MarketProfile] = {
     "US": {
         "market": "US",
@@ -82,6 +123,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "calendar_sources": {},
         "calendar_years": (2026, 2027, 2028),
         "holiday_calendar_available": True,
+        "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="SPY")),
     },
     "IN": {
         "market": "IN",
@@ -113,6 +155,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "early_closes": {},
         "calendar_years": INDIA_CALENDARS["NSE"]["calendar_years"],
         "holiday_calendar_available": True,
+        "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="^NSEI")),
     },
 }
 
@@ -177,6 +220,9 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     elif "exchange" in raw:
         raise MarketConfigError("exchange can only be set when market is 'IN'")
     overrides = dict(raw)
+    swing_overrides = overrides.pop("swing", None)
+    if swing_overrides is not None and not isinstance(swing_overrides, dict):
+        raise MarketConfigError("swing must be an object")
     if market == "IN":
         for key, us_default in (
                 ("no_entries_before", "09:45"),
@@ -188,6 +234,16 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     profile = copy.deepcopy(PROFILES[market])
     if market == "IN":
         profile.update(copy.deepcopy(INDIA_CALENDARS[exchange]))
+        profile["swing"]["benchmark"] = "^BSESN" if exchange == "BSE" else "^NSEI"
+        if exchange == "BSE":
+            profile["symbol_suffix"] = ".BO"
+    if swing_overrides is not None:
+        for key, value in swing_overrides.items():
+            if key in ("indicator_periods", "score_weights", "fundamental_thresholds") \
+                    and isinstance(value, dict):
+                profile["swing"][key].update(value)
+            else:
+                profile["swing"][key] = value
     cost_model = overrides.pop("cost_model", None)
     profile.update(overrides)
     if cost_model is not None:
@@ -368,8 +424,14 @@ def base_symbol(symbol: str, config: Optional[MarketProfile] = None) -> str:
         raise MarketConfigError("symbol must be a non-empty string")
     cfg = config or _ACTIVE
     symbol = symbol.strip().upper()
-    suffix = cfg.get("symbol_suffix", "").upper()
-    result = symbol[:-len(suffix)] if suffix and symbol.endswith(suffix) else symbol
+    suffixes = [cfg.get("symbol_suffix", "").upper()]
+    if cfg.get("market") == "IN":
+        suffixes.extend((".NS", ".BO"))
+    result = symbol
+    for suffix in suffixes:
+        if suffix and result.endswith(suffix):
+            result = result[:-len(suffix)]
+            break
     if not result:
         raise MarketConfigError("symbol must include a ticker before its market suffix")
     return result
