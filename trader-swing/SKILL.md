@@ -26,6 +26,7 @@ python3 "${CLAUDE_SKILL_DIR}/swing.py" --symbols INFY,RELIANCE --timeframe daily
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --timeframe 1h --limit 20
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --fundamentals trader/fundamentals.csv
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --offline trader/saved-chart-folder --no-write --json
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --sector-rotation --json
 ```
 
 For offline replay, the folder or bundle must contain a Yahoo chart for every
@@ -89,6 +90,25 @@ weights actually used. This avoids treating missing fundamentals as a zero
 or silently claiming that they were checked. The thresholds are configurable
 examples, not validated investment criteria.
 
+## Optional sector rotation
+
+Pass `--sector-rotation` with `market: "IN"` to compare configured NSE sector
+indices with NIFTY 50. The default index symbols and observation windows
+(5, 21 and 63 completed daily observations) are in `sector_rotation` within
+the shared config. All index and benchmark returns use the same common dates.
+The output includes relative strength, trend, change in weekly momentum, and
+leading/lagging sectors when at least two indices have enough common history.
+An index with missing or insufficient bars is explicitly marked unavailable;
+the tool never fills a series.
+
+Industry breadth is calculated only for the symbols in the selected current
+universe whose CSV has `Symbol` and `Industry` columns. It reports observed
+coverage, daily advances/declines, and the share above the configured fast
+EMA. This is not official sector-index membership or historical breadth:
+current NIFTY constituents can introduce survivorship bias. For offline use,
+the fixture folder must include the configured sector charts and `^NSEI`;
+missing charts are reported, not fetched from the network.
+
 ## Optional fundamentals file
 
 No fundamentals or corporate events are fetched by this skill. To include
@@ -127,6 +147,8 @@ manual ticket flow remain separate.
   this scanner does not reconstruct missing intervals or validate exchange
   trade-by-trade coverage.
 - Weekly levels are derived from supplied chart bars and use ISO weeks.
+- Sector indices use unofficial Yahoo chart symbols. Industry breadth reflects
+  only the configured current universe and its available daily data.
 - User-supplied fundamentals are not audited, normalized across accounting
   standards, or independently verified.
 - No automatic earnings calendar, corporate-action, sector-strength, or

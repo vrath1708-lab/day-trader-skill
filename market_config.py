@@ -105,6 +105,24 @@ TIMEMACHINE_VALIDATION_DEFAULTS = {
     "confidence_level": 0.95,
 }
 
+SECTOR_ROTATION_DEFAULTS = {
+    "indices": {
+        "NIFTY Bank": "^NSEBANK",
+        "NIFTY IT": "^CNXIT",
+        "NIFTY Auto": "^CNXAUTO",
+        "NIFTY Pharma": "^CNXPHARMA",
+        "NIFTY FMCG": "^CNXFMCG",
+        "NIFTY Metal": "^CNXMETAL",
+        "NIFTY Energy": "^CNXENERGY",
+        "NIFTY Realty": "^CNXREALTY",
+        "NIFTY PSU Bank": "^CNXPSUBANK",
+        "NIFTY Consumption": "^CNXCONSUM",
+    },
+    "periods": {"1w": 5, "1m": 21, "3m": 63},
+    "ema_fast": 20,
+    "ema_slow": 50,
+}
+
 PROFILES: Dict[str, MarketProfile] = {
     "US": {
         "market": "US",
@@ -134,6 +152,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "holiday_calendar_available": True,
         "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="SPY")),
         "timemachine_validation": copy.deepcopy(TIMEMACHINE_VALIDATION_DEFAULTS),
+        "sector_rotation": copy.deepcopy(SECTOR_ROTATION_DEFAULTS),
     },
     "IN": {
         "market": "IN",
@@ -167,6 +186,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "holiday_calendar_available": True,
         "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="^NSEI")),
         "timemachine_validation": copy.deepcopy(TIMEMACHINE_VALIDATION_DEFAULTS),
+        "sector_rotation": copy.deepcopy(SECTOR_ROTATION_DEFAULTS),
     },
 }
 
@@ -237,6 +257,9 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     validation_overrides = overrides.pop("timemachine_validation", None)
     if validation_overrides is not None and not isinstance(validation_overrides, dict):
         raise MarketConfigError("timemachine_validation must be an object")
+    sector_overrides = overrides.pop("sector_rotation", None)
+    if sector_overrides is not None and not isinstance(sector_overrides, dict):
+        raise MarketConfigError("sector_rotation must be an object")
     if market == "IN":
         for key, us_default in (
                 ("no_entries_before", "09:45"),
@@ -260,6 +283,12 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
                 profile["swing"][key] = value
     if validation_overrides is not None:
         profile["timemachine_validation"].update(validation_overrides)
+    if sector_overrides is not None:
+        for key, value in sector_overrides.items():
+            if key in ("indices", "periods") and isinstance(value, dict):
+                profile["sector_rotation"][key].update(value)
+            else:
+                profile["sector_rotation"][key] = value
     cost_model = overrides.pop("cost_model", None)
     profile.update(overrides)
     if cost_model is not None:
@@ -296,6 +325,27 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
         raise MarketConfigError("timemachine_validation.holdout_fraction must be between 0 and 1")
     if not 0.5 < validation["confidence_level"] < 1:
         raise MarketConfigError("timemachine_validation.confidence_level must be between 0.5 and 1")
+    sectors = profile["sector_rotation"]
+    if (set(sectors) != set(SECTOR_ROTATION_DEFAULTS) or
+            not isinstance(sectors["indices"], dict) or not sectors["indices"]):
+        raise MarketConfigError("sector_rotation must define supported indices, periods and EMA lengths")
+    if any(not isinstance(name, str) or not name.strip() or
+           not isinstance(symbol, str) or not symbol.strip()
+           for name, symbol in sectors["indices"].items()):
+        raise MarketConfigError("sector_rotation.indices must map non-empty names to Yahoo symbols")
+    if (not isinstance(sectors["periods"], dict) or
+            set(sectors["periods"]) != set(SECTOR_ROTATION_DEFAULTS["periods"])):
+        raise MarketConfigError("sector_rotation.periods must define 1w, 1m and 3m observations")
+    for key in ("1w", "1m", "3m"):
+        value = sectors["periods"][key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise MarketConfigError("sector_rotation.periods.%s must be a positive integer" % key)
+    for key in ("ema_fast", "ema_slow"):
+        value = sectors[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise MarketConfigError("sector_rotation.%s must be a positive integer" % key)
+    if sectors["ema_fast"] >= sectors["ema_slow"]:
+        raise MarketConfigError("sector_rotation.ema_fast must be shorter than ema_slow")
     if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
         profile["holiday_calendar_available"] = True
         if "calendar_years" not in overrides:

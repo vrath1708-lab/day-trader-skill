@@ -53,6 +53,17 @@ CONTRACT_CFG = {
         "lookback_sessions": 20, "neutral_band_pct": 2.0,
         "holdout_fraction": 0.3, "forward_folds": 3, "confidence_level": 0.95,
     },
+    "sector_rotation": {
+        "indices": {
+            "NIFTY Bank": "^NSEBANK", "NIFTY IT": "^CNXIT", "NIFTY Auto": "^CNXAUTO",
+            "NIFTY Pharma": "^CNXPHARMA", "NIFTY FMCG": "^CNXFMCG",
+            "NIFTY Metal": "^CNXMETAL", "NIFTY Energy": "^CNXENERGY",
+            "NIFTY Realty": "^CNXREALTY", "NIFTY PSU Bank": "^CNXPSUBANK",
+            "NIFTY Consumption": "^CNXCONSUM",
+        },
+        "periods": {"1w": 5, "1m": 21, "3m": 63},
+        "ema_fast": 20, "ema_slow": 50,
+    },
 }
 # v1's rules, for the weights mode tests
 V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_usd": 2000, "min_order_usd": 5,

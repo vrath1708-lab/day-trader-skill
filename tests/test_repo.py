@@ -44,7 +44,7 @@ class Repo(unittest.TestCase):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__")
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
                                        "market_calendar_data.py", "market_costs.py", "market_data.py",
-                                       "market_indicators.py", "scripts", "tests"] + SKILLS))
+                                       "market_indicators.py", "market_sectors.py", "scripts", "tests"] + SKILLS))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:

@@ -18,6 +18,7 @@ if _ROOT not in sys.path:
 
 import market_config
 import market_indicators
+import market_sectors
 
 _SCANNER_PATH = os.path.join(_ROOT, "trader-scanner", "scan.py")
 _SCANNER_SPEC = importlib.util.spec_from_file_location("_trader_swing_scanner", _SCANNER_PATH)
@@ -436,6 +437,93 @@ def _read_symbols(value, config):
     return result
 
 
+def _industry_map(path, config, symbols):
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            columns = {str(name or "").strip().lower(): name for name in (reader.fieldnames or [])}
+            if "symbol" not in columns or "industry" not in columns:
+                return {}
+            selected = set(symbols)
+            industries = {}
+            for line, row in enumerate(reader, 2):
+                symbol = market_config.base_symbol(row.get(columns["symbol"]) or "", config)
+                industry = (row.get(columns["industry"]) or "").strip()
+                if symbol in selected and industry:
+                    prior = industries.get(symbol)
+                    if prior and prior != industry:
+                        raise SwingError("universe CSV line %d conflicts on industry for %s" % (line, symbol))
+                    industries[symbol] = industry
+    except (OSError, UnicodeError, csv.Error, market_config.MarketConfigError) as exc:
+        raise SwingError("could not read industry metadata from %s: %s" % (path, exc))
+    return industries
+
+
+def _sector_rotation(data, symbols, config, settings, as_of_utc, as_of_local, timeframe,
+                     offline, pause):
+    if config["market"] != "IN":
+        raise SwingError("--sector-rotation is available only for the India market")
+    benchmark_symbol = "^NSEI"
+    interval, period = "1d", settings["history_period"]
+
+    def normalized_chart(symbol, source_data=None):
+        series = (source_data or {}).get(symbol)
+        if series is None and not offline:
+            series = fetch_chart(symbol, interval, period, config)
+        if series is None:
+            return None
+        return normalize_bars(series, symbol, config, as_of_utc, as_of_local, "daily")
+
+    benchmark_bars = normalized_chart(benchmark_symbol, data)
+    if not benchmark_bars:
+        raise SwingError("sector rotation requires complete daily NIFTY 50 data (%s)" % benchmark_symbol)
+    index_bars, index_failures = {}, {}
+    for index, (name, symbol) in enumerate(config["sector_rotation"]["indices"].items()):
+        if index and pause:
+            time.sleep(pause)
+        try:
+            bars = normalized_chart(symbol, data)
+            if bars is None:
+                index_failures[name] = "offline data does not include %s" % symbol
+            else:
+                index_bars[name] = bars
+        except SwingError as exc:
+            index_failures[name] = str(exc)
+    daily_data = data
+    equity_failures = {}
+    if timeframe != "daily":
+        if offline:
+            daily_data = {}
+        else:
+            daily_data, equity_failures = _fetch_symbols(
+                symbols, settings, "daily", config, pause)
+    industries = _industry_map(config.get("universe_file"), config, symbols)
+    equity_bars = {}
+    for symbol in symbols:
+        series = daily_data.get(symbol)
+        if not series:
+            equity_failures.setdefault(symbol, "no daily chart data for breadth")
+            continue
+        try:
+            equity_bars[symbol] = normalize_bars(
+                series, symbol, config, as_of_utc, as_of_local, "daily")
+        except SwingError as exc:
+            equity_failures[symbol] = str(exc)
+    try:
+        result = market_sectors.analyze(
+            index_bars, benchmark_bars, equity_bars, industries,
+            config["sector_rotation"], benchmark_symbol, index_failures)
+    except market_sectors.SectorDataError as exc:
+        raise SwingError(str(exc))
+    result["breadth_members_requested"] = len(symbols)
+    result["breadth_data_failures"] = equity_failures
+    result["industry_metadata_source"] = (
+        os.path.basename(config.get("universe_file") or "") if industries else "unavailable")
+    return result
+
+
 def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
             timeframe="daily", fundamentals=None):
     settings = validate_swing_config(config)
@@ -595,6 +683,8 @@ def main(argv=None):
     parser.add_argument("--symbols", help="comma- or space-separated symbols")
     parser.add_argument("--limit", type=int, help="cap the configured universe")
     parser.add_argument("--timeframe", choices=("daily", "1h"), default="daily")
+    parser.add_argument("--sector-rotation", action="store_true",
+                        help="include NSE sector-index performance and selected-universe industry breadth")
     parser.add_argument("--fundamentals", help="optional sourced and dated fundamentals CSV")
     parser.add_argument("--offline", help="Yahoo chart fixture file or folder; include the benchmark")
     parser.add_argument("--as-of", help="ISO local-market or offset time cutoff")
@@ -655,6 +745,10 @@ def main(argv=None):
         result["fundamentals_source"] = source
         if args.offline:
             result["offline"] = os.path.basename(args.offline.rstrip("\\/"))
+        if args.sector_rotation:
+            result["sector_rotation"] = _sector_rotation(
+                data, symbols, config, settings, as_of_utc, as_of_local,
+                args.timeframe, bool(args.offline), args.pause)
         if not args.no_write:
             _write_json(args.out, result)
         if args.json:
@@ -670,6 +764,28 @@ def main(argv=None):
                 print("  %-12s score %5.1f  RS %+.2f%%  RSI %.1f  weekly %s"
                       % (item["symbol"], item["score"], item["relative_strength_pct"],
                          item["rsi"], item["weekly_trend"] or "unavailable"))
+            if "sector_rotation" in result:
+                rotation = result["sector_rotation"]
+                print("NSE sector indices through %s (benchmark %s): leader %s, laggard %s."
+                      % (rotation["observation_end"], rotation["benchmark"],
+                         rotation["leading_sector"] or "unavailable",
+                         rotation["lagging_sector"] or "unavailable"))
+                for sector in rotation["sectors"]:
+                    if sector["status"] == "ok":
+                        print("  %-16s 1w %s%% 1m %s%% 3m %s%% RS 3m %s%% %s"
+                              % (sector["name"], sector["performance_pct"]["1w"],
+                                 sector["performance_pct"]["1m"], sector["performance_pct"]["3m"],
+                                 sector["relative_strength_pct"]["3m"], sector["trend"]))
+                    else:
+                        print("  %-16s %s" % (sector["name"], sector.get("error", sector["status"])))
+                for group in rotation["industry_breadth"]:
+                    above_ema = ("n/a" if group["above_ema_pct"] is None
+                                 else "%.1f%%" % group["above_ema_pct"])
+                    print("  breadth %-12s %d/%d members, %d advances / %d declines, %s above EMA%d"
+                          % (group["industry"], group["observed"],
+                             group["members_in_selected_universe"], group["advances"],
+                             group["declines"], above_ema,
+                             group["above_ema_period"]))
             print("Rankings are rule-based research only, not trading advice or a signal.")
             if not args.no_write:
                 print("Wrote %s." % args.out)

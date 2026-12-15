@@ -122,6 +122,16 @@ history or a missing benchmark is reported rather than backfilled.
 BSE ticker history is uneven across Yahoo symbols, so some BSE listings may
 not meet the configured minimum even when the broad index benchmark is available.
 
+For optional NSE sector rotation, run `/trader-swing` with
+`python3 trader-swing/swing.py --sector-rotation --json`. The configured NIFTY
+sector indexes are compared with NIFTY 50 over shared completed daily dates;
+1w/1m/3m use 5/21/63 observations. The same report includes advances,
+declines and above-EMA breadth grouped by `Industry` for the selected current
+universe. It is not official historical constituent breadth and can have
+survivorship bias. The Yahoo index identifiers were checked for chart
+responses, but remain unofficial public data and may be corrected or delayed.
+Missing or short histories are reported, not filled.
+
 Fundamentals are never fetched or inferred. To include them, provide a CSV
 through `--fundamentals` or `swing.fundamentals_file` with required columns
 `symbol,as_of,source` and optional numeric columns `roe_pct`,
@@ -233,6 +243,7 @@ python3 trader-analyst/facts.py TSLA                                   # quarter
 python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
 python3 trader-swing/swing.py --json                                   # non-executing swing research
 python3 trader-swing/swing.py --timeframe 1h --symbols INFY,RELIANCE
+python3 trader-swing/swing.py --sector-rotation --json                 # NSE sector and industry breadth
 ```
 
 ```bash

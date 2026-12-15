@@ -212,6 +212,16 @@ class SwingTest(unittest.TestCase):
             self.assertEqual(document["candidates"][0]["symbol"], "INFY")
             self.assertEqual(document["source"], "Yahoo Finance")
             self.assertIsNone(document["candidates"][0]["fundamentals"]["values"])
+            sector_output = io.StringIO()
+            with contextlib.redirect_stdout(sector_output):
+                self.assertEqual(swing.main([
+                    "--config", config_path, "--symbols", "INFY", "--offline", fixture_dir,
+                    "--as-of", "2026-12-15 17:00", "--no-write", "--json", "--sector-rotation",
+                ]), 0)
+            sector_document = json.loads(sector_output.getvalue())
+            sectors = sector_document["sector_rotation"]["sectors"]
+            self.assertTrue(all(sector["status"] == "unavailable" for sector in sectors))
+            self.assertTrue(all("offline data does not include" in sector["error"] for sector in sectors))
 
     def test_benchmark_chart_path_preserves_index_ticker_without_equity_suffix(self):
         path = swing.yahoo_chart_path("^NSEI", "1d", "2y", self.config)
