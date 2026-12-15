@@ -335,6 +335,7 @@ class Daily(unittest.TestCase):
         closes = [44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61,
                   46.28, 46.28]
         self.assertAlmostEqual(scan.rsi(closes), 70.46, places=1)  # Wilder's textbook example
+        self.assertEqual(scan.rsi([10.0] * 15), 50.0)
 
 
 class Orb(unittest.TestCase):

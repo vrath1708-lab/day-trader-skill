@@ -292,6 +292,7 @@ trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
+market_indicators.py shared causal SMA, EMA, Wilder RSI/ATR, VWAP and confirmed pivots
 tests/              unittest suite + offline fixtures
 ```
 

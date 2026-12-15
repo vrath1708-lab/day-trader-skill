@@ -91,6 +91,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_indicators
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
@@ -464,15 +465,10 @@ def build_universe(texts):
 
 def rsi(closes, n=14):
     """Wilder's RSI on closes (the same math as the reel's refs/scan.py)."""
-    if len(closes) < n + 1:
-        return None
-    g = [max(0.0, closes[i] - closes[i - 1]) for i in range(1, len(closes))]
-    lo = [max(0.0, closes[i - 1] - closes[i]) for i in range(1, len(closes))]
-    ag, al = sum(g[:n]) / n, sum(lo[:n]) / n
-    for i in range(n, len(g)):
-        ag = (ag * (n - 1) + g[i]) / n
-        al = (al * (n - 1) + lo[i]) / n
-    return 100 - 100 / (1 + ag / al) if al else 100.0
+    try:
+        return market_indicators.latest_rsi(closes, n)
+    except market_indicators.IndicatorError as exc:
+        raise ScanError("could not calculate RSI: %s" % exc)
 
 
 def daily_closes(series, now_utc):
