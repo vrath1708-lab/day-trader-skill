@@ -400,6 +400,50 @@ class SwingTest(unittest.TestCase):
         self.assertEqual(candidate["skipped_incomplete_sessions"], [])
         self.assertIn("session-anchored", " ".join(four["notes"]))
 
+    def test_zero_volume_on_a_moving_hourly_candle_is_missing_not_zero(self):
+        day = datetime.date(2026, 12, 14)
+        series = self.hourly_series([day])
+        series["v"][0] = 0                       # 09:15 candle moved but reports no volume
+        series["v"][1] = 0                       # 10:15 candle: zero volume and no range
+        series["h"][1] = series["l"][1] = series["o"][1] = series["c"][1] = series["c"][0]
+        as_of = datetime.datetime(2026, 12, 14, 17, 0)
+        as_of_utc = market_config.to_utc(as_of, self.config)
+        hourly = swing.normalize_bars(series, "INFY", self.config, as_of_utc, as_of, "1h")
+        self.assertIsNone(hourly[0]["v"])
+        self.assertEqual(hourly[1]["v"], 0)
+        blocks, _ = swing.prepare_bars(series, "INFY", self.config, as_of_utc, as_of, "4h")
+        self.assertIsNone(blocks[0]["v"])
+        self.assertEqual(blocks[1]["v"], sum(series["v"][4:]))
+        daily = self.daily_series(30)
+        daily["v"][0] = 0
+        bars = swing.normalize_bars(daily, "INFY", self.config, self.now_utc, self.now_local, "daily")
+        self.assertEqual(bars[0]["v"], 0)
+
+    def test_missing_opening_volume_leaves_volume_out_of_the_score(self):
+        config = market_config.configure({"market": "IN", "swing": {
+            "min_history_bars": 30, "relative_strength_bars": 10,
+            "indicator_periods": {"ema_fast": 5, "ema_mid": 10, "ema_slow": 20,
+                                  "macd_fast": 5, "macd_slow": 10, "macd_signal": 3}}})
+        days = self.session_days(20)
+        series = self.hourly_series(days, slope=0.08)
+        for index in range(0, len(series["v"]), len(self.HOURLY_STARTS)):
+            series["v"][index] = 0
+        result = swing.analyze(
+            {"INFY": series}, ["INFY"], {"^NSEI": self.hourly_series(days, slope=0.02)},
+            config, self.now_utc, self.now_local, "4h")
+        self.assertEqual(result["failures"], {})
+        candidate = result["candidates"][0]
+        self.assertEqual(candidate["bars_without_volume"], 20)
+        self.assertIsNone(candidate["score_breakdown"]["volume"])
+        self.assertNotIn("volume", candidate["weights_used"])
+        self.assertIn("treated as missing volume", " ".join(result["notes"]))
+        clean = swing.analyze(
+            {"INFY": self.hourly_series(days, slope=0.08)}, ["INFY"],
+            {"^NSEI": self.hourly_series(days, slope=0.02)},
+            config, self.now_utc, self.now_local, "4h")
+        self.assertEqual(clean["candidates"][0]["bars_without_volume"], 0)
+        self.assertIsNotNone(clean["candidates"][0]["score_breakdown"]["volume"])
+
     def test_benchmark_chart_path_preserves_index_ticker_without_equity_suffix(self):
         path = swing.yahoo_chart_path("^NSEI", "1d", "2y", self.config)
         self.assertIn("%5ENSEI", path)

@@ -66,6 +66,12 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
   Groww section for the token, timestamp assumptions and limits.
 - OHLCV arrays must align, prices and volume must be valid, and duplicate
   daily bars or timestamps are rejected. Bars after `--as-of` are removed.
+- In hourly and 4-hour mode, a candle with a price range but zero volume is
+  treated as missing volume, because price cannot move without trades (Yahoo
+  reports 0 for most NSE 09:15 hourly candles). A 4-hour block containing one
+  has no volume, and when the relative-volume window has a gap the volume
+  component is left out and the remaining weights are rescaled. Each
+  candidate reports `bars_without_volume`. Flat zero-volume candles keep 0.
 - Daily bars for the current market date are omitted until the configured
   close. Hourly candles outside regular market hours, off the 60-minute grid,
   or extending beyond the session close are excluded; the short final Indian

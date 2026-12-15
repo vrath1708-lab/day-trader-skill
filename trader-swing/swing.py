@@ -217,6 +217,10 @@ def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
             raise SwingError("%s has inconsistent OHLC prices at %s" % (symbol, key))
         if row["v"] is not None and row["v"] < 0:
             raise SwingError("%s has negative volume at %s" % (symbol, key))
+        if timeframe in HOURLY_BASED and row["v"] == 0 and row["h"] > row["l"]:
+            # A candle whose price moved cannot have traded zero shares; Yahoo
+            # reports 0 for many NSE 09:15 candles. Treat it as missing, not zero.
+            row["v"] = None
         row["date"] = day
         row["timestamp"] = int(timestamp)
         row["local_time"] = local
@@ -717,6 +721,8 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
             }
             if timeframe == "4h":
                 candidate["skipped_incomplete_sessions"] = skipped_sessions
+            if timeframe in HOURLY_BASED:
+                candidate["bars_without_volume"] = sum(1 for bar in bars if bar["v"] is None)
             candidates.append(candidate)
         except (SwingError, market_indicators.IndicatorError) as exc:
             failures[symbol] = str(exc)
@@ -731,6 +737,11 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
     if timeframe == "weekly":
         notes.append("Weekly bars are completed ISO weeks aggregated from daily candles; past weeks "
                      "are not checked against an exchange calendar, and bar-count settings count weeks.")
+    if timeframe in HOURLY_BASED:
+        notes.append("An hourly candle with a price range but zero volume is treated as missing volume, "
+                     "since price cannot move without trades. When volume is missing inside the "
+                     "relative-volume window the volume component is left out and the other weights "
+                     "are rescaled.")
     if timeframe == "4h":
         notes.append("4h bars are session-anchored blocks of four hourly candles from the open; the "
                      "last block of a session is shorter. Sessions missing any hourly candle are skipped.")
@@ -889,6 +900,11 @@ def main(argv=None):
                 if item.get("skipped_incomplete_sessions"):
                     print("    skipped %d incomplete session(s) for 4h bars"
                           % len(item["skipped_incomplete_sessions"]))
+                if item.get("bars_without_volume"):
+                    print("    %d of %d bars have no usable volume%s"
+                          % (item["bars_without_volume"], item["history_bars"],
+                             "" if item["score_breakdown"].get("volume") is not None
+                             else "; volume left out of the score"))
             if "sector_rotation" in result:
                 rotation = result["sector_rotation"]
                 print("NSE sector indices through %s (benchmark %s): leader %s, laggard %s."
