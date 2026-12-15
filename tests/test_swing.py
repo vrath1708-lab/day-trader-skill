@@ -223,6 +223,123 @@ class SwingTest(unittest.TestCase):
             self.assertTrue(all(sector["status"] == "unavailable" for sector in sectors))
             self.assertTrue(all("offline data does not include" in sector["error"] for sector in sectors))
 
+    HOURLY_STARTS = [datetime.time(9, 15), datetime.time(10, 15), datetime.time(11, 15),
+                     datetime.time(12, 15), datetime.time(13, 15), datetime.time(14, 15),
+                     datetime.time(15, 15)]
+
+    def session_days(self, count, last=datetime.date(2026, 12, 14)):
+        days, day = [], last
+        while len(days) < count:
+            if market_config.session(day, self.config):
+                days.append(day)
+            day -= datetime.timedelta(days=1)
+        return list(reversed(days))
+
+    def hourly_series(self, days, slope=0.05, start=100.0, skip=()):
+        series = {"t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+        price = start
+        for day in days:
+            for slot, begin in enumerate(self.HOURLY_STARTS):
+                if (day, slot) in skip:
+                    continue
+                utc = market_config.to_utc(datetime.datetime.combine(day, begin), self.config)
+                series["t"].append(int((utc - swing.EPOCH).total_seconds()))
+                series["o"].append(price)
+                series["h"].append(price + 1)
+                series["l"].append(price - 1)
+                price += slope
+                series["c"].append(price)
+                series["v"].append(100 + slot)
+        return series
+
+    def test_new_timeframes_have_config_periods(self):
+        self.assertEqual(self.config["swing"]["weekly_period"], "5y")
+        self.assertEqual(self.config["swing"]["four_hour_period"], "6mo")
+        self.assertEqual(swing.TIMEFRAMES["weekly"], ("1d", "weekly_period"))
+        self.assertEqual(swing.TIMEFRAMES["4h"], ("60m", "four_hour_period"))
+        with self.assertRaises(swing.SwingError):
+            swing.validate_swing_config(dict(self.config, swing=dict(
+                self.config["swing"], four_hour_period="")))
+
+    def test_four_hour_input_keeps_the_short_closing_candle_only_after_the_close(self):
+        day = datetime.date(2026, 12, 14)
+        series = self.hourly_series([day])
+        after = datetime.datetime(2026, 12, 14, 15, 30)
+        before = datetime.datetime(2026, 12, 14, 15, 29)
+        rows = swing.normalize_bars(series, "TEST", self.config,
+                                    market_config.to_utc(after, self.config), after, "4h")
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(rows[-1]["end_local"], after)
+        rows = swing.normalize_bars(series, "TEST", self.config,
+                                    market_config.to_utc(before, self.config), before, "4h")
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(self.bars(series, "1h")), 6)
+
+    def test_four_hour_blocks_are_session_anchored(self):
+        day = datetime.date(2026, 12, 14)
+        series = self.hourly_series([day])
+        hourly = self.bars(series, "4h")
+        blocks, skipped = swing.aggregate_four_hour(hourly, self.config, self.now_local)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(blocks), 2)
+        first, second = blocks
+        self.assertEqual(first["local_time"].time(), datetime.time(9, 15))
+        self.assertEqual(first["end_local"].time(), datetime.time(13, 15))
+        self.assertEqual(first["o"], hourly[0]["o"])
+        self.assertEqual(first["c"], hourly[3]["c"])
+        self.assertEqual(first["h"], max(bar["h"] for bar in hourly[:4]))
+        self.assertEqual(first["l"], min(bar["l"] for bar in hourly[:4]))
+        self.assertEqual(first["v"], sum(bar["v"] for bar in hourly[:4]))
+        self.assertEqual((first["hours"], second["hours"]), (4, 3))
+        self.assertEqual(second["end_local"].time(), datetime.time(15, 30))
+        self.assertEqual(second["c"], hourly[-1]["c"])
+
+    def test_four_hour_skips_a_past_session_with_a_missing_hour(self):
+        days = self.session_days(2)
+        series = self.hourly_series(days, skip={(days[0], 5)})
+        blocks, skipped = swing.aggregate_four_hour(
+            self.bars(series, "4h"), self.config, self.now_local)
+        self.assertEqual(skipped, [days[0].isoformat()])
+        self.assertEqual({bar["date"] for bar in blocks}, {days[1]})
+
+    def test_four_hour_in_progress_session_keeps_only_finished_blocks(self):
+        day = datetime.date(2026, 12, 14)
+        series = self.hourly_series([day])
+        as_of = datetime.datetime(2026, 12, 14, 14, 30)
+        hourly = swing.normalize_bars(series, "TEST", self.config,
+                                      market_config.to_utc(as_of, self.config), as_of, "4h")
+        blocks, skipped = swing.aggregate_four_hour(hourly, self.config, as_of)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["end_local"].time(), datetime.time(13, 15))
+        self.assertEqual(skipped, [])
+
+    def test_weekly_and_four_hour_analysis_score_their_own_bars(self):
+        config = market_config.configure({"market": "IN", "swing": {
+            "min_history_bars": 30, "relative_strength_bars": 10,
+            "indicator_periods": {"ema_fast": 5, "ema_mid": 10, "ema_slow": 20,
+                                  "macd_fast": 5, "macd_slow": 10, "macd_signal": 3}}})
+        weekly = swing.analyze(
+            {"INFY": self.daily_series(240, slope=0.4)}, ["INFY"],
+            {"^NSEI": self.daily_series(240, slope=0.1)},
+            config, self.now_utc, self.now_local, "weekly")
+        self.assertEqual(weekly["failures"], {})
+        candidate = weekly["candidates"][0]
+        self.assertEqual(candidate["timeframe"], "weekly")
+        self.assertEqual(candidate["history_bars"], 49)
+        self.assertIsNone(candidate["weekly_trend"])
+        self.assertGreater(candidate["relative_strength_pct"], 0)
+        days = self.session_days(20)
+        four = swing.analyze(
+            {"INFY": self.hourly_series(days, slope=0.08)}, ["INFY"],
+            {"^NSEI": self.hourly_series(days, slope=0.02)},
+            config, self.now_utc, self.now_local, "4h")
+        self.assertEqual(four["failures"], {})
+        candidate = four["candidates"][0]
+        self.assertEqual(candidate["timeframe"], "4h")
+        self.assertEqual(candidate["history_bars"], 40)
+        self.assertEqual(candidate["skipped_incomplete_sessions"], [])
+        self.assertIn("session-anchored", " ".join(four["notes"]))
+
     def test_benchmark_chart_path_preserves_index_ticker_without_equity_suffix(self):
         path = swing.yahoo_chart_path("^NSEI", "1d", "2y", self.config)
         self.assertIn("%5ENSEI", path)

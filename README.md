@@ -108,7 +108,10 @@ Wilson interval for target share among trades that hit either target or stop.
 These checks do not fit or optimize strategy parameters; confidence intervals
 are descriptive, gross of costs, and are not proof of future performance; the
 intervals assume independent decisive outcomes and do not adjust for serial
-dependence. Their lookback, trend-neutral band, holdout fraction, fold count,
+dependence. History trades also get per-trade metrics in R (win rate,
+expectancy, profit factor, maximum drawdown, streaks, and non-annualized
+Sharpe/Sortino) for the full sample, the holdout and each fold, plus net
+money figures when India costs apply. Their lookback, trend-neutral band, holdout fraction, fold count,
 and confidence level are configurable under `timemachine_validation` in the
 shared config.
 
@@ -128,9 +131,11 @@ prebuilt profile is represented as suitable for an account.
 Swing defaults are in the shared market profile and can be overridden with
 the `swing` object in `trader/config.json`. US uses SPY, NSE uses `^NSEI`, and
 BSE uses `^BSESN` as the default relative-strength benchmark. The swing
-scanner reads up to two years of daily or 60 days of hourly Yahoo history,
-compares only timestamp-aligned bars, and excludes incomplete hourly candles
-and the open ISO week from weekly trend. Yahoo availability varies; insufficient
+scanner reads up to two years of daily, five years of daily (for weekly
+bars), six months of hourly (for 4-hour bars) or 60 days of hourly Yahoo
+history, compares only timestamp-aligned bars, and excludes incomplete hourly
+candles and the open ISO week. 4-hour bars are session-anchored blocks of four
+hourly candles; a session missing any hourly candle is skipped and reported. Yahoo availability varies; insufficient
 history or a missing benchmark is reported rather than backfilled.
 BSE ticker history is uneven across Yahoo symbols, so some BSE listings may
 not meet the configured minimum even when the broad index benchmark is available.
@@ -190,7 +195,7 @@ not actual executions.
 | `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
 | `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
-| `/trader-swing` | Swing Research | Ranks daily or hourly charts against the configured benchmark; optional fundamentals are user-supplied and sourced. |
+| `/trader-swing` | Swing Research | Ranks weekly, daily, 4-hour or hourly charts against the configured benchmark; optional fundamentals are user-supplied and sourced. |
 | `/trader-paper` | Paper Trader | Simulates long entries, stop/target exits, costs, virtual cash and daily performance in an isolated local ledger. |
 
 ## How to use it
@@ -399,14 +404,15 @@ wash sales likely. Nothing here is tax advice.
   OHLC bars; it does not model partial fills, liquidity, queue position or
   actual broker execution. Its OHLC stop-first rule is conservative, not a
   fill guarantee.
-- The swing workflow currently supports daily and 1-hour charts, not every
-  requested timeframe. Fundamentals are optional sourced CSV fields; market
+- The swing workflow supports weekly, daily, 4-hour and 1-hour charts.
+  Weekly bars are built from daily candles without an exchange-calendar check
+  for past weeks; 4-hour bars depend on India's verified calendar years (2026
+  only), so its default history is six months. Fundamentals are optional sourced CSV fields; market
   cap, ROCE, profit growth, margins, promoter holding and pledge are not
   automatically sourced or scored.
-- The Time Machine adds chronological fixed-rule holdouts and trend
-  summaries, but does not yet report the full portfolio-statistics set
-  (including Sharpe/Sortino, profit factor, maximum drawdown and ruin
-  probability) or use block-bootstrap trade-sequence resampling. Its 10,000
+- The Time Machine reports per-trade metrics (profit factor, maximum
+  drawdown, non-annualized Sharpe/Sortino) for its fixed-rule history, but
+  not a ruin probability or block-bootstrap trade-sequence resampling. Its 10,000
   bar-path simulations and historical sample are research diagnostics, not
   future success probabilities.
 - Intraday and ORB scores currently use a subset of possible dimensions.

@@ -30,7 +30,15 @@ _SCANNER_SPEC.loader.exec_module(_SCANNER)
 
 EPOCH = datetime.datetime(1970, 1, 1)
 BAR_SECONDS = {"1d": None, "60m": 3600}
-TIMEFRAMES = {"daily": ("1d", "history_period"), "1h": ("60m", "intraday_period")}
+TIMEFRAMES = {
+    "daily": ("1d", "history_period"),
+    "weekly": ("1d", "weekly_period"),
+    "4h": ("60m", "four_hour_period"),
+    "1h": ("60m", "intraday_period"),
+}
+DAILY_BASED = ("daily", "weekly")
+HOURLY_BASED = ("1h", "4h")
+FOUR_HOUR_SLOTS = 4
 
 
 class SwingError(ValueError):
@@ -71,7 +79,8 @@ def validate_swing_config(config):
     settings = config.get("swing")
     if not isinstance(settings, dict):
         raise SwingError("market config swing settings must be an object")
-    for key in ("history_period", "intraday_period", "benchmark"):
+    for key in ("history_period", "intraday_period", "weekly_period", "four_hour_period",
+                "benchmark"):
         if not isinstance(settings.get(key), str) or not settings[key].strip():
             raise SwingError("market config swing.%s must be a non-empty string" % key)
     for key in ("min_history_bars", "relative_strength_bars", "max_symbols",
@@ -133,9 +142,13 @@ def _local_datetime(timestamp, config):
 
 
 def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
-    """Validate quote arrays and retain only complete bars knowable by the cutoff."""
+    """Validate quote arrays and retain only complete bars knowable by the cutoff.
+
+    Weekly input uses the daily rules. 4h input uses the hourly rules, but also
+    keeps the session's short closing candle (for example NSE 15:15-15:30) once
+    the session has closed, so that 4h blocks can end at the real close."""
     if timeframe not in TIMEFRAMES:
-        raise SwingError("timeframe must be 'daily' or '1h'")
+        raise SwingError("timeframe must be one of: %s" % ", ".join(TIMEFRAMES))
     timestamps = series.get("t")
     if not isinstance(timestamps, list) or not timestamps:
         raise SwingError("%s has no timestamped Yahoo bars" % symbol)
@@ -143,7 +156,7 @@ def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
     if any(not isinstance(values, list) or len(values) != len(timestamps)
            for values in columns.values()):
         raise SwingError("%s has missing or misaligned OHLCV arrays" % symbol)
-    interval = BAR_SECONDS["60m"] if timeframe == "1h" else None
+    interval = BAR_SECONDS["60m"] if timeframe in HOURLY_BASED else None
     bars = []
     seen = set()
     for index, timestamp in enumerate(timestamps):
@@ -154,7 +167,8 @@ def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
             continue
         local = _local_datetime(timestamp, config)
         day = local.date()
-        if timeframe == "daily":
+        end_local = None
+        if timeframe in DAILY_BASED:
             close_time = market_config.parse_time(config["close_time"], "close_time")
             if day == as_of_local.date() and as_of_local.time() < close_time:
                 continue
@@ -176,9 +190,12 @@ def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
             if (local.hour * 60 + local.minute -
                     (opening.hour * 60 + opening.minute)) % 60 != 0:
                 raise SwingError("%s has an off-grid hourly bar at %s" % (symbol, local.isoformat()))
-            if timestamp_seconds + interval > (as_of_utc - EPOCH).total_seconds():
-                continue
-            if (local + datetime.timedelta(seconds=interval)).time() > closing:
+            end_local = local + datetime.timedelta(seconds=interval)
+            if end_local.time() > closing or end_local.date() != day:
+                if timeframe != "4h":
+                    continue
+                end_local = datetime.datetime.combine(day, closing)
+            if market_config.to_utc(end_local, config) > as_of_utc:
                 continue
             key = int(timestamp)
         if key in seen:
@@ -203,6 +220,8 @@ def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
         row["timestamp"] = int(timestamp)
         row["local_time"] = local
         row["key"] = key
+        if end_local is not None:
+            row["end_local"] = end_local
         bars.append(row)
     bars.sort(key=lambda bar: bar["timestamp"])
     return bars
@@ -250,6 +269,82 @@ def aggregate_weekly(bars, as_of_local, config):
             continue
         output.append(grouped[key])
     return output
+
+
+def _session_slots(day, config):
+    """Expected hourly candle starts for one session: open, open+1h, ... before the close."""
+    bounds = market_config.session(day, config)
+    if bounds is None:
+        return []
+    opening, closing = bounds
+    start = datetime.datetime.combine(day, opening)
+    close = datetime.datetime.combine(day, closing)
+    slots = []
+    while start < close:
+        slots.append(start)
+        start += datetime.timedelta(hours=1)
+    return slots
+
+
+def aggregate_four_hour(bars, config, as_of_local):
+    """Group hourly candles into session-anchored 4h blocks.
+
+    Each session is split from its open into blocks of four hourly slots; the
+    last block of a session is shorter when the session is not a multiple of
+    four hours (NSE 13:15-15:30, NYSE 13:30-16:00). A closed session is used
+    only when every expected hourly candle is present; otherwise the whole
+    session is skipped and its date reported, so no block is built from a gap.
+    For a session still in progress, finished blocks are kept up to the first
+    incomplete one. Returns (blocks, skipped_session_dates)."""
+    by_day = {}
+    for bar in bars:
+        by_day.setdefault(bar["date"], {})[bar["local_time"]] = bar
+    blocks, skipped = [], []
+    for day in sorted(by_day):
+        observed = by_day[day]
+        slots = _session_slots(day, config)
+        if not slots:
+            skipped.append(day.isoformat())
+            continue
+        session_close = datetime.datetime.combine(day, market_config.session(day, config)[1])
+        closed = as_of_local >= session_close
+        if closed and any(slot not in observed for slot in slots):
+            skipped.append(day.isoformat())
+            continue
+        for offset in range(0, len(slots), FOUR_HOUR_SLOTS):
+            group_slots = slots[offset:offset + FOUR_HOUR_SLOTS]
+            if any(slot not in observed for slot in group_slots):
+                break
+            group = [observed[slot] for slot in group_slots]
+            end_local = group[-1].get("end_local") or (
+                group[-1]["local_time"] + datetime.timedelta(hours=1))
+            if end_local > as_of_local:
+                break
+            volumes = [bar["v"] for bar in group]
+            blocks.append({
+                "date": day,
+                "o": group[0]["o"],
+                "h": max(bar["h"] for bar in group),
+                "l": min(bar["l"] for bar in group),
+                "c": group[-1]["c"],
+                "v": None if any(volume is None for volume in volumes) else sum(volumes),
+                "timestamp": group[0]["timestamp"],
+                "local_time": group[0]["local_time"],
+                "end_local": end_local,
+                "key": group[0]["key"],
+                "hours": len(group),
+            })
+    return blocks, skipped
+
+
+def prepare_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
+    """Normalized bars for the requested timeframe, plus skipped session dates (4h only)."""
+    bars = normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe)
+    if timeframe == "weekly":
+        return aggregate_weekly(bars, as_of_local, config), []
+    if timeframe == "4h":
+        return aggregate_four_hour(bars, config, as_of_local)
+    return bars, []
 
 
 def relative_strength(bars, benchmark, lookback):
@@ -491,7 +586,7 @@ def _sector_rotation(data, symbols, config, settings, as_of_utc, as_of_local, ti
             index_failures[name] = str(exc)
     daily_data = data
     equity_failures = {}
-    if timeframe != "daily":
+    if timeframe not in DAILY_BASED:
         if offline:
             daily_data = {}
         else:
@@ -526,14 +621,14 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
             timeframe="daily", fundamentals=None):
     settings = validate_swing_config(config)
     if timeframe not in TIMEFRAMES:
-        raise SwingError("timeframe must be 'daily' or '1h'")
+        raise SwingError("timeframe must be one of: %s" % ", ".join(TIMEFRAMES))
     benchmark_symbol = settings["benchmark"]
     interval, _ = TIMEFRAMES[timeframe]
     benchmark_series = benchmark_data.get(benchmark_symbol)
     if not benchmark_series:
         raise SwingError("benchmark %s has no data; relative strength cannot be calculated"
                          % benchmark_symbol)
-    benchmark_bars = normalize_bars(
+    benchmark_bars, benchmark_skipped = prepare_bars(
         benchmark_series, benchmark_symbol, config, as_of_utc, as_of_local, timeframe)
     minimum_history = settings["min_history_bars"]
     if len(benchmark_bars) < max(minimum_history, settings["relative_strength_bars"] + 1):
@@ -547,7 +642,8 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
             failures[symbol] = "no Yahoo chart data"
             continue
         try:
-            bars = normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe)
+            bars, skipped_sessions = prepare_bars(
+                series, symbol, config, as_of_utc, as_of_local, timeframe)
             if len(bars) < minimum_history:
                 raise SwingError("only %d complete %s bars; need %d"
                                  % (len(bars), timeframe, minimum_history))
@@ -562,18 +658,20 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
             fundamental = (fundamentals or {}).get(symbol)
             valid_fundamental = fundamental if fundamental and fundamental.get("status") == "provided" else None
             metrics = score_components(bars, benchmark_bars, settings, valid_fundamental)
-            weekly_bars = aggregate_weekly(bars, as_of_local, config)
-            weekly_closes = [bar["c"] for bar in weekly_bars]
-            periods = settings["indicator_periods"]
-            weekly_ema_fast = market_indicators.ema(weekly_closes, periods["weekly_fast"])[-1]
-            weekly_ema_slow = market_indicators.ema(weekly_closes, periods["weekly_slow"])[-1]
             weekly_trend = None
+            weekly_ema_fast = weekly_ema_slow = None
+            if timeframe != "weekly":
+                weekly_bars = aggregate_weekly(bars, as_of_local, config)
+                weekly_closes = [bar["c"] for bar in weekly_bars]
+                periods = settings["indicator_periods"]
+                weekly_ema_fast = market_indicators.ema(weekly_closes, periods["weekly_fast"])[-1]
+                weekly_ema_slow = market_indicators.ema(weekly_closes, periods["weekly_slow"])[-1]
             if weekly_ema_fast is not None and weekly_ema_slow is not None:
                 weekly_trend = ("up" if weekly_closes[-1] > weekly_ema_fast > weekly_ema_slow else
                                 "mixed" if weekly_closes[-1] > weekly_ema_slow or
                                 weekly_ema_fast > weekly_ema_slow
                                 else "down")
-            candidates.append({
+            candidate = {
                 "symbol": symbol,
                 "score": metrics["score"],
                 "score_breakdown": metrics["score_breakdown"],
@@ -608,11 +706,29 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
                     "source": None,
                     "values": None,
                 }),
-            })
+            }
+            if timeframe == "4h":
+                candidate["skipped_incomplete_sessions"] = skipped_sessions
+            candidates.append(candidate)
         except (SwingError, market_indicators.IndicatorError) as exc:
             failures[symbol] = str(exc)
     candidates.sort(key=lambda item: (-item["score"], item["symbol"]))
     last_dates = [item["bar_date"] for item in candidates]
+    notes = [
+        "Yahoo Finance is an unofficial public source; data may be delayed, incomplete, or corrected.",
+        "Scores are configurable rule-based rankings, not probabilities, advice, or buy/sell signals.",
+        "No orders, broker calls, or position sizing are available in this tool.",
+        "Fundamentals are excluded from the score unless fresh, sourced CSV values are supplied.",
+    ]
+    if timeframe == "weekly":
+        notes.append("Weekly bars are completed ISO weeks aggregated from daily candles; past weeks "
+                     "are not checked against an exchange calendar, and bar-count settings count weeks.")
+    if timeframe == "4h":
+        notes.append("4h bars are session-anchored blocks of four hourly candles from the open; the "
+                     "last block of a session is shorter. Sessions missing any hourly candle are skipped.")
+        if benchmark_skipped:
+            notes.append("Benchmark %s skipped incomplete sessions: %s"
+                         % (benchmark_symbol, ", ".join(benchmark_skipped)))
     return {
         "market": config["market"],
         "exchange": config.get("exchange", config.get("exchange_name")),
@@ -627,12 +743,7 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
         "last_bar_date": max(last_dates) if last_dates else None,
         "fundamentals_source": (fundamentals.get("_source") if fundamentals
                                 else "unavailable: no fundamentals CSV configured"),
-        "notes": [
-            "Yahoo Finance is an unofficial public source; data may be delayed, incomplete, or corrected.",
-            "Scores are configurable rule-based rankings, not probabilities, advice, or buy/sell signals.",
-            "No orders, broker calls, or position sizing are available in this tool.",
-            "Fundamentals are excluded from the score unless fresh, sourced CSV values are supplied.",
-        ],
+        "notes": notes,
         "candidates": candidates,
     }
 
@@ -680,7 +791,7 @@ def main(argv=None):
     parser.add_argument("--config", default="trader/config.json")
     parser.add_argument("--symbols", help="comma- or space-separated symbols")
     parser.add_argument("--limit", type=int, help="cap the configured universe")
-    parser.add_argument("--timeframe", choices=("daily", "1h"), default="daily")
+    parser.add_argument("--timeframe", choices=tuple(TIMEFRAMES), default="daily")
     parser.add_argument("--sector-rotation", action="store_true",
                         help="include NSE sector-index performance and selected-universe industry breadth")
     parser.add_argument("--fundamentals", help="optional sourced and dated fundamentals CSV")
@@ -761,7 +872,11 @@ def main(argv=None):
             for item in result["candidates"][:20]:
                 print("  %-12s score %5.1f  RS %+.2f%%  RSI %.1f  weekly %s"
                       % (item["symbol"], item["score"], item["relative_strength_pct"],
-                         item["rsi"], item["weekly_trend"] or "unavailable"))
+                         item["rsi"], item["weekly_trend"] or
+                         ("n/a" if args.timeframe == "weekly" else "unavailable")))
+                if item.get("skipped_incomplete_sessions"):
+                    print("    skipped %d incomplete session(s) for 4h bars"
+                          % len(item["skipped_incomplete_sessions"]))
             if "sector_rotation" in result:
                 rotation = result["sector_rotation"]
                 print("NSE sector indices through %s (benchmark %s): leader %s, laggard %s."

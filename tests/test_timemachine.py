@@ -254,6 +254,83 @@ class StatisticalValidation(unittest.TestCase):
             tm.market_config.configure(old)
 
 
+class PerformanceMetrics(unittest.TestCase):
+    def trades(self, rs, net=None):
+        rows = [{"date": "2026-01-%02d" % (index + 1), "R": r} for index, r in enumerate(rs)]
+        if net is not None:
+            for row, value in zip(rows, net):
+                row["net_pnl"] = value
+        return rows
+
+    def test_r_metrics_follow_the_trade_sequence(self):
+        result = tm.performance_metrics(self.trades([1.0, -1.0, -1.0, 2.0, -0.5]))
+        self.assertEqual(result["trades"], 5)
+        self.assertEqual((result["wins"], result["losses"], result["flat"]), (2, 3, 0))
+        self.assertEqual(result["win_rate"], 0.4)
+        self.assertEqual(result["expectancy_r"], 0.1)
+        self.assertEqual(result["profit_factor_r"], 1.2)
+        self.assertEqual(result["total_r"], 0.5)
+        self.assertEqual(result["max_drawdown_r"], 2.0)
+        self.assertEqual(result["max_drawdown_from"], "2026-01-01")
+        self.assertEqual(result["max_drawdown_to"], "2026-01-03")
+        self.assertEqual(result["longest_losing_streak"], 2)
+        stdev = (sum((r - 0.1) ** 2 for r in (1.0, -1.0, -1.0, 2.0, -0.5)) / 4.0) ** 0.5
+        self.assertAlmostEqual(result["sharpe_per_trade"], round(0.1 / stdev, 3), places=6)
+        self.assertAlmostEqual(result["sortino_per_trade"], round(0.1 / (2.25 / 5.0) ** 0.5, 3), places=6)
+        self.assertIn("not annualized", " ".join(result["assumptions"]))
+
+    def test_a_loss_first_counts_against_the_starting_equity(self):
+        result = tm.performance_metrics(self.trades([-1.0, 1.0]))
+        self.assertEqual(result["max_drawdown_r"], 1.0)
+        self.assertIsNone(result["max_drawdown_from"])
+        self.assertEqual(result["max_drawdown_to"], "2026-01-01")
+
+    def test_undefined_ratios_are_none_not_infinite(self):
+        empty = tm.performance_metrics([])
+        self.assertEqual(empty["trades"], 0)
+        for key in ("win_rate", "expectancy_r", "profit_factor_r", "sharpe_per_trade",
+                    "sortino_per_trade", "max_drawdown_r"):
+            self.assertIsNone(empty[key])
+        winners = tm.performance_metrics(self.trades([1.0, 1.0]))
+        self.assertIsNone(winners["profit_factor_r"])
+        self.assertIsNone(winners["sortino_per_trade"])
+        self.assertIsNone(winners["sharpe_per_trade"])
+        self.assertEqual(winners["max_drawdown_r"], 0.0)
+        single = tm.performance_metrics(self.trades([-1.0]))
+        self.assertIsNone(single["sharpe_per_trade"])
+
+    def test_net_money_metrics_only_when_costs_are_present(self):
+        self.assertNotIn("net_pnl", tm.performance_metrics(self.trades([1.0, -1.0])))
+        result = tm.performance_metrics(self.trades([1.0, -1.0, 1.0], net=[90.0, -110.0, 40.0]))
+        self.assertEqual(result["net_pnl"]["total"], 20.0)
+        self.assertEqual(result["net_pnl"]["max_drawdown"], 110.0)
+        self.assertEqual(result["net_pnl"]["profit_factor"], round(130.0 / 110.0, 3))
+
+    def test_holdout_metrics_use_only_holdout_trades(self):
+        sessions = [("2026-01-%02d" % (index + 1), {}) for index in range(10)]
+        trades = [{"date": day, "outcome": "stop" if index < 7 else "target",
+                   "R": -1.0 if index < 7 else 1.0}
+                  for index, (day, _) in enumerate(sessions)]
+        result = tm._walk_forward_summary(sessions, trades, 0.3, 1.0, 0.95)
+        self.assertEqual(result["earlier"]["metrics"]["trades"], 7)
+        self.assertEqual(result["earlier"]["metrics"]["max_drawdown_r"], 7.0)
+        self.assertEqual(result["holdout"]["metrics"]["trades"], 3)
+        self.assertEqual(result["holdout"]["metrics"]["max_drawdown_r"], 0.0)
+        self.assertEqual(result["folds"][0]["metrics"]["trades"], 1)
+
+    def test_the_reel_history_reports_metrics(self):
+        doc = machine()
+        metrics = doc["history"]["metrics"]
+        self.assertEqual(metrics["trades"], 33)
+        self.assertEqual(metrics["expectancy_r"], doc["history"]["avg_R"])
+        self.assertGreater(metrics["max_drawdown_r"], 0)
+        self.assertNotIn("net_pnl", metrics)
+        text = "\n".join(tm.report(doc))
+        self.assertIn("Trade metrics (per trade, R units, not annualized)", text)
+        self.assertIn("max drawdown", text)
+        self.assertIn("Sharpe", text)
+
+
 class IndiaCosts(unittest.TestCase):
     def test_history_cutoff_uses_the_latest_cutoff_with_twenty_complete_sessions(self):
         old = tm.market_config.current()
@@ -357,6 +434,8 @@ class IndiaCosts(unittest.TestCase):
             report = "\n".join(tm.report(doc))
             self.assertIn("estimated costs", report)
             self.assertIn("History P&L for 2 shares", report)
+            self.assertIn("net_pnl", doc["history"]["metrics"])
+            self.assertIn("Net P&L metrics", report)
             self.assertTrue(any("brokerage schedule" in warning for warning in doc["warnings"]))
         finally:
             tm.configure_market(old)

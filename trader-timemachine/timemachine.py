@@ -787,6 +787,95 @@ def outcome_validation(trades, target_r, confidence_level):
     }
 
 
+METRIC_ASSUMPTIONS = (
+    "Computed from the fixed-rule history trades in chronological order; no parameters are fitted.",
+    "R per trade uses the planned stop distance; a gap through the stop still counts -1R.",
+    "Sharpe and Sortino are per trade with a zero benchmark return and are not annualized.",
+    "Sortino uses downside deviation below 0R over all trades.",
+    "Drawdown is peak-to-trough on cumulative R starting from zero before the first trade.",
+    "Past sessions in the data are a small sample; these figures are diagnostics, not forecasts.",
+)
+
+
+def _drawdown(values, dates):
+    """Largest peak-to-trough fall of the running sum, starting from zero."""
+    equity, peak, peak_date = 0.0, 0.0, None
+    worst, worst_from, worst_to = 0.0, None, None
+    for value, day in zip(values, dates):
+        equity += value
+        if equity > peak:
+            peak, peak_date = equity, day
+        if peak - equity > worst:
+            worst, worst_from, worst_to = peak - equity, peak_date, day
+    return worst, worst_from, worst_to
+
+
+def _ratio(gains, losses):
+    return round(gains / losses, 3) if losses > 0 else None
+
+
+def performance_metrics(trades):
+    """Per-trade performance figures for chronologically ordered history trades."""
+    rs = [float(trade["R"]) for trade in trades]
+    dates = [trade.get("date") for trade in trades]
+    count = len(rs)
+    result = {
+        "trades": count,
+        "wins": sum(1 for r in rs if r > 0),
+        "losses": sum(1 for r in rs if r < 0),
+        "flat": sum(1 for r in rs if r == 0),
+        "win_rate": None, "expectancy_r": None, "total_r": None, "profit_factor_r": None,
+        "sharpe_per_trade": None, "sortino_per_trade": None, "max_drawdown_r": None,
+        "max_drawdown_from": None, "max_drawdown_to": None,
+        "longest_losing_streak": 0, "longest_winning_streak": 0,
+        "assumptions": list(METRIC_ASSUMPTIONS),
+    }
+    if not count:
+        return result
+    mean = statistics.mean(rs)
+    gains = sum(r for r in rs if r > 0)
+    losses = -sum(r for r in rs if r < 0)
+    stdev = statistics.stdev(rs) if count >= 2 else 0.0
+    downside = math.sqrt(sum(min(r, 0.0) ** 2 for r in rs) / count)
+    worst, worst_from, worst_to = _drawdown(rs, dates)
+    streaks = {"win": 0, "loss": 0}
+    run_sign, run_length = 0, 0
+    for r in rs:
+        sign = (r > 0) - (r < 0)
+        run_length = run_length + 1 if sign == run_sign and sign else (1 if sign else 0)
+        run_sign = sign
+        if sign > 0:
+            streaks["win"] = max(streaks["win"], run_length)
+        elif sign < 0:
+            streaks["loss"] = max(streaks["loss"], run_length)
+    result.update(
+        win_rate=round(result["wins"] / float(count), 4),
+        expectancy_r=round(mean, 3),
+        total_r=round(sum(rs), 3),
+        profit_factor_r=_ratio(gains, losses),
+        sharpe_per_trade=round(mean / stdev, 3) if stdev > 0 else None,
+        sortino_per_trade=round(mean / downside, 3) if downside > 0 else None,
+        max_drawdown_r=round(worst, 3),
+        max_drawdown_from=worst_from,
+        max_drawdown_to=worst_to,
+        longest_losing_streak=streaks["loss"],
+        longest_winning_streak=streaks["win"],
+    )
+    if any("net_pnl" in trade for trade in trades):
+        net = [float(trade["net_pnl"]) for trade in trades]
+        net_worst, net_from, net_to = _drawdown(net, dates)
+        result["net_pnl"] = {
+            "total": round(sum(net), 2),
+            "average": round(statistics.mean(net), 2),
+            "profit_factor": _ratio(sum(v for v in net if v > 0), -sum(v for v in net if v < 0)),
+            "max_drawdown": round(net_worst, 2),
+            "max_drawdown_from": net_from,
+            "max_drawdown_to": net_to,
+            "basis": "estimated costs from the configured cost model; not actual fills",
+        }
+    return result
+
+
 def _session_regimes(sessions, lookback, neutral_band_pct):
     """Classify each session using only closes from earlier complete sessions."""
     prior_closes = []
@@ -819,6 +908,7 @@ def _period_summary(sessions, trades, target_r, confidence_level):
         "avg_R": (round(statistics.mean(trade["R"] for trade in period_trades), 3)
                   if period_trades else None),
         "validation": outcome_validation(period_trades, target_r, confidence_level),
+        "metrics": performance_metrics(period_trades),
     }
 
 
@@ -954,6 +1044,7 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
             avg_costs=round(statistics.mean(charge), 2) if charge else None,
             avg_net_pnl=round(statistics.mean(g - c for g, c in zip(gross, charge)), 2) if gross else None,
         )
+    result["metrics"] = performance_metrics(trades)
     return result
 
 
@@ -1384,6 +1475,17 @@ def report(doc):
                     lines.append("  " + _validation_line(regime, summary["validation"]))
             lines.append(_validation_line("Full history", h["validation"]))
             lines.append("Wilson intervals assume independent decisive outcomes; serial dependence and costs are not adjusted.")
+            if h.get("metrics"):
+                lines.append("Trade metrics (per trade, R units, not annualized):")
+                lines.append("  " + _metrics_line("Full history", h["metrics"]))
+                lines.append("  " + _metrics_line("Later holdout", validation["holdout"]["metrics"]))
+                net = h["metrics"].get("net_pnl")
+                if net:
+                    lines.append("  Net P&L metrics (estimated costs): total %s, max drawdown %s, "
+                                 "gain/loss ratio %s."
+                                 % (market_config.format_money(net["total"]),
+                                    market_config.format_money(net["max_drawdown"]),
+                                    _fmt(net["profit_factor"], "%.2f")))
             if "total_net_pnl" in h:
                 lines.append("History P&L for %d share%s per triggered trade: gross %s, estimated costs %s, net %s."
                              % (h["quantity"], "" if h["quantity"] == 1 else "s",
@@ -1403,6 +1505,25 @@ def report(doc):
                         ", ".join(x["date"] for x in doc["data"]["short_sessions_left_out"])))
     lines.append(doc["note"] + " Repeat this run with --seed %d." % m["seed"])
     return lines
+
+
+def _fmt(value, pattern):
+    return "n/a" if value is None else pattern % value
+
+
+def _metrics_line(label, metrics):
+    if not metrics["trades"]:
+        return "%s: no triggered trades." % label
+    drawdown = "max drawdown %.2fR" % metrics["max_drawdown_r"]
+    if metrics["max_drawdown_to"]:
+        drawdown += " (%s to %s)" % (metrics["max_drawdown_from"] or "start",
+                                     metrics["max_drawdown_to"])
+    return ("%s: %d trades, win rate %.1f%%, expectancy %+.3fR, R won/lost %s, %s, "
+            "Sharpe %s, Sortino %s, longest losing streak %d."
+            % (label, metrics["trades"], metrics["win_rate"] * 100.0, metrics["expectancy_r"],
+               _fmt(metrics["profit_factor_r"], "%.2f"), drawdown,
+               _fmt(metrics["sharpe_per_trade"], "%.2f"), _fmt(metrics["sortino_per_trade"], "%.2f"),
+               metrics["longest_losing_streak"]))
 
 
 def _validation_line(label, validation):

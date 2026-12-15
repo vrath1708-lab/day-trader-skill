@@ -2,13 +2,13 @@
 name: trader-swing
 description: >-
   Swing Research. Ranks US or NSE/BSE charts against a configured market
-  benchmark using daily or complete hourly bars, transparent technical and
+  benchmark using weekly, daily, 4-hour or complete hourly bars, transparent technical and
   relative-strength rules, and optional fresh fundamentals supplied in a
   sourced CSV. Reports data gaps and unavailable inputs instead of filling
   them. It is research only: it has no order, broker, sizing, or execution
   path. Use when the user asks for swing setups, multi-timeframe stock
   research, relative strength, or a ranked chart watchlist.
-argument-hint: "[--timeframe daily|1h] [--symbols TICKER,...] [--fundamentals FILE]"
+argument-hint: "[--timeframe daily|weekly|4h|1h] [--symbols TICKER,...] [--fundamentals FILE]"
 ---
 
 # trader-swing
@@ -24,6 +24,8 @@ research next.
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --json
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --symbols INFY,RELIANCE --timeframe daily
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --timeframe 1h --limit 20
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --timeframe weekly --symbols INFY,TCS
+python3 "${CLAUDE_SKILL_DIR}/swing.py" --timeframe 4h --limit 20
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --fundamentals trader/fundamentals.csv
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --offline trader/saved-chart-folder --no-write --json
 python3 "${CLAUDE_SKILL_DIR}/swing.py" --sector-rotation --json
@@ -41,7 +43,12 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
 
 - Daily mode requests up to `swing.history_period` (default `2y`) of 1-day
   Yahoo chart data. Hourly mode requests `swing.intraday_period` (default
-  `60d`) at Yahoo's `60m` interval.
+  `60d`) at Yahoo's `60m` interval. Weekly mode requests
+  `swing.weekly_period` (default `5y`) of 1-day data and scores completed ISO
+  weeks. 4-hour mode requests `swing.four_hour_period` (default `6mo`) of
+  `60m` data. Every bar-count setting (`min_history_bars`,
+  `relative_strength_bars`, indicator periods) counts bars of the selected
+  timeframe, so the default 200-bar minimum means 200 weeks in weekly mode.
 - The default NSE universe is the configured editable NIFTY 50 CSV. Set
   `universe_file`, pass `--symbols`, or cap work with `--limit`.
 - For US, use `--symbols` or first create `trader/universe.txt` with
@@ -55,6 +62,15 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
   close. Hourly candles outside regular market hours, off the 60-minute grid,
   or extending beyond the session close are excluded; the short final Indian
   15:15 candle is not treated as a full hour.
+- 4-hour bars are session-anchored: four hourly candles from the open, with
+  a shorter last block (NSE 13:15-15:30, NYSE 13:30-16:00). Only in 4-hour
+  mode, the short closing hourly candle (NSE 15:15) is used, and only after
+  the session has closed. A past session missing any expected hourly candle
+  is skipped and listed in `skipped_incomplete_sessions`; for today's
+  session, only finished blocks up to the first gap are kept.
+- India 4-hour history must fall in verified calendar years (2026 only); a
+  weekday in an unverified year stops the symbol with an error rather than
+  guessing the session. Keep `four_hour_period` within the verified years.
 - The current ISO week is omitted from weekly trend until the week has closed.
   Weekly bars are aggregated from available hourly or daily candles; missing
   candles are never synthesized.
@@ -150,6 +166,8 @@ manual ticket flow remain separate.
   this scanner does not reconstruct missing intervals or validate exchange
   trade-by-trade coverage.
 - Weekly levels are derived from supplied chart bars and use ISO weeks.
+  Past weeks are not checked against an exchange calendar, so a week with a
+  missing daily candle is built from the candles that are present.
 - Sector indices use unofficial Yahoo chart symbols. Industry breadth reflects
   only the configured current universe and its available daily data.
 - User-supplied fundamentals are not audited, normalized across accounting

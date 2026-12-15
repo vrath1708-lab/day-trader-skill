@@ -35,7 +35,8 @@ CONTRACT_CFG = {
     "allow_options": False, "allow_margin": False, "allow_short": False, "pdt_guard": False,
     "sec_user_agent": "Your Name you@example.com",
     "swing": {
-        "history_period": "2y", "intraday_period": "60d", "min_history_bars": 200,
+        "history_period": "2y", "intraday_period": "60d", "weekly_period": "5y",
+        "four_hour_period": "6mo", "min_history_bars": 200,
         "relative_strength_bars": 63, "max_symbols": 200, "min_average_volume": 0,
         "fundamentals_file": "",
         "indicator_periods": {

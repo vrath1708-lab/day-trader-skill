@@ -39,6 +39,8 @@
   "swing": {
     "history_period": "2y",
     "intraday_period": "60d",
+    "weekly_period": "5y",
+    "four_hour_period": "6mo",
     "min_history_bars": 200,
     "relative_strength_bars": 63,
     "max_symbols": 200,

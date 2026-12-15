@@ -117,6 +117,20 @@ errors are recorded in the output.
    average R when its sign goes against the lean. Those can only point the
    other way because of the replays that hit neither.
 
+8. **Trade metrics.** The history trades, in date order, are summarized per
+   trade in R: win rate, expectancy, R won divided by R lost (profit
+   factor), maximum drawdown of cumulative R (starting from zero before the
+   first trade, with the peak and trough dates), longest winning and losing
+   streaks, and Sharpe and Sortino ratios. Sharpe and Sortino are per trade,
+   with a zero benchmark return, and are **not annualized**; Sortino uses the
+   downside deviation below 0R over all trades. The same figures are given
+   for the earlier period, the later holdout and each fold, each from its own
+   trades only. With India costs, net P&L total, net profit factor and net
+   maximum drawdown in money are added; these use estimated costs, not fills.
+   A ratio that would divide by zero (no losing trades, fewer than two
+   trades) is reported as unavailable, not as infinity. These are
+   descriptive figures from a small fixed-rule sample, not forecasts.
+
 **The seed.** The draws come from Python's `random.Random(seed)`, seed 19 by
 default. Same plan, same data, same seed: the same numbers, on any machine.
 Say the seed with every result so the user can repeat it.
@@ -225,6 +239,9 @@ uses the configured flatten time and selected complete-history cutoff. See
 - A local CSV provider is only a user-supplied source or explicitly enabled
   fallback. It does not fill missing bars or certify exchange timeliness.
 - The default India holiday calendar falls back to weekdays only.
+- Trade metrics describe the past fixed-rule sample only. There is no
+  block-bootstrap resampling of the trade sequence and no ruin probability,
+  and Sharpe/Sortino are not annualized or adjusted for serial dependence.
 
 ## Safety
 
