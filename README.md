@@ -122,7 +122,8 @@ They are configurable and disabled unless enabled, except gross exposure's
 100% default cap. Correlation requires a user-maintained daily-close CSV;
 drawdown requires a maintained `portfolio.peak_equity`; ATR controls require
 a positive `atr` in the plan. No external service is used to fill these
-inputs.
+inputs. Named risk profiles are user-defined configuration overlays; no
+prebuilt profile is represented as suitable for an account.
 
 Swing defaults are in the shared market profile and can be overridden with
 the `swing` object in `trader/config.json`. US uses SPY, NSE uses `^NSEI`, and
@@ -264,6 +265,7 @@ python3 trader-pelosi/ptr.py index --member pelosi                     # her PTR
 python3 trader-swing/swing.py --json                                   # non-executing swing research
 python3 trader-swing/swing.py --timeframe 1h --symbols INFY,RELIANCE
 python3 trader-swing/swing.py --sector-rotation --json                 # NSE sector and industry breadth
+python3 trader-paper/paper.py report                                   # isolated local paper P&L
 ```
 
 ```bash
@@ -274,6 +276,30 @@ The tests run offline on fixtures cut from real US and NSE data: TSLA's
 5-minute bars, an INFY.NS 60-day 5-minute chart, an NSE announcement, the
 House Clerk's 2026 index, real PTR text and real XBRL facts. The US fixtures
 reproduce the numbers in the example above.
+
+## Architecture and safety boundaries
+
+```mermaid
+flowchart LR
+    PublicData["Public data endpoints"] --> Cache["market_data.py / market_cache.py"]
+    Cache --> Intraday["Scanner, news, entry, exit"]
+    Cache --> Swing["Swing research"]
+    Cache --> Replay["Time Machine"]
+    Intraday --> Plan["trader/ plan and orders"]
+    Plan --> Budget["Budget sizing"]
+    Budget --> Risk["Independent risk gate"]
+    Risk --> Broker["Broker ticket workflow"]
+    Broker --> US["US connector: paper only, user approval"]
+    Broker --> IN["India: manual MIS ticket only"]
+    Paper["trader-paper: supplied prices and bars"] --> Ledger["git-ignored trader/paper/state.json"]
+```
+
+The paper simulator is intentionally outside the broker workflow. The risk
+gate checks proposed broker orders but does not use a signal score as
+authorization. Public data are unofficial and provider delay is unknown
+unless explicitly returned. The project computes indicators and scores with
+deterministic Python; language-model interpretation is not a market-data
+source.
 
 ## Shared indicator engine
 
@@ -348,7 +374,8 @@ wash sales likely. Nothing here is tax advice.
   unless the provider explicitly supplies delay metadata; its replay cutoff
   is based on the latest complete five-minute history supported by at least
   20 sessions and can end before the exchange close. A local CSV is user
-  supplied and is not certified for accuracy or timeliness.
+  supplied and is not certified for accuracy or timeliness. No second
+  independently verified historical market-data provider is bundled.
 - Indian exchange holidays are bundled for 2026 only. For unsupported years,
   session checks fail closed; add future dates from official NSE/BSE notices.
 - The bundled US exchange holiday calendar is verified through 2028; later
@@ -365,6 +392,28 @@ wash sales likely. Nothing here is tax advice.
 - The analyst and Pelosi skills are US-only (SEC and Congress filings).
 - The India broker adapter is ticket-only; it does not connect to a broker
   or submit protective orders. The user must manually review any order.
+- US scripts block orders when `paper` is not exactly true, but they cannot
+  independently verify an external connector's selected account. If paper
+  mode is not visibly confirmed, stop at the ticket.
+- The isolated paper simulator is long-only and uses user-supplied prices and
+  OHLC bars; it does not model partial fills, liquidity, queue position or
+  actual broker execution. Its OHLC stop-first rule is conservative, not a
+  fill guarantee.
+- The swing workflow currently supports daily and 1-hour charts, not every
+  requested timeframe. Fundamentals are optional sourced CSV fields; market
+  cap, ROCE, profit growth, margins, promoter holding and pledge are not
+  automatically sourced or scored.
+- The Time Machine adds chronological fixed-rule holdouts and trend
+  summaries, but does not yet report the full portfolio-statistics set
+  (including Sharpe/Sortino, profit factor, maximum drawdown and ruin
+  probability) or use block-bootstrap trade-sequence resampling. Its 10,000
+  bar-path simulations and historical sample are research diagnostics, not
+  future success probabilities.
+- Intraday and ORB scores currently use a subset of possible dimensions.
+  Sector strength, risk/reward and news/event risk are not blended into those
+  scanner scores; the risk gate remains independent.
+- Risk profiles are user-defined overlays with no built-in presets. Verify
+  every configured limit and account-currency value before use.
 
 ## Files
 
@@ -380,6 +429,9 @@ trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
+trader-paper/       SKILL.md, paper.py (isolated simulator; state is local and ignored)
+trade_scoring.py    shared transparent research scoring
+market_calendar_data.py official-source calendar fixtures and provenance
 market_indicators.py shared causal indicators, volume tools and market structure
 trader-swing/       SKILL.md, swing.py (non-executing multi-timeframe research)
 tests/              unittest suite + offline fixtures

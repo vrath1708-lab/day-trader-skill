@@ -137,6 +137,17 @@ TRADE_SCORING_DEFAULTS = {
     "orb_breakout_scale_pct": 0.5,
 }
 
+RISK_PROFILE_FIELDS = {
+    "cash_buffer_pct", "max_position_pct", "max_open_positions", "max_order_usd", "min_order_usd",
+    "max_order_inr", "min_order_inr", "max_loss_per_trade_usd", "max_loss_per_trade_inr",
+    "max_daily_loss_usd", "max_daily_loss_inr", "max_weekly_loss_usd", "max_weekly_loss_inr",
+    "max_drawdown_pct", "max_portfolio_exposure_pct", "max_sector_exposure_pct", "max_correlation",
+    "correlation_history_file", "correlation_lookback_sessions", "atr_stop_multiple",
+    "gap_risk_atr_multiple", "max_trades_per_day", "max_orders_per_day", "min_reward_risk",
+    "require_stop", "no_entries_before", "no_entries_after", "flat_by", "fractional", "blocked",
+    "allow_options", "allow_margin", "allow_short", "pdt_guard",
+}
+
 PROFILES: Dict[str, MarketProfile] = {
     "US": {
         "market": "US",
@@ -279,6 +290,25 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     scoring_overrides = overrides.pop("trade_scoring", None)
     if scoring_overrides is not None and not isinstance(scoring_overrides, dict):
         raise MarketConfigError("trade_scoring must be an object")
+    risk_profiles = overrides.pop("risk_profiles", None)
+    active_risk_profile = overrides.pop("risk_profile", None)
+    if risk_profiles is not None:
+        if not isinstance(risk_profiles, dict):
+            raise MarketConfigError("risk_profiles must be an object mapping names to risk settings")
+        for name, settings in risk_profiles.items():
+            if not isinstance(name, str) or not name.strip() or not isinstance(settings, dict):
+                raise MarketConfigError("risk_profiles must map non-empty names to settings objects")
+            unsupported = set(settings) - RISK_PROFILE_FIELDS
+            if unsupported:
+                raise MarketConfigError("risk profile %s has unsupported fields: %s"
+                                        % (name, ", ".join(sorted(unsupported))))
+    if active_risk_profile is not None:
+        if not isinstance(active_risk_profile, str) or not active_risk_profile.strip():
+            raise MarketConfigError("risk_profile must be a non-empty profile name")
+        if not isinstance(risk_profiles, dict) or active_risk_profile not in risk_profiles:
+            raise MarketConfigError("risk_profile %r must name an entry in risk_profiles"
+                                    % active_risk_profile)
+        overrides.update(risk_profiles[active_risk_profile])
     if market == "IN":
         for key, us_default in (
                 ("no_entries_before", "09:45"),

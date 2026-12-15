@@ -59,6 +59,16 @@ list, size, duplicates) turns into a warning for an exit, never a BLOCK.
 Orders are checked in file order, as if each passed order had filled, so a
 batch that is fine order by order but breaks a limit together is caught.
 
+## User-defined risk profiles
+
+The shared config can define `risk_profiles` as named objects of supported
+risk and sizing settings, then select one with `risk_profile`. A selected
+profile overlays the ordinary top-level values; fields omitted by that
+profile keep their top-level settings. The budget sizer and risk checker both
+use the same selected values. No ready-made profile claims to be suitable for
+you: define and review every limit yourself. An unknown profile or an
+unsupported profile field is an explicit configuration error.
+
 | check | blocks when |
 | --- | --- |
 | format | no symbol, side not buy or sell, both or neither of qty and notional, a notional order that is not market + day (Alpaca's rule), a limit order with no limit price; a bracket that is not whole shares, not `day` or `gtc`, or misses its stop-loss or take-profit |

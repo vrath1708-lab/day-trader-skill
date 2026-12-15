@@ -21,6 +21,7 @@ PRICES = {"AAPL": 341.27, "AXP": 309.84, "GOOGL": 353.78, "KO": 90.11, "BAC": 53
 CONTRACT_CFG = {
     "market": "US",
     "budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 75, "max_open_positions": 3,
+    "risk_profile": None, "risk_profiles": {},
     "max_order_usd": 4000, "min_order_usd": 5,
     "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_weekly_loss_inr": 0,
     "max_weekly_loss_usd": 0,

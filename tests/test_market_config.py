@@ -184,6 +184,26 @@ class MarketProfiles(unittest.TestCase):
         finally:
             timemachine.configure_market({"market": "US"})
 
+    def test_selectable_user_defined_risk_profiles_override_base_limits(self):
+        cfg = market_config.configure({
+            "market": "US",
+            "max_daily_loss_usd": 150,
+            "max_weekly_loss_usd": 0,
+            "max_position_pct": 75,
+            "risk_profile": "conservative",
+            "risk_profiles": {
+                "conservative": {"max_daily_loss_usd": 50, "max_position_pct": 25},
+                "active": {"max_daily_loss_usd": 100},
+            },
+        })
+        self.assertEqual(cfg["max_daily_loss_usd"], 50)
+        self.assertEqual(cfg["max_position_pct"], 25)
+        self.assertEqual(cfg["max_weekly_loss_usd"], 0)
+        with self.assertRaises(market_config.MarketConfigError):
+            market_config.configure({"risk_profile": "missing", "risk_profiles": {}})
+        with self.assertRaises(market_config.MarketConfigError):
+            market_config.configure({"risk_profile": "bad", "risk_profiles": {"bad": {"broker": "live"}}})
+
     def test_invalid_market_and_clock_are_rejected(self):
         with self.assertRaises(market_config.MarketConfigError):
             market_config.configure({"market": "UK"})
