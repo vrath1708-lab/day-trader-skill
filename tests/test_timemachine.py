@@ -1,4 +1,5 @@
 import copy
+import datetime
 import gzip
 import hashlib
 import io
@@ -184,6 +185,78 @@ class Seeds(unittest.TestCase):
             machine(replays=0)
         with self.assertRaises(tm.TMError):
             machine(window=11)
+
+
+class IndiaCosts(unittest.TestCase):
+    def test_simulation_reports_gross_and_net_at_configured_quantity(self):
+        old = tm.market_config.current()
+        try:
+            profile = tm.configure_market({"market": "IN"})
+            pool = [[(1.0, 1.005, 0.995, 1.0)] for _ in range(tm.SESSION_BARS)]
+            result = tm.simulate(pool, 100, 90, 110, 0, 2, replays=20,
+                                 cost_model=profile["cost_model"], quantity=3)
+            self.assertEqual(result["quantity"], 3)
+            self.assertEqual(result["avg_gross_pnl"], 0)
+            self.assertGreater(result["avg_costs"], 0)
+            self.assertLess(result["avg_net_pnl"], result["avg_gross_pnl"])
+        finally:
+            tm.configure_market(old)
+
+    def test_plan_quantity_must_be_a_positive_whole_number(self):
+        self.assertEqual(tm.normalize_plan(dict(PLAN, qty=4))["qty"], 4)
+        with self.assertRaises(tm.TMError):
+            tm.normalize_plan(dict(PLAN, qty=0))
+
+    def test_indian_run_uses_flatten_cutoff_and_reports_net_pnl(self):
+        old = tm.market_config.current()
+        try:
+            profile = tm.configure_market({"market": "IN"})
+            start_day = datetime.date(2026, 9, 21)
+            plan_day = datetime.date(2026, 10, 19)
+            stamps, opened, high, low, close, volume = [], [], [], [], [], []
+            day = start_day
+            while day <= plan_day:
+                if day.weekday() < 5:
+                    for slot in range(75):
+                        local = datetime.datetime.combine(day, datetime.time(9, 15))
+                        local += datetime.timedelta(minutes=5 * slot)
+                        utc = tm.market_config.to_utc(local, profile)
+                        stamps.append(int((utc - datetime.datetime(1970, 1, 1)).total_seconds()))
+                        base = (100.0, 100.5, 99.5, 100.0) if slot < 3 else (
+                            101.0, 101.5, 100.5, 101.0)
+                        opened.append(base[0])
+                        high.append(base[1])
+                        low.append(base[2])
+                        close.append(base[3])
+                        volume.append(10)
+                day += datetime.timedelta(days=1)
+            now_utc = tm.market_config.to_utc(datetime.datetime(2026, 10, 19, 9, 36), profile)
+            now_ts = int((now_utc - datetime.datetime(1970, 1, 1)).total_seconds())
+            result = {
+                "meta": {"symbol": "RELIANCE.NS", "dataGranularity": "5m", "regularMarketTime": now_ts},
+                "timestamp": stamps,
+                "indicators": {"quote": [{"open": opened, "high": high, "low": low,
+                                          "close": close, "volume": volume}]},
+            }
+            text = json.dumps({"chart": {"result": [result], "error": None}})
+            raw_plan = {
+                "symbol": "RELIANCE", "date": plan_day.isoformat(), "setup": "orb",
+                "entry": 101, "stop": 100, "target": 102, "entry_time": "9:35 AM", "qty": 2,
+            }
+            doc = tm.time_machine(text, tm.normalize_plan(raw_plan), now_utc, replays=20)
+            self.assertEqual(doc["mc"]["until"], "15:15")
+            self.assertEqual(doc["mc"]["quantity"], 2)
+            self.assertGreater(doc["mc"]["avg_costs"], 0)
+            self.assertLess(doc["mc"]["avg_net_pnl"], doc["mc"]["avg_gross_pnl"])
+            self.assertEqual(doc["history"]["triggered"], 20)
+            self.assertEqual(doc["history"]["total_gross_pnl"], 0)
+            self.assertLess(doc["history"]["total_net_pnl"], 0)
+            report = "\n".join(tm.report(doc))
+            self.assertIn("estimated costs", report)
+            self.assertIn("History P&L for 2 shares", report)
+            self.assertTrue(any("brokerage schedule" in warning for warning in doc["warnings"]))
+        finally:
+            tm.configure_market(old)
 
 
 class Bars(unittest.TestCase):

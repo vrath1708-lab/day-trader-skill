@@ -62,6 +62,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
+import market_costs
 
 # v2 defaults: the contract's config.example.json. Missing keys fall back to these.
 DEFAULTS = {
@@ -280,6 +281,45 @@ def shares_for(usd, per_share):
     return u // p
 
 
+def configured_amount(cfg, key, market):
+    """Read legacy USD keys or their INR equivalents from the shared config."""
+    if market == "IN" and key.endswith("_usd"):
+        inr_key = key[:-4] + "_inr"
+        if inr_key in cfg:
+            return cfg[inr_key]
+    return cfg.get(key)
+
+
+def shares_for_net_loss(max_loss, risk_per_share, entry, stop, cost_model):
+    """Largest whole-share size whose gross stop loss plus estimated charges fits the cap."""
+    high = shares_for(max_loss, risk_per_share)
+    low = 0
+    while low < high:
+        mid = (low + high + 1) // 2
+        charges = market_costs.round_trip(entry, stop, mid, cost_model)["total"]
+        total_loss = round(mid * risk_per_share + charges, 2)
+        if total_loss <= max_loss + EPS:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def shares_for_purchase(capital, entry, cost_model):
+    """Largest whole-share purchase whose notional plus entry charges fits capital."""
+    high = shares_for(capital, entry)
+    low = 0
+    while low < high:
+        mid = (low + high + 1) // 2
+        charges = market_costs.order_cost(entry, mid, "buy", cost_model)["total"]
+        debit = round(mid * entry + charges, 2)
+        if debit <= capital + EPS:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def _price(x):
     """358.32 -> "358.32": Alpaca wants prices as strings."""
     return "%.2f" % round_cent(x)
@@ -358,6 +398,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     risk_c = int(round((ref - stop) * 100))
     reward_c = int(round((target - ref) * 100))
     risk = risk_c / 100.0
+    cost_model = c.get("cost_model") if profile["market"] == "IN" else None
 
     cash_buffer = round(budget * buf_pct / 100.0, 2)
     available = budget - cash_buffer
@@ -368,20 +409,25 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     available = max(round(available, 2), 0.0)
 
     limits = []
-    max_loss = _f(c.get("max_loss_per_trade_usd"))
+    max_loss = _f(configured_amount(c, "max_loss_per_trade_usd", profile["market"]))
     if max_loss:
-        limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk),
-                       "how": "%s max loss / %s risk a share" % (money(max_loss), _price(risk))})
+        max_loss_shares = (shares_for_net_loss(max_loss, risk, ref, stop, cost_model)
+                           if cost_model else shares_for(max_loss, risk))
+        limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": max_loss_shares,
+                       "how": ("%s max loss including estimated round-trip costs" % money(max_loss)
+                               if cost_model else "%s max loss / %s risk a share" % (money(max_loss), _price(risk)))})
     cap_pct = _f(c.get("max_position_pct"))
     if cap_pct:
         cap = round(budget * cap_pct / 100.0, 2)
-        limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": shares_for(cap, ref),
+        cap_shares = shares_for_purchase(cap, ref, cost_model) if cost_model else shares_for(cap, ref)
+        limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": cap_shares,
                        "how": "%s%% of %s = %s / %s" % (_num(cap_pct), money(budget), money(cap), _price(ref))})
-    max_order = _f(c.get("max_order_usd"))
+    max_order = _f(configured_amount(c, "max_order_usd", profile["market"]))
     if max_order:
         limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": shares_for(max_order, ref),
                        "how": "%s / %s" % (money(max_order), _price(ref))})
-    limits.append({"name": "cash", "usd": available, "per": ref, "shares": shares_for(available, ref),
+    cash_shares = shares_for_purchase(available, ref, cost_model) if cost_model else shares_for(available, ref)
+    limits.append({"name": "cash", "usd": available, "per": ref, "shares": cash_shares,
                    "how": "%s = %s / %s" % (cash_note, money(available), _price(ref))})
 
     qty = max(0, min(l["shares"] for l in limits))
@@ -389,7 +435,13 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     for l in limits:
         l["binds"] = l["name"] == bound[0]
     cost = round(qty * ref, 2)
-    loss = round(qty * risk_c / 100.0, 2)
+    gross_loss = round(qty * risk_c / 100.0, 2)
+    entry_cost = market_costs.order_cost(ref, qty, "buy", cost_model)["total"] if cost_model and qty else 0.0
+    cash_debit = round(cost + entry_cost, 2)
+    estimated_cost = (market_costs.round_trip(ref, stop, qty, cost_model)["total"]
+                      if cost_model and qty else 0.0)
+    net_loss = round(gross_loss + estimated_cost, 2)
+    loss = net_loss if cost_model else gross_loss
     refusal = None
     if qty == 0:
         if bound[0] == "max loss":
@@ -403,20 +455,28 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         refusal = ("reward:risk %.2f (target %s, entry %s, stop %s) is under your minimum %s, so trader-risk "
                    "would block it. No order. Skip it, or make a new plan with trader-exit."
                    % (reward_c / float(risk_c), _price(target), _price(ref), _price(stop), _num(c["min_reward_risk"])))
-    elif cost < float(c.get("min_order_usd") or 0) - 0.005:
+    elif cost < float(configured_amount(c, "min_order_usd", profile["market"]) or 0) - 0.005:
         refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
-                   % (qty, "" if qty == 1 else "s", sym, money(cost), money(c["min_order_usd"])))
-    return {
+                   % (qty, "" if qty == 1 else "s", sym, money(cost),
+                      money(configured_amount(c, "min_order_usd", profile["market"]))))
+    result = {
         "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
         "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
         "entry": ref, "entry_from": ref_from, "stop": stop, "target": target,
         "risk_per_share": risk, "reward_risk": round(reward_c / float(risk_c), 2),
         "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
         "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
-        "max_loss_per_trade_usd": max_loss, "limits": limits, "qty": qty, "bound_by": bound[0],
+        "max_loss_per_trade_usd": max_loss if profile["market"] == "US" else None,
+        "max_loss_limit": max_loss, "currency": profile["currency"],
+        "limits": limits, "qty": qty, "bound_by": bound[0],
         "cost": cost, "max_loss": loss, "flat_by": plan.get("flat_by") or c.get("flat_by"),
         "order_type": "limit" if limit is not None else "market", "refusal": refusal,
     }
+    if cost_model:
+        result.update(gross_max_loss=gross_loss, estimated_cost_at_stop=estimated_cost,
+                      max_loss_net=net_loss, cost_model=cost_model["name"],
+                      estimated_entry_cost=entry_cost, cash_debit=cash_debit)
+    return result
 
 
 def bracket_order(s):
@@ -429,10 +489,14 @@ def bracket_order(s):
         o["limit_price"] = _price(s["entry"])
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "day trade")
     why = ("%s on %s: %d shares, bound by your %s (%d x %s = %s at the stop)"
-           % (setup, s["symbol"], s["qty"], {"max loss": "%s max loss per trade" % money(s["max_loss_per_trade_usd"] or 0),
+           % (setup, s["symbol"], s["qty"], {"max loss": "%s max loss per trade" % money(
+                                             s.get("max_loss_limit", s["max_loss_per_trade_usd"]) or 0),
                                              "position cap": "position cap", "max order": "max order",
                                              "cash": "cash after the buffer"}[s["bound_by"]],
               s["qty"], _price(s["risk_per_share"]), money(s["max_loss"])))
+    if "gross_max_loss" in s:
+        why += " Gross loss %s plus estimated round-trip costs %s." % (
+            money(s["gross_max_loss"]), money(s["estimated_cost_at_stop"]))
     o.update({
         "order_class": "bracket",
         "take_profit_limit_price": _price(s["target"]),
@@ -442,6 +506,10 @@ def bracket_order(s):
                  "risk_per_share": s["risk_per_share"], "max_loss": s["max_loss"], "setup": s["setup"],
                  "entry_time": s["entry_time"], "flat_by": s["flat_by"]},
     })
+    if "gross_max_loss" in s:
+        o["plan"].update(gross_max_loss=s["gross_max_loss"],
+                         estimated_cost_at_stop=s["estimated_cost_at_stop"],
+                         cost_model=s["cost_model"])
     return o
 
 
@@ -470,9 +538,17 @@ def plan_report(s, order, notes=()):
         lines.append("No order: " + s["refusal"])
         lines.append("Education and tooling, not financial advice.")
         return "\n".join(lines)
-    lines.append("Size: %d shares of %s = %s at %s. Max loss at the stop: %d x %s = %s."
-                 % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],
-                    _price(s["risk_per_share"]), money(s["max_loss"])))
+    if "gross_max_loss" in s:
+        lines.append("Size: %d shares of %s = %s at %s. Gross loss at the stop: %s; estimated costs: %s; "
+                     "net loss: %s." % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]),
+                                        money(s["gross_max_loss"]), money(s["estimated_cost_at_stop"]),
+                                        money(s["max_loss_net"])))
+        lines.append("Estimated entry charges: %s; estimated cash debit: %s."
+                     % (money(s["estimated_entry_cost"]), money(s["cash_debit"])))
+    else:
+        lines.append("Size: %d shares of %s = %s at %s. Max loss at the stop: %d x %s = %s."
+                     % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],
+                        _price(s["risk_per_share"]), money(s["max_loss"])))
     lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % _price(s["stop"]))
     lines.append("")
     lines.append("Proposed bracket order (place_stock_order arguments, nothing has been placed):")

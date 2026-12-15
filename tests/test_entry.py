@@ -144,6 +144,30 @@ class TheReel(unittest.TestCase):
 
 
 class Rules(unittest.TestCase):
+    def test_indian_entry_range_and_trigger_use_0915_open(self):
+        old = entry.market_config.current()
+        try:
+            profile = entry.market_config.configure({"market": "IN"})
+            day = datetime.date(2026, 12, 15)
+            rows = []
+            for i, (close, high, low) in enumerate((
+                    (100, 101, 99), (101, 102, 100), (102, 103, 101), (105, 106, 104))):
+                local = DT.combine(day, datetime.time(9, 15)) + datetime.timedelta(minutes=5 * i)
+                utc = entry.eastern_to_utc(local)
+                ts = int((utc - DT(1970, 1, 1)).total_seconds())
+                rows.append({"t": ts, "o": close, "h": high, "l": low, "c": close, "v": 1000})
+            local_now = DT.combine(day, datetime.time(9, 36))
+            now_utc = entry.eastern_to_utc(local_now)
+            now_ts = int((now_utc - DT(1970, 1, 1)).total_seconds())
+            result = entry.evaluate(
+                {"symbol": "RELIANCE", "data_time": now_ts, "bars": rows},
+                now_utc, cfg={"market": "IN"})
+            self.assertEqual(result["opens"], "09:15")
+            self.assertEqual((result["opening_range"]["high"], result["opening_range"]["low"]), (103, 99))
+            self.assertEqual(result["trigger"]["time"], "9:35 AM")
+        finally:
+            entry.market_config.configure(old)
+
     def test_volume_confirmation_moves_the_trigger(self):
         r = at("2026-10-19 10:49", min_volume_x=1)
         self.assertEqual(r["opening_range"]["avg_volume"], 1658945)

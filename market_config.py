@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import re
+import market_costs
 
 
 class MarketConfigError(ValueError):
@@ -76,7 +77,7 @@ PROFILES = {
         "symbol_suffix": ".NS",
         "universe_source": "csv",
         "universe_file": "trader-scanner/nse_nifty50.csv",
-        "cost_model": {"name": "india", "rates": {}},
+        "cost_model": market_costs.DEFAULT_INDIA_COST_MODEL,
         "broker": "ticket_only",
         "flatten_minutes_before_close": 15,
         "no_entries_before": "09:30",
@@ -145,7 +146,25 @@ def configure(values=None):
             if overrides.get(key) == us_default:
                 overrides.pop(key)
     profile = copy.deepcopy(PROFILES[market])
+    cost_model = overrides.pop("cost_model", None)
     profile.update(overrides)
+    if cost_model is not None:
+        if not isinstance(cost_model, dict):
+            raise MarketConfigError("cost_model must be an object")
+        base_cost_model = copy.deepcopy(profile.get("cost_model", {}))
+        base_cost_model.update({key: value for key, value in cost_model.items() if key != "rates"})
+        if "rates" in cost_model:
+            if not isinstance(cost_model["rates"], dict):
+                raise MarketConfigError("cost_model.rates must be an object")
+            rates = dict(base_cost_model.get("rates") or {})
+            rates.update(cost_model["rates"])
+            base_cost_model["rates"] = rates
+        profile["cost_model"] = base_cost_model
+    if market == "IN":
+        try:
+            market_costs.validate_model(profile.get("cost_model"))
+        except market_costs.CostModelError as exc:
+            raise MarketConfigError(str(exc))
     if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
         profile["holiday_calendar_available"] = True
         if "calendar_years" not in overrides:

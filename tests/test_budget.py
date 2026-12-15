@@ -231,6 +231,33 @@ class PlanRules(unittest.TestCase):
         self.assertIn("under your $5 minimum order", s["refusal"])
         self.assertIsNone(size.bracket_order(s))
 
+    def test_indian_max_loss_includes_estimated_round_trip_costs(self):
+        india = cfg(market="IN", budget=10000, cash_buffer_pct=0, max_position_pct=100,
+                    max_order_inr=10000, min_order_inr=1, max_loss_per_trade_inr=100,
+                    min_reward_risk=0)
+        p = plan(symbol="RELIANCE", entry=1000, stop=990, target=1020)
+        s = size.size_trade(p, india, today=TODAY)
+        self.assertEqual(s["qty"], 9)
+        self.assertEqual(s["gross_max_loss"], 90.0)
+        self.assertGreater(s["estimated_cost_at_stop"], 0)
+        self.assertLessEqual(s["max_loss_net"], 100)
+        self.assertEqual(s["max_loss"], s["max_loss_net"])
+        order = size.bracket_order(s)
+        self.assertEqual(order["plan"]["max_loss"], s["max_loss_net"])
+        self.assertIn("estimated round-trip costs", order["why"])
+        report = size.plan_report(s, order)
+        self.assertIn("Gross loss at the stop:", report)
+        self.assertIn("INR ", report)
+
+    def test_indian_entry_charges_fit_inside_the_cash_cap(self):
+        india = cfg(market="IN", budget=10000, cash_buffer_pct=0, max_position_pct=100,
+                    max_order_inr=10000, min_order_inr=1, max_loss_per_trade_inr=0,
+                    min_reward_risk=0)
+        p = plan(symbol="RELIANCE", entry=1000, stop=999, target=1002)
+        s = size.size_trade(p, india, today=TODAY)
+        self.assertEqual(s["qty"], 9)
+        self.assertLessEqual(s["cash_debit"], 10000)
+
     def test_missing_plan_and_weights_only_flags(self):
         code, _, err = run(["--plan", "/nonexistent/plan.json", "--config", CFG, "--now", NOW])
         self.assertEqual(code, 1)

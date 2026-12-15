@@ -90,6 +90,29 @@ below the entry, the target is not above it (the move already happened), the
 plan is for another day, the ticker is blocked, or the plan is a short. Say
 the reason to the user in one line.
 
+### India: INR sizing and estimated charges
+
+Set `"market": "IN"` in `trader/config.json`; budgets and limits are then in
+INR. Prefer `max_loss_per_trade_inr`, `max_order_inr`, and `min_order_inr`.
+For compatibility, legacy `_usd` values are interpreted in the selected
+market currency when `market` is `IN` (so they mean INR, not converted USD);
+migrate them to `_inr` names. The
+India max-loss limit includes estimated round-trip brokerage, STT, exchange
+transaction charges, GST, SEBI fees, stamp duty, and configured slippage.
+Position-cap and cash limits include estimated charges on the entry order.
+The report keeps gross stop loss and estimated net loss visible separately.
+
+The India equity intraday profile uses published Zerodha equity-intraday
+rates as a reference, not as a claim about the ticket-only broker adapter.
+Rates change and brokerage depends on the selected broker: verify them before
+trading. Override individual `cost_model.rates` values in the shared config;
+rates are decimal fractions (for example `0.00025` means 0.025%) and
+`slippage_bps` is basis points. The default slippage is `0.0` only to make
+the calculation explicit; **TODO: set a realistic slippage assumption**.
+The defaults were checked against the
+[published charge schedule](https://zerodha.com/charges/) on 2026-12-15;
+recheck them when using a different broker or after a rate change.
+
 ## Step 3: show the user
 
 Show the four limits, which one decided the size, the shares, the dollars

@@ -346,6 +346,23 @@ class Orb(unittest.TestCase):
         day, cutoff = scan.orb_window(scan.parse_now(now), None, or_minutes, datetime.time(15, 30))
         return scan.scan_orb(self.data, syms or self.syms, day, cutoff, or_minutes, min_price, 0)
 
+    def test_indian_opening_range_starts_at_0915(self):
+        old = scan.market_config.current()
+        try:
+            scan.market_config.configure({"market": "IN"})
+            day = datetime.date(2026, 12, 15)
+            series = bars_series(day.isoformat(), [100, 101, 102, 105],
+                                 highs=[101, 102, 103, 106], lows=[99, 100, 101, 104],
+                                 start="09:15")
+            bars = scan.session_bars(series, day, datetime.datetime(2026, 12, 15, 9, 35))
+            hit = scan.orb_hit(bars, 3)
+            self.assertEqual([bar["start"].strftime("%H:%M") for bar in bars],
+                             ["09:15", "09:20", "09:25", "09:30"])
+            self.assertEqual((hit["or_high"], hit["or_low"], hit["bar_index"], hit["at"]),
+                             (103, 99, 3, "9:35 AM"))
+        finally:
+            scan.market_config.configure(old)
+
     def test_the_reel_scan_at_1015(self):
         hits, counts, failed = self.scan_at("2026-10-19 10:15")
         self.assertEqual(len(self.syms), 234)

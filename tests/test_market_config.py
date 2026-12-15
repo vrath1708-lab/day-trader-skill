@@ -113,6 +113,11 @@ class MarketProfiles(unittest.TestCase):
         self.assertEqual(cfg["flat_by"], "15:20")
         self.assertEqual(market_config.format_money(123456.78, cfg), "INR 1,23,456.78")
         self.assertEqual(market_config.format_money(123456.78, cfg, decimals=0), "INR 1,23,457")
+        try:
+            timemachine.configure_market(dict(cfg))
+            self.assertEqual(timemachine._until12({}), "3:15 PM")
+        finally:
+            timemachine.configure_market({"market": "US"})
 
     def test_invalid_market_and_clock_are_rejected(self):
         with self.assertRaises(market_config.MarketConfigError):

@@ -1,6 +1,7 @@
 """trader-exit tests. Bars for the ATR stop reuse tests/fixtures/trader-entry/
 (TSLA's real Oct 19 2026 five-minute bars, see test_entry.py)."""
 
+import datetime
 import io
 import json
 import os
@@ -131,6 +132,18 @@ class Math(unittest.TestCase):
         all_bars = exitp.session_bars(ch, day, "5m")
         self.assertEqual(len(all_bars), 15)
         self.assertEqual(exitp.atr_of(all_bars)[1], 14)
+
+
+class IndiaSession(unittest.TestCase):
+    def test_exit_uses_configured_indian_flatten_time(self):
+        old = exitp.market_config.current()
+        try:
+            cfg = exitp.market_config.configure({"market": "IN"})
+            flat_by, note = exitp.resolve_flat_by(
+                datetime.date(2026, 12, 15), None, cfg, datetime.time(14, 0))
+            self.assertEqual((flat_by, note), ("15:15", ""))
+        finally:
+            exitp.market_config.configure(old)
 
 
 class Cli(unittest.TestCase):

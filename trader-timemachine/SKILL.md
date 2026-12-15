@@ -32,8 +32,9 @@ good-looking replay does not change that.
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run                    # trader/plan.json, 10,000 replays, seed 19
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --write            # also save trader/timemachine.json
-python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --until 15:55      # end each replay at your flat-by time
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --until 15:10      # optionally end each replay earlier
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --json
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --qty 25            # estimate costs for 25 shares
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --symbol TSLA --date 2026-10-19 \
     --entry 364.18 --stop 358.32 --target 370.04 --entry-time "10:15 AM"
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" chart --from           # ASCII fan chart of the saved run
@@ -41,7 +42,9 @@ python3 "${CLAUDE_SKILL_DIR}/timemachine.py" chart --from           # ASCII fan 
 
 Other flags: `--replays N`, `--seed N` (default 19), `--window N` (default 2
 bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
-`--now "2026-10-19 10:15"` (New York time) to pin the clock.
+`--now "2026-10-19 10:15"` (market-local time) to pin the clock.
+`--until` defaults to the US close or India's configured `flat_by`, capped
+by the Yahoo history cutoff.
 
 ## What it reads and writes
 
@@ -53,17 +56,19 @@ bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
 
 ## How it works
 
-1. **The pool.** It keeps only FULL sessions before the plan's date: all 78
-   five-minute bars, 9:30 to 4:00 New York time. Half days, gaps and today
-   are left out. Every bar becomes four ratios to the bar before it:
+1. **The pool.** It keeps only FULL configured sessions before the plan's
+   date. Half days, gaps and today are left out. For India, Yahoo history is
+   currently capped at 15:15 although NSE closes at 15:30; the missing final
+   interval is excluded and disclosed. Every bar becomes four ratios to the
+   bar before it:
    open, high, low and close over the previous close.
 2. **One replay.** Start at the entry price. For each bar left in the day,
    pick a past bar from the same time of day (plus or minus 2 bars) at
    random, and scale it to the current price. Bar by bar, it checks the stop
    first, then the target. A bar that touches both counts as the stop.
 3. **10,000 replays** give four odds. Target first. Stop first. Neither,
-   which means the trade was still open at `--until` (default 4:00 PM, the
-   close, or 1:00 PM on an NYSE early-close day). Green, which means target
+   which means the trade was still open at `--until` (the configured close or
+   flatten time, subject to the history cutoff). Green, which means target
    first or above the entry at `--until`.
    R is +1 at a 1R target, -1 at the stop, and otherwise the distance from
    the entry at `--until` divided by the risk. A gap through the stop still
@@ -96,12 +101,19 @@ not in the data (wrong date, not closed yet, a future day), or when the plan
 does not make sense (a stop above a buy's entry, an entry off the 5-minute
 grid). A live in-progress bar is never used.
 
+For `market: "IN"`, each replay also reports gross, estimated round-trip
+costs, and net P&L in INR. Use `--qty` or a positive whole-number `qty` in
+the plan; if omitted, the report explicitly uses one share. Brokerage, STT,
+NSE transaction charges, GST, SEBI fees, stamp duty, and configured slippage
+are included. These estimates are not a quote: verify brokerage with your
+broker and configure realistic slippage in `trader/config.json`.
+
 ## Steps
 
 1. Make sure `trader/plan.json` is today's plan from `/trader-exit`. If there
    is none, run that first, or pass the plan as flags.
-2. Run `timemachine.py run --write`. Add `--until 15:55` when the plan has a
-   flat-by time, so "neither" means still open at the time you would get out.
+2. Run `timemachine.py run --write`. It uses India's configured `flat_by`
+   (capped by the available history cutoff) or the US session close.
 3. Tell the user, in this order: the four odds, the median and the 5 to 95
    range of the price at the close, the average R, the history line, then the
    verdict line and any line under it exactly as printed. Say the seed.

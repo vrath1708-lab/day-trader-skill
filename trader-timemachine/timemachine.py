@@ -7,7 +7,8 @@ session in the data.
 
     python3 timemachine.py run                          # trader/plan.json, 10,000 replays, seed 19
     python3 timemachine.py run --write                  # also save trader/timemachine.json
-    python3 timemachine.py run --until 15:55            # stop each replay at your flat-by time
+    python3 timemachine.py run --until 15:10            # optionally end each replay earlier
+    python3 timemachine.py run --qty 25                 # India cost estimate for 25 shares
     python3 timemachine.py run --seed 7 --replays 20000 --json
     python3 timemachine.py run --symbol TSLA --date 2026-10-19 --entry 364.18 \\
         --stop 358.32 --target 370.04 --entry-time "10:15 AM"
@@ -17,18 +18,18 @@ session in the data.
 How the replays work (the reel's sim.py, same algorithm, same random draws):
   1. Fetch Yahoo's available 5-minute history (range=60d interval=5m; one
      request). Keep only FULL sessions before the plan's date: bars per session
-     come from the configured market's open and close,
+     come from the configured market's open and available history close,
      so half days, gaps and today are left out.
   2. The pool: for every five-minute slot after the open, each past session's bar as
      ratios to the previous bar's close: (open, high, low, close) / prev close.
   3. One replay starts at the entry price and walks the rest of the session.
      For each bar i it picks a slot j = i + randint(-window, window), kept in
-     1..77, then one past bar from pool[j] (random.choice), and scales it to
-     the current price. The stop is checked before the target in every bar,
+     1..the last configured history slot, then one past bar from pool[j],
+     and scales it to the current price. The stop is checked before the target in every bar,
      so a bar that touches both counts as the stop (the conservative call).
   4. Outcomes: "target" or "stop" (whichever was touched first), or "neither"
-     when the trade is still open at --until (default 16:00, the close, or
-     13:00 on an NYSE early-close day).
+     when the trade is still open at --until (US close or India flat_by,
+     capped at the available history close).
      "green" = target first, or above the entry at --until (below for a sell).
      R = the target's R at the target, -1 at the stop, otherwise
      (price at --until - entry) / risk. A gap through the stop still counts
@@ -61,7 +62,7 @@ prediction: earnings, news and halts can do what the last 60 days never did.
 Data: https://query2.finance.yahoo.com/v8/finance/chart/<T>?range=60d&interval=5m
 (unofficial and free, can lag; falls back to query1 on 429 or 5xx).
 --offline FILE reads a saved chart JSON (.json or .json.gz) instead.
-Times are New York (ET) wall-clock; --now "2026-10-19 10:15" pins the clock.
+Times are configured market-local wall-clock; --now "2026-10-19 10:15" pins the clock.
 """
 
 import argparse
@@ -84,6 +85,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
 import market_cache
+import market_costs
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
@@ -383,7 +385,8 @@ def pct(a, q):
     return a[min(len(a) - 1, int(q * len(a)))]
 
 
-def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy"):
+def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy",
+             cost_model=None, quantity=1):
     """Monte Carlo replays of bars k+1..last. Same draws and order as the reel's sim.py."""
     long = side == "buy"
     risk = (entry - stop) if long else (stop - entry)
@@ -395,6 +398,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
     rng = random.Random(seed)
     choice = rng.choice
     outcomes, closes, paths = [], [], []
+    gross_pnls, costs = [], []
     for n in range(replays):
         p = entry
         outcome = None
@@ -419,6 +423,10 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
                 path.append(round(p, 2))
         outcomes.append(outcome or "close")
         closes.append(p)
+        if cost_model:
+            exit_price = target if outcome == "target" else stop if outcome == "stop" else p
+            gross_pnls.append(((exit_price - entry) if long else (entry - exit_price)) * quantity)
+            costs.append(market_costs.round_trip(entry, exit_price, quantity, cost_model, side)["total"])
         if keep:
             paths.append(path)
     cnt = {x: outcomes.count(x) for x in ("target", "stop", "close")}
@@ -450,7 +458,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         b = int((c - lo_) / W) if W > 0 else 0
         if 0 <= b < HIST_BINS:
             bins[b] += 1
-    return {
+    result = {
         "replays": replays, "seed": seed, "window": window, "bars_left": last - k,
         "p_target": round(cnt["target"] / replays, 4), "p_stop": round(cnt["stop"] / replays, 4),
         "p_neither": round(cnt["close"] / replays, 4), "p_green": round(green / replays, 4),
@@ -459,6 +467,14 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         "r_at_target": r_target, "band_paths": BAND_PATHS, "bands": bands, "sample_paths": paths,
         "hist": {"lo": round(lo_, 2), "hi": round(hi_, 2), "bins": bins},
     }
+    if cost_model:
+        result.update(
+            quantity=quantity,
+            avg_gross_pnl=round(statistics.mean(gross_pnls), 2),
+            avg_costs=round(statistics.mean(costs), 2),
+            avg_net_pnl=round(statistics.mean(g - c for g, c in zip(gross_pnls, costs)), 2),
+        )
+    return result
 
 
 # ---------------------------------------------------------------- stop rules and the history replay
@@ -485,7 +501,7 @@ def rule_stop(rule, oh, ol, entry, long):
     return cents_away(entry * (1 - frac) if long else entry * (1 + frac), long)
 
 
-def history_replay(sessions, rule, last, side="buy"):
+def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close beyond it (up to the --until bar), then stop first, then
     target, bar by bar, else the close at --until."""
@@ -503,20 +519,30 @@ def history_replay(sessions, rule, last, side="buy"):
         if risk <= 0:
             continue
         t = round(e + rule["target_r"] * risk, 2) if long else round(e - rule["target_r"] * risk, 2)
-        oc = None
+        oc, exit_price = None, None
         for b in D[kk + 1:last + 1]:
             if (b["l"] <= s) if long else (b["h"] >= s):
                 oc = "stop"
+                exit_price = s
                 break
             if (b["h"] >= t) if long else (b["l"] <= t):
                 oc = "target"
+                exit_price = t
                 break
         cl = D[last]["c"]
+        if exit_price is None:
+            exit_price = cl
         R = ((t - e) if long else (e - t)) / risk if oc == "target" else -1.0 if oc == "stop" else \
             ((cl - e) if long else (e - cl)) / risk
-        trades.append({"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
-                       "outcome": oc or "close", "R": round(R, 2)})
-    return {
+        trade = {"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
+                 "outcome": oc or "close", "R": round(R, 2)}
+        if cost_model:
+            gross = ((exit_price - e) if long else (e - exit_price)) * quantity
+            charge = market_costs.round_trip(e, exit_price, quantity, cost_model, side)
+            trade.update(exit_price=round(exit_price, 2), gross_pnl=round(gross, 2),
+                         costs=charge["total"], net_pnl=round(gross - charge["total"], 2))
+        trades.append(trade)
+    result = {
         "sessions": len(sessions), "triggered": len(trades),
         "target": sum(1 for x in trades if x["outcome"] == "target"),
         "stop": sum(1 for x in trades if x["outcome"] == "stop"),
@@ -525,6 +551,19 @@ def history_replay(sessions, rule, last, side="buy"):
         "avg_R": round(statistics.mean(x["R"] for x in trades), 3) if trades else None,
         "rule": rule, "trades": trades,
     }
+    if cost_model:
+        gross = [trade["gross_pnl"] for trade in trades]
+        charge = [trade["costs"] for trade in trades]
+        result.update(
+            quantity=quantity,
+            total_gross_pnl=round(sum(gross), 2),
+            total_costs=round(sum(charge), 2),
+            total_net_pnl=round(sum(g - c for g, c in zip(gross, charge)), 2),
+            avg_gross_pnl=round(statistics.mean(gross), 2) if gross else None,
+            avg_costs=round(statistics.mean(charge), 2) if charge else None,
+            avg_net_pnl=round(statistics.mean(g - c for g, c in zip(gross, charge)), 2) if gross else None,
+        )
+    return result
 
 
 # ---------------------------------------------------------------- the plan
@@ -548,7 +587,7 @@ def load_plan(a, now_utc):
         raw = {"symbol": a.symbol, "side": a.side, "date": a.date or to_eastern(now_utc).date().isoformat(),
                "entry": a.entry, "stop": a.stop, "target": a.target, "entry_time": a.entry_time,
                "setup": a.setup, "opening_range": {"minutes": a.or_minutes}, "stop_rule": a.stop_rule,
-               "interval": "5m"}
+               "interval": "5m", "qty": a.qty}
         src = "flags"
     else:
         if not os.path.exists(a.plan):
@@ -562,6 +601,8 @@ def load_plan(a, now_utc):
         if not isinstance(raw, dict):
             raise TMError("%s is not a plan" % a.plan)
         src = a.plan
+    if a.qty is not None:
+        raw = dict(raw, qty=a.qty)
     return normalize_plan(raw, src)
 
 
@@ -609,6 +650,9 @@ def normalize_plan(raw, src="flags"):
         raise TMError("the entry must close between %s and %s to leave bars to replay (got %s)" % (
             clock12(OPEN_MIN + 5), clock12(HISTORY_CLOSE_MIN - 5),
             clock12(OPEN_MIN + 5 * (k + 1))))
+    quantity = raw.get("qty")
+    if quantity is not None and (isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1):
+        raise TMError("qty must be a positive whole number")
     orng = raw.get("opening_range") or {}
     or_min = orng.get("minutes", 15) if isinstance(orng, dict) else 15
     try:
@@ -625,7 +669,7 @@ def normalize_plan(raw, src="flags"):
         "target_r": round(((target - entry) if long else (entry - target)) / risk, 2),
         "opening_range": dict(orng, minutes=or_min) if isinstance(orng, dict) else {"minutes": or_min},
         "stop_rule": str(raw.get("stop_rule") or "auto"), "interval": "5m",
-        "flat_by": raw.get("flat_by"), "from": src,
+        "flat_by": raw.get("flat_by"), "qty": quantity, "from": src,
     }
 
 
@@ -663,7 +707,12 @@ def resolve_rule(plan, entry_day):
 
 def _until12(mc):
     cfg = market_config.current()
-    t = mc.get("until") or cfg.get("history_close_time", cfg["close_time"])
+    t = mc.get("until")
+    if not t:
+        t = cfg.get("history_close_time", cfg["close_time"])
+        if cfg["market"] == "IN":
+            flat_by = cfg.get("flat_by") or t
+            t = min((t, flat_by))
     return clock12(int(t[:2]) * 60 + int(t[3:]))
 
 
@@ -733,9 +782,14 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not bars:
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
     k = plan["entry_bar"]
+    profile = market_config.current()
     early = plan["date"] in NYSE_EARLY_CLOSE
     end_min = min(EARLY_MIN if early else CLOSE_MIN, HISTORY_CLOSE_MIN)
-    until_min = end_min if until is None else parse_clock(until, "--until")
+    if until is None and profile["market"] == "IN":
+        configured_until = plan.get("flat_by") or profile["flat_by"]
+        until_min = min(end_min, parse_clock(configured_until, "flat_by"))
+    else:
+        until_min = end_min if until is None else parse_clock(until, "--until")
     if (until_min - OPEN_MIN) % 5 or until_min > end_min:
         raise TMError("--until must be on the 5-minute grid and no later than %s%s"
                       % (clock12(end_min), " (an early close)" if early else ""))
@@ -769,7 +823,10 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("only %d full session(s) of %s before %s in the data; the time machine needs at least %d"
                       % (len(sessions), sym, plan["date"], MIN_SESSIONS))
     pool = build_pool(sessions)
-    mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window, plan["side"])
+    cost_model = profile.get("cost_model") if profile.get("market") == "IN" else None
+    quantity = plan.get("qty") or 1
+    mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window,
+                  plan["side"], cost_model, quantity)
     mc = dict(mc, until=clock24(until_min), pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0],
               band_times=[clock24(OPEN_MIN + 5 * (j + 1)) for j in range(k, last + 1)])
@@ -777,13 +834,21 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
     if rule:
         plan_out["stop_rule"] = rule["stop_rule"]
-        history = history_replay(sessions, rule, last, plan["side"])
+        history = history_replay(sessions, rule, last, plan["side"], cost_model, quantity)
     else:
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
                            "this plan's setup is %r" % plan["setup"]}
+    if cost_model:
+        warn.append("%s costs are estimates; confirm the brokerage schedule with your broker. "
+                    "Slippage is set to %.2f bps and is not empirically estimated."
+                    % (cost_model.get("brokerage_basis", "India intraday"),
+                       cost_model["rates"]["slippage_bps"]))
+        if not plan.get("qty"):
+            warn.append("Net P&L uses a 1-share example because the plan has no quantity; "
+                        "pass --qty or set qty in the plan for position-level estimates.")
     last_bar = bars[-1]
-    return {
+    doc = {
         "created_by": "trader-timemachine",
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source,
@@ -803,6 +868,9 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         "note": ("A simulation built from %s's own last %d full sessions. It is not a prediction: earnings, "
                  "news and halts can do things those sessions never did. Same seed, same numbers." % (sym, len(sessions))),
     }
+    if cost_model:
+        doc["cost_model"] = cost_model
+    return doc
 
 
 # ---------------------------------------------------------------- output
@@ -838,6 +906,15 @@ def report(doc):
         % (m["avg_R"], p["risk_per_share"], ("+%g" % m["r_at_target"]), ),
         "",
     ]
+    if "avg_net_pnl" in m:
+        lines += [
+            "Average simulated P&L for %d share%s: gross %s, estimated costs %s, net %s."
+            % (m["quantity"], "" if m["quantity"] == 1 else "s",
+               market_config.format_money(m["avg_gross_pnl"]),
+               market_config.format_money(m["avg_costs"]),
+               market_config.format_money(m["avg_net_pnl"])),
+            "",
+        ]
     if h.get("rule"):
         ru = h["rule"]
         stop_words = {"or_mid": "opening-range midpoint", "or_low": "opening-range low",
@@ -848,6 +925,12 @@ def report(doc):
                          "those %d real sessions fired %d times: %d target, %d stop, %d neither. Average R %+.3f."
                          % (ru["or_minutes"], stop_words, ru["target_r"], h["sessions"], h["triggered"],
                             h["target"], h["stop"], h["close"], h["avg_R"]))
+            if "total_net_pnl" in h:
+                lines.append("History P&L for %d share%s per triggered trade: gross %s, estimated costs %s, net %s."
+                             % (h["quantity"], "" if h["quantity"] == 1 else "s",
+                                market_config.format_money(h["total_gross_pnl"]),
+                                market_config.format_money(h["total_costs"]),
+                                market_config.format_money(h["total_net_pnl"])))
         else:
             lines.append("History: the same rule never fired in those %d sessions." % h["sessions"])
     else:
@@ -974,6 +1057,7 @@ def main(argv=None):
         p.add_argument("--entry", type=float)
         p.add_argument("--stop", type=float)
         p.add_argument("--target", type=float)
+        p.add_argument("--qty", type=int, help="quantity for gross/net cost estimates (default: plan qty or 1)")
         p.add_argument("--entry-time", help='the entry bar\'s close, e.g. "10:15 AM"')
         p.add_argument("--setup", default="orb")
         p.add_argument("--or-minutes", type=int, default=15)
@@ -981,7 +1065,7 @@ def main(argv=None):
         p.add_argument("--replays", type=int, default=10000)
         p.add_argument("--seed", type=int, default=19)
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
-        p.add_argument("--until", help="end each replay at this time (default market close)")
+        p.add_argument("--until", help="end each replay at this time (India defaults to configured flat_by)")
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" market local, or ISO with Z)')
 
