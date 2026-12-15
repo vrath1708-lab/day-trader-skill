@@ -29,7 +29,7 @@ Sources, one request each per ticker:
     price against yesterday's close:
     https://query2.finance.yahoo.com/v8/finance/chart/<TICKER>?range=1d&interval=5m
 
-Times print in New York time (ET). State: trader/state/news.json remembers
+Times print in the configured market timezone. State: trader/state/news.json remembers
 what you have seen (30 days), so an item shows once. Offline: --offline DIR
 reads yahoo-<TICKER>.xml, chart-<TICKER>.json, sec-<FORM>-<CIK>.xml and
 company_tickers.json from DIR. The tests use it.
@@ -51,6 +51,11 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+import market_config
 
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
@@ -101,19 +106,12 @@ def _nth_sunday(year, month, n):
 
 
 def eastern_offset(utc):
-    """Hours from UTC for New York: -4 in daylight time, -5 otherwise (US rule since 2007)."""
-    y = utc.year
-    start = _dt.datetime.combine(_nth_sunday(y, 3, 2), _dt.time(7, 0))   # 2:00 EST
-    end = _dt.datetime.combine(_nth_sunday(y, 11, 1), _dt.time(6, 0))    # 2:00 EDT
-    naive = utc.replace(tzinfo=None)
-    return -4 if start <= naive < end else -5
+    return market_config.utc_offset_hours(utc)
 
 
 def to_eastern(utc):
     """Aware or naive UTC -> naive New York wall-clock time."""
-    if utc.tzinfo is not None:
-        utc = utc.astimezone(_dt.timezone.utc)
-    return utc.replace(tzinfo=None) + _dt.timedelta(hours=eastern_offset(utc))
+    return market_config.to_local(utc)
 
 
 # ---------------------------------------------------------------- inputs
@@ -192,7 +190,7 @@ class Fetcher(object):
 
 
 def yahoo_symbol(ticker):
-    return ticker.upper().replace(".", "-")
+    return market_config.yahoo_symbol(ticker)
 
 
 def cik_map(fetcher, state):
@@ -439,11 +437,19 @@ def render_moves(moves, move_pct=MOVE_PCT):
     out = []
     for m in moves:
         flag = "MOVING" if abs(m["pct"]) >= move_pct else ""
-        when = (" at %s ET" % to_eastern(m["time"]).strftime("%H:%M")) if m.get("time") else ""
+        when = (" at %s %s" % (to_eastern(m["time"]).strftime("%H:%M"),
+                                market_config.current()["timezone_label"])) if m.get("time") else ""
         out.append("%-6s %s %+.2f%% vs yesterday's close %s%s  %s" % (
-            m["ticker"], "{:,.2f}".format(m["price"]), m["pct"], "{:,.2f}".format(m["prev_close"]),
-            when, flag))
+            m["ticker"], format_move_price(m["price"]), m["pct"],
+            format_move_price(m["prev_close"]), when, flag))
     return out
+
+
+def format_move_price(value):
+    text = market_config.format_money(value)
+    if market_config.current()["currency"] == "USD":
+        return text[1:]
+    return text
 
 
 def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
@@ -453,7 +459,8 @@ def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
     if not items:
         out.append("Nothing new.")
     for it in items:
-        when = to_eastern(it["time"]).strftime("%Y-%m-%d %H:%M ET") if it["time"] else "time unknown"
+        when = (to_eastern(it["time"]).strftime("%Y-%m-%d %H:%M")
+                + " " + market_config.current()["timezone_label"]) if it["time"] else "time unknown"
         mark = "!" if it.get("important") else " "
         who = ",".join(it["touches"]) or it["ticker"]
         out.append("%s %s  %-11s %-13s %s" % (mark, when, who, it["source"], it["title"]))
@@ -465,7 +472,8 @@ def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
     for e in errors:
         out.append("note: %s" % e)
     out.append("Checked %s. Headlines are leads, not facts; open the story before acting. "
-               "Not financial advice." % to_eastern(now).strftime("%Y-%m-%d %H:%M ET"))
+               "Not financial advice." % (to_eastern(now).strftime("%Y-%m-%d %H:%M")
+                                           + " " + market_config.current()["timezone_label"]))
     return "\n".join(out) + "\n"
 
 
@@ -499,6 +507,11 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
+    try:
+        market_config.load_config(args.config)
+    except market_config.MarketConfigError as exc:
+        print("news: %s" % exc, file=sys.stderr)
+        return 2
     if args.tickers:
         watch = {t.upper(): None for t in args.tickers}
         known = watch_from_files(args.portfolio, args.watchlist, args.plan)

@@ -1,0 +1,298 @@
+"""Shared market profiles and session helpers. Standard library only."""
+
+import copy
+import datetime
+import json
+import os
+import re
+
+
+class MarketConfigError(ValueError):
+    pass
+
+
+US_HOLIDAYS = {
+    "2026-01-01": "New Year's Day",
+    "2026-01-19": "Martin Luther King, Jr. Day",
+    "2026-02-16": "Washington's Birthday",
+    "2026-04-03": "Good Friday",
+    "2026-05-25": "Memorial Day",
+    "2026-06-19": "Juneteenth National Independence Day",
+    "2026-07-03": "Independence Day (observed)",
+    "2026-09-07": "Labor Day",
+    "2026-11-26": "Thanksgiving Day",
+    "2026-12-25": "Christmas Day",
+    "2027-01-01": "New Year's Day",
+    "2027-01-18": "Martin Luther King, Jr. Day",
+    "2027-02-15": "Washington's Birthday",
+    "2027-03-26": "Good Friday",
+    "2027-05-31": "Memorial Day",
+    "2027-06-18": "Juneteenth National Independence Day (observed)",
+    "2027-07-05": "Independence Day (observed)",
+    "2027-09-06": "Labor Day",
+    "2027-11-25": "Thanksgiving Day",
+    "2027-12-24": "Christmas Day (observed)",
+}
+US_EARLY_CLOSES = {
+    "2026-11-27": "day after Thanksgiving",
+    "2026-12-24": "Christmas Eve",
+    "2027-11-26": "day after Thanksgiving",
+}
+
+PROFILES = {
+    "US": {
+        "market": "US",
+        "timezone": "America/New_York",
+        "timezone_label": "ET",
+        "timezone_name": "New York",
+        "exchange_name": "NYSE",
+        "open_time": "09:30",
+        "close_time": "16:00",
+        "early_close_time": "13:00",
+        "currency": "USD",
+        "symbol_suffix": "",
+        "universe_source": "nasdaq_trader",
+        "cost_model": {"name": "none", "rates": {}},
+        "broker": "alpaca",
+        "flatten_minutes_before_close": 5,
+        "no_entries_before": "09:45",
+        "no_entries_after": "15:30",
+        "holidays": US_HOLIDAYS,
+        "early_closes": US_EARLY_CLOSES,
+        "calendar_years": (2026, 2027),
+        "holiday_calendar_available": True,
+    },
+    "IN": {
+        "market": "IN",
+        "timezone": "Asia/Kolkata",
+        "timezone_label": "IST",
+        "timezone_name": "India Standard Time",
+        "exchange_name": "NSE",
+        "open_time": "09:15",
+        "close_time": "15:30",
+        "early_close_time": "15:30",
+        "currency": "INR",
+        "symbol_suffix": ".NS",
+        "universe_source": "csv",
+        "cost_model": {"name": "india", "rates": {}},
+        "broker": "ticket_only",
+        "flatten_minutes_before_close": 15,
+        "no_entries_before": "09:30",
+        "no_entries_after": "15:00",
+        "holidays": {},
+        "early_closes": {},
+        "calendar_years": (),
+        "holiday_calendar_available": False,
+    },
+}
+
+_ACTIVE = copy.deepcopy(PROFILES["US"])
+_HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def parse_time(value, name="time"):
+    match = _HHMM.match(str(value or ""))
+    if not match:
+        raise MarketConfigError("%s must be a 24-hour time like 09:15" % name)
+    return datetime.time(int(match.group(1)), int(match.group(2)))
+
+
+def _validate(profile):
+    market = profile.get("market")
+    if market not in PROFILES:
+        raise MarketConfigError("market must be exactly 'US' or 'IN', got %r" % market)
+    opening = parse_time(profile.get("open_time"), "open_time")
+    closing = parse_time(profile.get("close_time"), "close_time")
+    if closing <= opening:
+        raise MarketConfigError("close_time must be after open_time")
+    flatten = profile.get("flatten_minutes_before_close")
+    if isinstance(flatten, bool) or not isinstance(flatten, int) or flatten < 0:
+        raise MarketConfigError("flatten_minutes_before_close must be a non-negative integer")
+    if flatten >= session_minutes(profile):
+        raise MarketConfigError("flatten_minutes_before_close must be shorter than the session")
+    for key in ("no_entries_before", "no_entries_after"):
+        if profile.get(key) is not None:
+            parse_time(profile[key], key)
+    if not isinstance(profile.get("holidays"), dict):
+        raise MarketConfigError("holidays must be a date-to-name object")
+    if not isinstance(profile.get("early_closes"), dict):
+        raise MarketConfigError("early_closes must be a date-to-name object")
+    return profile
+
+
+def configure(values=None):
+    """Activate a profile merged with the user's shared trader/config.json values."""
+    global _ACTIVE
+    raw = values or {}
+    if not isinstance(raw, dict):
+        raise MarketConfigError("market config must be a JSON object")
+    market = raw.get("market", "US")
+    if market not in PROFILES:
+        raise MarketConfigError("market must be exactly 'US' or 'IN', got %r" % market)
+    overrides = dict(raw)
+    if market == "IN":
+        for key, us_default in (
+                ("no_entries_before", "09:45"),
+                ("no_entries_after", "15:30"),
+                ("flat_by", "15:55"),
+                ("broker", PROFILES["US"]["broker"])):
+            if overrides.get(key) == us_default:
+                overrides.pop(key)
+    profile = copy.deepcopy(PROFILES[market])
+    profile.update(overrides)
+    if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
+        profile["holiday_calendar_available"] = True
+        if "calendar_years" not in overrides:
+            profile["calendar_years"] = tuple(sorted({int(day[:4]) for day in overrides["holidays"]}))
+    if "flat_by" not in overrides or overrides.get("flat_by") in (None, ""):
+        closing = parse_time(profile["close_time"], "close_time")
+        flat = datetime.datetime.combine(datetime.date(2000, 1, 1), closing)
+        flat -= datetime.timedelta(minutes=profile["flatten_minutes_before_close"])
+        profile["flat_by"] = flat.strftime("%H:%M")
+    _validate(profile)
+    _ACTIVE = profile
+    return copy.deepcopy(profile)
+
+
+def load_config(path="trader/config.json"):
+    """Load the shared runtime config, using US defaults when the file is absent."""
+    values = {}
+    if path and os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                values = json.load(fh)
+        except ValueError as exc:
+            raise MarketConfigError("%s is not valid JSON: %s" % (path, exc))
+        except OSError as exc:
+            raise MarketConfigError("%s cannot be read: %s" % (path, exc))
+        if not isinstance(values, dict):
+            raise MarketConfigError("%s must contain a JSON object" % path)
+    return configure(values)
+
+
+def current():
+    return copy.deepcopy(_ACTIVE)
+
+
+def session_minutes(config=None):
+    cfg = config or _ACTIVE
+    opening = parse_time(cfg["open_time"], "open_time")
+    closing = parse_time(cfg["close_time"], "close_time")
+    return int((datetime.datetime.combine(datetime.date(2000, 1, 1), closing)
+                - datetime.datetime.combine(datetime.date(2000, 1, 1), opening)).total_seconds() // 60)
+
+
+def calendar_known(day, config=None):
+    cfg = config or _ACTIVE
+    return day.year in cfg.get("calendar_years", ())
+
+
+def calendar_note(day, config=None):
+    if calendar_known(day, config):
+        return ""
+    cfg = config or _ACTIVE
+    return ("%s holiday calendar is unavailable for %s; using weekdays only."
+            % (cfg["market"], day.year))
+
+
+def trading_day(day, config=None):
+    cfg = config or _ACTIVE
+    if day.weekday() >= 5:
+        return False, "weekend"
+    name = cfg.get("holidays", {}).get(day.isoformat())
+    if name:
+        return False, "%s holiday: %s" % (cfg.get("exchange_name", cfg["market"]), name)
+    return True, calendar_note(day, cfg)
+
+
+def session(day, config=None):
+    cfg = config or _ACTIVE
+    if not trading_day(day, cfg)[0]:
+        return None
+    opening = parse_time(cfg["open_time"], "open_time")
+    closing = parse_time(cfg["close_time"], "close_time")
+    early = cfg.get("early_closes", {}).get(day.isoformat())
+    if early:
+        closing = parse_time(cfg["early_close_time"], "early_close_time")
+    return opening, closing
+
+
+def early_close(day, config=None):
+    cfg = config or _ACTIVE
+    return cfg.get("early_closes", {}).get(day.isoformat())
+
+
+def _nth_sunday(year, month, n):
+    day = datetime.date(year, month, 1)
+    day += datetime.timedelta(days=(6 - day.weekday()) % 7)
+    return day + datetime.timedelta(weeks=n - 1)
+
+
+def utc_offset_hours(utc, config=None):
+    cfg = config or _ACTIVE
+    if cfg["market"] == "IN":
+        return 5.5
+    year = utc.year
+    starts = datetime.datetime.combine(_nth_sunday(year, 3, 2), datetime.time(7, 0))
+    ends = datetime.datetime.combine(_nth_sunday(year, 11, 1), datetime.time(6, 0))
+    naive = utc.replace(tzinfo=None)
+    return -4 if starts <= naive < ends else -5
+
+
+def to_local(utc, config=None):
+    if utc.tzinfo is not None:
+        utc = utc.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return utc + datetime.timedelta(hours=utc_offset_hours(utc, config))
+
+
+def utc_offset(utc, config=None):
+    return datetime.timedelta(hours=utc_offset_hours(utc, config))
+
+
+def to_utc(local, config=None):
+    cfg = config or _ACTIVE
+    if local.tzinfo is not None:
+        return (local - local.utcoffset()).replace(tzinfo=None)
+    if cfg["market"] == "IN":
+        return local - datetime.timedelta(hours=5, minutes=30)
+    for offset in (-4, -5):
+        utc = local - datetime.timedelta(hours=offset)
+        if utc_offset_hours(utc, cfg) == offset:
+            return utc
+    return local + datetime.timedelta(hours=5)
+
+
+def yahoo_symbol(symbol, config=None):
+    cfg = config or _ACTIVE
+    symbol = str(symbol).upper()
+    suffix = cfg.get("symbol_suffix", "")
+    if suffix:
+        return symbol if symbol.endswith(suffix) else symbol + suffix
+    return symbol.replace(".", "-")
+
+
+def format_money(value, config=None, decimals=2, trim_zeros=False):
+    cfg = config or _ACTIVE
+    amount = float(value)
+    text = ("{:,.%df}" % decimals).format(amount)
+    if trim_zeros and decimals and text.endswith("." + ("0" * decimals)):
+        text = text[:-(decimals + 1)]
+    if cfg.get("currency") == "INR":
+        whole, dot, fraction = text.partition(".")
+        whole = whole.replace(",", "")
+        sign = ""
+        if whole.startswith("-"):
+            sign, whole = "-", whole[1:]
+        if len(whole) > 3:
+            tail, head = whole[-3:], whole[:-3]
+            groups = []
+            while len(head) > 2:
+                groups.insert(0, head[-2:])
+                head = head[:-2]
+            groups.insert(0, head)
+            whole = sign + ",".join(groups + [tail])
+        else:
+            whole = sign + whole
+        text = whole + (dot + fraction if dot else "")
+        return "INR " + text
+    return "$" + text
