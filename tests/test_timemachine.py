@@ -1,4 +1,5 @@
 import copy
+import csv
 import datetime
 import gzip
 import hashlib
@@ -13,6 +14,7 @@ import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX
+import market_data
 
 tm = load("trader-timemachine", "timemachine")
 
@@ -142,7 +144,8 @@ class Reel(unittest.TestCase):
         self.assertEqual((p["symbol"], p["entry"], p["stop"], p["target"], p["entry_bar"], p["entry_time"]),
                          ("TSLA", 364.18, 358.32, 370.04, 8, "10:15 AM"))
         self.assertEqual((p["risk_per_share"], p["target_r"], p["flat_by"]), (5.86, 1.0, "15:55"))
-        self.assertEqual(self.doc["warnings"], [])
+        self.assertEqual(self.doc["warnings"], [
+            "The provider did not report exchangeDataDelayedBy; data-delay status is unknown."])
 
     def test_the_text_report(self):
         text = "\n".join(tm.report(self.doc))
@@ -188,6 +191,32 @@ class Seeds(unittest.TestCase):
 
 
 class IndiaCosts(unittest.TestCase):
+    def test_history_cutoff_uses_the_latest_cutoff_with_twenty_complete_sessions(self):
+        old = tm.market_config.current()
+        try:
+            profile = tm.configure_market({"market": "IN"})
+            dates = []
+            day = datetime.date(2026, 10, 19)
+            while len(dates) < 20:
+                if tm.market_config.session(day, profile):
+                    dates.append(day)
+                day -= datetime.timedelta(days=1)
+            days = {}
+            for session_day in dates:
+                days[session_day.isoformat()] = {
+                    slot: {"date": session_day.isoformat(), "slot": slot, "c": 100.0,
+                           "o": 100.0, "h": 101.0, "l": 99.0}
+                    for slot in range(75)
+                }
+            cutoff, sessions, _ = tm.select_history(days, "2026-10-20", 5)
+            self.assertEqual((cutoff, len(sessions)), (75, 20))
+            first_day = min(days)
+            del days[first_day][74]
+            cutoff, sessions, _ = tm.select_history(days, "2026-10-20", 5)
+            self.assertEqual((cutoff, len(sessions)), (74, 20))
+        finally:
+            tm.configure_market(old)
+
     def test_simulation_reports_gross_and_net_at_configured_quantity(self):
         old = tm.market_config.current()
         try:
@@ -211,29 +240,35 @@ class IndiaCosts(unittest.TestCase):
         old = tm.market_config.current()
         try:
             profile = tm.configure_market({"market": "IN"})
-            start_day = datetime.date(2026, 9, 21)
             plan_day = datetime.date(2026, 10, 19)
             stamps, opened, high, low, close, volume = [], [], [], [], [], []
-            day = start_day
-            while day <= plan_day:
-                if day.weekday() < 5:
-                    for slot in range(75):
-                        local = datetime.datetime.combine(day, datetime.time(9, 15))
-                        local += datetime.timedelta(minutes=5 * slot)
-                        utc = tm.market_config.to_utc(local, profile)
-                        stamps.append(int((utc - datetime.datetime(1970, 1, 1)).total_seconds()))
-                        base = (100.0, 100.5, 99.5, 100.0) if slot < 3 else (
-                            101.0, 101.5, 100.5, 101.0)
-                        opened.append(base[0])
-                        high.append(base[1])
-                        low.append(base[2])
-                        close.append(base[3])
-                        volume.append(10)
-                day += datetime.timedelta(days=1)
+            session_days = []
+            day = plan_day - datetime.timedelta(days=1)
+            while len(session_days) < 20:
+                if tm.market_config.session(day, profile):
+                    session_days.append(day)
+                day -= datetime.timedelta(days=1)
+            session_days.reverse()
+            for day in session_days + [plan_day]:
+                for slot in range(75):
+                    if day in session_days[:2] and slot >= 72:
+                        continue
+                    local = datetime.datetime.combine(day, datetime.time(9, 15))
+                    local += datetime.timedelta(minutes=5 * slot)
+                    utc = tm.market_config.to_utc(local, profile)
+                    stamps.append(int((utc - datetime.datetime(1970, 1, 1)).total_seconds()))
+                    base = (100.0, 100.5, 99.5, 100.0) if slot < 3 else (
+                        101.0, 101.5, 100.5, 101.0)
+                    opened.append(base[0])
+                    high.append(base[1])
+                    low.append(base[2])
+                    close.append(base[3])
+                    volume.append(10)
             now_utc = tm.market_config.to_utc(datetime.datetime(2026, 10, 19, 9, 36), profile)
             now_ts = int((now_utc - datetime.datetime(1970, 1, 1)).total_seconds())
             result = {
-                "meta": {"symbol": "RELIANCE.NS", "dataGranularity": "5m", "regularMarketTime": now_ts},
+                "meta": {"symbol": "RELIANCE.NS", "dataGranularity": "5m", "regularMarketTime": now_ts,
+                         "exchangeTimezoneName": "Asia/Kolkata"},
                 "timestamp": stamps,
                 "indicators": {"quote": [{"open": opened, "high": high, "low": low,
                                           "close": close, "volume": volume}]},
@@ -245,6 +280,10 @@ class IndiaCosts(unittest.TestCase):
             }
             doc = tm.time_machine(text, tm.normalize_plan(raw_plan), now_utc, replays=20)
             self.assertEqual(doc["mc"]["until"], "15:15")
+            self.assertEqual(doc["data"]["history_cutoff"], "15:15")
+            self.assertEqual(doc["data"]["quality"]["summary"]["selected_cutoff_complete_sessions"], 20)
+            self.assertEqual(doc["data"]["quality"]["summary"]["late_window_complete_before_plan"], 18)
+            self.assertEqual(doc["data"]["quality"]["summary"]["late_window_sessions_before_plan"], 20)
             self.assertEqual(doc["mc"]["quantity"], 2)
             self.assertGreater(doc["mc"]["avg_costs"], 0)
             self.assertLess(doc["mc"]["avg_net_pnl"], doc["mc"]["avg_gross_pnl"])
@@ -265,7 +304,9 @@ class Bars(unittest.TestCase):
 
     def test_the_in_progress_tick_is_dropped(self):
         meta, bars, dropped = tm.parse_bars(self.result, NOW_UTC)
-        self.assertEqual(dropped, {"no_price": 0, "off_grid": 1, "not_complete": 1, "outside_hours": 0})
+        self.assertEqual(dropped, {"no_price": 0, "off_grid": 1, "not_complete": 1, "outside_hours": 0,
+                                   "invalid_timestamp": 0, "invalid_ohlc": 0, "invalid_volume": 0,
+                                   "duplicate_timestamp": 0})
         last = bars[-1]
         self.assertEqual((last["date"], last["start"], last["slot"]), ("2026-10-19", "10:40", 14))
         # with the real clock (any time later) the data's own time still marks 10:45 as in progress
@@ -319,6 +360,36 @@ class Bars(unittest.TestCase):
         doc = machine(text=edited(hole), replays=200)
         self.assertEqual(doc["data"]["dropped"]["no_price"], 1)
         self.assertEqual(doc["mc"]["pool_sessions"], 58)   # 2026-07-27 now has a gap
+
+    def test_invalid_ohlc_and_duplicate_timestamps_are_reported(self):
+        source = self.result
+        ts = source["timestamp"][:3]
+        quote = source["indicators"]["quote"][0]
+        values = {key: list(quote[key][:3]) for key in ("open", "high", "low", "close", "volume")}
+        values["high"][1] = values["low"][1] - 1
+        duplicate_ts = ts + [ts[2]]
+        for key in values:
+            values[key].append(values[key][2])
+        result = {
+            "meta": {"exchangeTimezoneName": "America/New_York"},
+            "timestamp": duplicate_ts,
+            "indicators": {"quote": [values]},
+        }
+        _, bars, dropped = tm.parse_bars(result, tm.parse_now("2026-10-19 16:00"))
+        self.assertEqual(dropped["invalid_ohlc"], 1)
+        self.assertEqual(dropped["duplicate_timestamp"], 1)
+        duplicate = next(bar for bar in bars if bar.get("duplicate_count"))
+        self.assertEqual(duplicate["duplicate_count"], 1)
+
+    def test_mismatched_exchange_timezone_is_refused(self):
+        result = {
+            "meta": {"exchangeTimezoneName": "Asia/Kolkata"},
+            "timestamp": [],
+            "indicators": {"quote": [{}]},
+        }
+        with self.assertRaises(tm.TMError) as error:
+            tm.parse_bars(result, NOW_UTC)
+        self.assertIn("data timezone is Asia/Kolkata", str(error.exception))
 
     def test_empty_and_broken_data(self):
         empty = json.dumps({"chart": {"result": [{"meta": {"symbol": "TSLA"}, "timestamp": [],
@@ -627,6 +698,70 @@ class Cli(unittest.TestCase):
         self.assertNotIn("sample_paths", doc["mc"])
         self.assertEqual(doc["verdict"][:20], "Close to a coin flip")
         self.assertFalse(os.path.exists(self.out))
+
+    def test_offline_nse_csv_runs_with_provider_and_quality_metadata(self):
+        profile = tm.configure_market({"market": "IN"})
+        config_path = os.path.join(self.d, "config.json")
+        csv_path = os.path.join(self.d, "reliance.csv")
+        plan_path = os.path.join(self.d, "india-plan.json")
+        plan_day = datetime.date(2026, 10, 19)
+        history_days = []
+        day = plan_day - datetime.timedelta(days=1)
+        while len(history_days) < 20:
+            if tm.market_config.session(day, profile):
+                history_days.append(day)
+            day -= datetime.timedelta(days=1)
+        history_days.reverse()
+        with open(config_path, "w", encoding="utf-8") as stream:
+            json.dump({"market": "IN"}, stream)
+        with open(plan_path, "w", encoding="utf-8") as stream:
+            json.dump({
+                "symbol": "RELIANCE", "date": plan_day.isoformat(), "setup": "orb",
+                "entry": 101, "stop": 100, "target": 102, "entry_time": "9:35 AM",
+                "opening_range": {"minutes": 15}, "stop_rule": "pct", "qty": 2,
+            }, stream)
+        with open(csv_path, "w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["symbol", "timestamp", "open", "high", "low", "close", "volume"])
+            for session_day in history_days + [plan_day]:
+                start = datetime.datetime.combine(session_day, datetime.time(9, 15))
+                for slot in range(75):
+                    timestamp = start + datetime.timedelta(minutes=slot * 5)
+                    writer.writerow(["RELIANCE.NS", timestamp.isoformat(), 100, 102, 99, 101, 1000])
+        original_fetch = tm.fetch_chart
+        try:
+            code, text, error = run([
+                "run", "--config", config_path, "--plan", plan_path, "--offline", csv_path,
+                "--now", "2026-10-19 15:35", "--replays", "20", "--json",
+            ])
+            self.assertEqual(code, 0, error)
+            document = json.loads(text)
+            self.assertEqual(document["source"], "offline")
+            self.assertEqual(document["data"]["provider"], "local_csv")
+            self.assertEqual(document["data"]["history_cutoff"], "15:30")
+            self.assertEqual(document["data"]["quality"]["provider_delay"]["status"], "unknown")
+            self.assertEqual(
+                document["data"]["quality"]["summary"]["selected_cutoff_complete_sessions"], 20)
+            self.assertEqual(document["mc"]["until"], "15:15")
+
+            def unavailable(_symbol):
+                raise tm.TMError("Yahoo rate limited")
+
+            tm.fetch_chart = unavailable
+            code, text, error = run([
+                "run", "--config", config_path, "--plan", plan_path, "--fallback-csv", csv_path,
+                "--now", "2026-10-19 15:35", "--replays", "20", "--json",
+            ])
+            self.assertEqual(code, 0, error)
+            fallback = json.loads(text)
+            self.assertTrue(fallback["data"]["provider_metadata"]["fallback_used"])
+            self.assertEqual(fallback["data"]["provider_metadata"]["fallback_attempts"],
+                             ["yahoo: Yahoo rate limited"])
+            self.assertTrue(any("explicitly configured local data fallback" in warning
+                                for warning in fallback["warnings"]))
+        finally:
+            tm.fetch_chart = original_fetch
+            tm.configure_market({"market": "US"})
 
     def test_the_plan_as_flags_matches_the_file(self):
         code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",

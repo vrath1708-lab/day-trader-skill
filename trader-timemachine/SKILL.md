@@ -41,10 +41,12 @@ python3 "${CLAUDE_SKILL_DIR}/timemachine.py" chart --from           # ASCII fan 
 ```
 
 Other flags: `--replays N`, `--seed N` (default 19), `--window N` (default 2
-bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
-`--now "2026-10-19 10:15"` (market-local time) to pin the clock.
-`--until` defaults to the US close or India's configured `flat_by`, capped
-by the Yahoo history cutoff.
+bars), `--offline FILE` (saved Yahoo chart JSON, `.json` or `.json.gz`, or a
+validated local OHLCV CSV), `--fallback-csv FILE` (explicitly permit this CSV
+if Yahoo fails), and `--now "2026-10-19 10:15"` (market-local time) to pin the
+clock. `--until` defaults to the US close or India's configured `flat_by`,
+capped by the latest replay cutoff supported by at least 20 complete prior
+sessions. No missing candles are synthesized.
 
 ## What it reads and writes
 
@@ -54,13 +56,24 @@ by the Yahoo history cutoff.
 | Yahoo chart API | one request: 60 days of 5-minute bars (`range=60d&interval=5m`), free and unofficial, can lag |
 | `trader/timemachine.json` | with `--write`: `{plan, mc, history}` plus the verdict. `mc` holds the odds, percentiles, the fan-chart bands, 160 sample paths and a 24-bin histogram of the close |
 
+CSV columns are `symbol,timestamp,open,high,low,close,volume`. Use ISO
+timestamps on the five-minute grid. Timestamps without an offset are
+interpreted in the configured market timezone; timestamps with an offset are
+converted to UTC. The requested symbol, timezone, OHLC ranges, prices, volume,
+and duplicate timestamps are validated. Provider provenance and fallback
+errors are recorded in the output.
+
 ## How it works
 
-1. **The pool.** It keeps only FULL configured sessions before the plan's
-   date. Half days, gaps and today are left out. For India, Yahoo history is
-   currently capped at 15:15 although NSE closes at 15:30; the missing final
-   interval is excluded and disclosed. Every bar becomes four ratios to the
-   bar before it:
+1. **The pool.** It checks the exchange calendar and every expected five-minute
+   slot, then selects the latest cutoff supported by at least 20 complete prior
+   sessions. Half days, gaps, duplicate candles and today are left out. The
+   data-quality summary reports missing intervals, late-session coverage,
+   duplicate timestamps and dropped invalid candles. If fewer than 20 sessions
+   cover the exchange close, the cutoff is shortened and disclosed. Delay is
+   marked unknown unless Yahoo supplies explicit delay metadata; candle age is
+   not proof of delivery latency. Every bar becomes four ratios to the bar
+   before it:
    open, high, low and close over the previous close.
 2. **One replay.** Start at the entry price. For each bar left in the day,
    pick a past bar from the same time of day (plus or minus 2 bars) at
@@ -68,7 +81,7 @@ by the Yahoo history cutoff.
    first, then the target. A bar that touches both counts as the stop.
 3. **10,000 replays** give four odds. Target first. Stop first. Neither,
    which means the trade was still open at `--until` (the configured close or
-   flatten time, subject to the history cutoff). Green, which means target
+   flatten time, subject to the selected history cutoff). Green, which means target
    first or above the entry at `--until`.
    R is +1 at a 1R target, -1 at the stop, and otherwise the distance from
    the entry at `--until` divided by the risk. A gap through the stop still
@@ -173,15 +186,19 @@ into the pool.
 The shared `trader/config.json` selects `"market": "US"` (default) or
 `"market": "IN"`. For India, use bare NSE symbols in the plan and configure
 an INR budget/cost model; Yahoo requests add `.NS`. The India replay horizon
-uses the configured flatten time and Yahoo history cutoff. See
+uses the configured flatten time and selected complete-history cutoff. See
 [README](../README.md#market-selection-and-indian-setup) for setup steps.
 
 ## Known limitations
 
 - The replay is a statistical scenario, not a forecast; it cannot model
   halts, news gaps or future conditions absent from its historical bars.
-- India 5-minute history is currently capped at 15:15; costs and slippage
-  are estimates that must be checked and configured.
+- The replay cutoff depends on observed complete history and may end before
+  the exchange close. Yahoo delay status is unknown when its response omits
+  explicit delay metadata. Costs and slippage are estimates that must be
+  checked and configured.
+- A local CSV provider is only a user-supplied source or explicitly enabled
+  fallback. It does not fill missing bars or certify exchange timeliness.
 - The default India holiday calendar falls back to weekdays only.
 
 ## Safety

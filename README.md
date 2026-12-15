@@ -85,8 +85,22 @@ config. Use bare NSE symbols such as `INFY` in trader files; data tools append
 `.NS` when requesting Yahoo data. Set an INR budget and review the
 configurable India cost model and slippage before using estimates.
 
-Market-data and news reads use public endpoints without API keys. For India,
-the broker step is deliberately a manual MIS ticket: it has no Zerodha or
+Market-data and news reads use public endpoints without API keys. The Time
+Machine checks complete five-minute intervals against the configured exchange
+calendar, reports missing and late-session coverage, and shortens its replay
+cutoff if fewer than 20 prior sessions support a later close. It never fills
+missing candles. Yahoo's delay status is shown as unknown when the response
+does not provide explicit delay metadata; the age of a candle is not evidence
+of real-time delivery. For a manually maintained source, the Time Machine can
+read `--offline FILE.csv` or, when explicitly enabled, try `--fallback-csv
+FILE.csv` after Yahoo fails. CSV columns are
+`symbol,timestamp,open,high,low,close,volume`; timestamps must be ISO and on
+the five-minute grid. Naive timestamps use the configured market timezone;
+offset timestamps are converted to UTC. The symbol, prices, OHLC ranges,
+volume and duplicate timestamps are validated. The CSV's provenance is
+included in the Time Machine result.
+
+For India, the broker step is deliberately a manual MIS ticket: it has no Zerodha or
 Upstox API connection and cannot transmit an order. Risk must pass the exact
 proposal and the user must explicitly approve ticket generation; the user
 then decides whether to enter it manually. The US Alpaca connector is
@@ -242,8 +256,11 @@ wash sales likely. Nothing here is tax advice.
 ## Known limitations
 
 - Yahoo Finance data and RSS feeds are unofficial, may lag, rate-limit, or
-  have no items for a particular symbol. India 5-minute history is currently
-  capped at 15:15 for Time Machine calculations.
+  have no items for a particular symbol. Time Machine data delay is unknown
+  unless the provider explicitly supplies delay metadata; its replay cutoff
+  is based on the latest complete five-minute history supported by at least
+  20 sessions and can end before the exchange close. A local CSV is user
+  supplied and is not certified for accuracy or timeliness.
 - Indian exchange holidays are bundled for 2026 only. For unsupported years,
   session checks fail closed; add future dates from official NSE/BSE notices.
 - The bundled US exchange holiday calendar is verified through 2028; later

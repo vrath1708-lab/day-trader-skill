@@ -17,9 +17,10 @@ session in the data.
 
 How the replays work (the reel's sim.py, same algorithm, same random draws):
   1. Fetch Yahoo's available 5-minute history (range=60d interval=5m; one
-     request). Keep only FULL sessions before the plan's date: bars per session
-     come from the configured market's open and available history close,
-     so half days, gaps and today are left out.
+     request). Keep only exchange-calendar sessions with every expected slot
+     through the selected replay cutoff; half days, gaps, duplicate candles,
+     and today are left out. Select the latest cutoff supported by at least
+     20 complete prior sessions, without synthesizing missing candles.
   2. The pool: for every five-minute slot after the open, each past session's bar as
      ratios to the previous bar's close: (open, high, low, close) / prev close.
   3. One replay starts at the entry price and walks the rest of the session.
@@ -55,13 +56,16 @@ Below it: a note when more than 40 % of the replays hit neither (the price at
 5-minute bars only: Yahoo keeps 60 days of 5-min bars but only about 7 days of
 1-min bars, too few sessions for a fair pool. The run refuses with a plain
 message when there are fewer than 20 full sessions or the entry bar is not in
-the data. Same plan, same data and same --seed give the same numbers on any
-machine. A simulation built from the stock's own recent bars is not a
+the data. Provider delay is reported only when Yahoo explicitly supplies its
+delay field; bar age is not proof of real-time or delayed delivery. Same plan,
+same data and same --seed give the same numbers on any machine. A simulation built from the stock's own recent bars is not a
 prediction: earnings, news and halts can do what the last 60 days never did.
 
 Data: https://query2.finance.yahoo.com/v8/finance/chart/<T>?range=60d&interval=5m
 (unofficial and free, can lag; falls back to query1 on 429 or 5xx).
---offline FILE reads a saved chart JSON (.json or .json.gz) instead.
+--offline FILE reads a saved chart JSON (.json or .json.gz) or a validated
+user-supplied CSV instead; --fallback-csv FILE opts into that CSV only if
+Yahoo fails.
 Times are configured market-local wall-clock; --now "2026-10-19 10:15" pins the clock.
 """
 
@@ -87,6 +91,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_data
 import market_costs
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
@@ -314,38 +319,84 @@ def parse_bars(result, now_utc):
     where now is the earlier of --now and the data's own regularMarketTime), and
     bars outside the configured market session."""
     meta = result.get("meta") or {}
+    profile = market_config.current()
+    exchange_timezone = meta.get("exchangeTimezoneName")
+    if exchange_timezone and exchange_timezone != profile["timezone"]:
+        raise TMError("the data timezone is %s but %s uses %s"
+                      % (exchange_timezone, profile["exchange_name"], profile["timezone"]))
     stamps = result.get("timestamp") or []
     q = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
     cols = [q.get(k) or [] for k in ("open", "high", "low", "close", "volume")]
     as_of = now_utc
+    if as_of.tzinfo is not None:
+        as_of = as_of.astimezone(datetime.timezone.utc).replace(tzinfo=None)
     rmt = meta.get("regularMarketTime")
-    if isinstance(rmt, (int, float)) and utc_of(rmt) < as_of:
+    if (isinstance(rmt, (int, float)) and not isinstance(rmt, bool) and math.isfinite(rmt)
+            and utc_of(rmt) < as_of):
         as_of = utc_of(rmt)
-    dropped = {"no_price": 0, "off_grid": 0, "not_complete": 0, "outside_hours": 0}
+    dropped = {"no_price": 0, "off_grid": 0, "not_complete": 0, "outside_hours": 0,
+               "invalid_timestamp": 0, "invalid_ohlc": 0, "invalid_volume": 0,
+               "duplicate_timestamp": 0}
     bars = {}
     for i, ts in enumerate(stamps):
         o, h, l, c, v = [col[i] if i < len(col) else None for col in cols]
         if ts is None:
             dropped["no_price"] += 1
             continue
-        ts = int(ts)
+        try:
+            if isinstance(ts, bool) or (isinstance(ts, float) and not ts.is_integer()):
+                raise ValueError("timestamp is not a whole number")
+            ts = int(ts)
+        except (TypeError, ValueError, OverflowError):
+            dropped["invalid_timestamp"] += 1
+            continue
         if ts % INTERVAL:
             dropped["off_grid"] += 1
             continue
         start = utc_of(ts)
         local = to_eastern(start)
-        mins = local.hour * 60 + local.minute - OPEN_MIN
-        if mins < 0 or mins >= SESSION_BARS * 5:
+        day_session = market_config.session(local.date(), profile)
+        if profile["market"] == "IN" and not market_config.calendar_known(local.date(), profile):
+            raise TMError(market_config.calendar_note(local.date(), profile))
+        if day_session is None:
+            dropped["outside_hours"] += 1
+            continue
+        session_open, session_close = day_session
+        open_min = session_open.hour * 60 + session_open.minute
+        close_min = session_close.hour * 60 + session_close.minute
+        mins = local.hour * 60 + local.minute - open_min
+        if mins < 0 or mins >= close_min - open_min:
             dropped["outside_hours"] += 1
             continue
         if None in (o, h, l, c):
             dropped["no_price"] += 1
             continue
+        try:
+            o, h, l, c = float(o), float(h), float(l), float(c)
+        except (TypeError, ValueError, OverflowError):
+            dropped["invalid_ohlc"] += 1
+            continue
+        if (not all(math.isfinite(x) for x in (o, h, l, c)) or
+                min(o, h, l, c) <= 0 or h < max(o, l, c) or l > min(o, h, c)):
+            dropped["invalid_ohlc"] += 1
+            continue
+        try:
+            volume = float(v or 0)
+        except (TypeError, ValueError, OverflowError):
+            dropped["invalid_volume"] += 1
+            continue
+        if not math.isfinite(volume) or volume < 0:
+            dropped["invalid_volume"] += 1
+            continue
         if start + datetime.timedelta(seconds=INTERVAL) > as_of:
             dropped["not_complete"] += 1
             continue
+        if ts in bars:
+            dropped["duplicate_timestamp"] += 1
+            bars[ts]["duplicate_count"] = bars[ts].get("duplicate_count", 0) + 1
+            continue
         bars[ts] = {"date": local.date().isoformat(), "slot": mins // 5, "start": local.strftime("%H:%M"),
-                    "o": o, "h": h, "l": l, "c": c, "v": v or 0}
+                    "o": o, "h": h, "l": l, "c": c, "v": volume}
     return meta, [bars[t] for t in sorted(bars)], dropped
 
 
@@ -357,15 +408,33 @@ def split_sessions(bars):
     return days
 
 
-def full_sessions(days, before):
-    """Full configured-history sessions before the plan's date, oldest first."""
+def full_sessions(days, before, session_bars=None):
+    """Calendar-complete, gap-free sessions before the plan's date, oldest first."""
+    required_bars = SESSION_BARS if session_bars is None else int(session_bars)
+    profile = market_config.current()
     full, short = [], []
     for d in sorted(days):
         if d >= before:
             continue
         s = days[d]
-        if len(s) == SESSION_BARS:
-            full.append((d, [s[i] for i in range(SESSION_BARS)]))
+        day = datetime.date.fromisoformat(d)
+        if profile["market"] == "IN" and not market_config.calendar_known(day, profile):
+            raise TMError(market_config.calendar_note(day, profile))
+        scheduled = market_config.session(day, profile)
+        if scheduled is None:
+            continue
+        opening, closing = scheduled
+        open_min = opening.hour * 60 + opening.minute
+        scheduled_bars = (closing.hour * 60 + closing.minute - open_min) // 5
+        configured_close = market_config.parse_time(
+            profile.get("history_close_time", profile["close_time"]))
+        available_close = min(closing, configured_close)
+        available_bars = (available_close.hour * 60 + available_close.minute - open_min) // 5
+        expected_bars = min(scheduled_bars, available_bars)
+        complete = (expected_bars >= required_bars and
+                    all(i in s and not s[i].get("duplicate_count") for i in range(required_bars)))
+        if complete:
+            full.append((d, [s[i] for i in range(required_bars)]))
         else:
             short.append({"date": d, "bars": len(s)})
     return full, short
@@ -373,11 +442,182 @@ def full_sessions(days, before):
 
 # ---------------------------------------------------------------- the simulation (sim.py)
 
-def build_pool(sessions):
+def select_history(days, before, minimum_bars):
+    """Choose the latest cutoff supported by at least MIN_SESSIONS complete days."""
+    best_sessions, best_short = [], []
+    for count in range(SESSION_BARS, max(0, minimum_bars - 1), -1):
+        sessions, short = full_sessions(days, before, count)
+        if len(sessions) >= MIN_SESSIONS:
+            return count, sessions, short
+        if len(sessions) > len(best_sessions):
+            best_sessions, best_short = sessions, short
+    return None, best_sessions, best_short
+
+
+def _slot_intervals(slots, opening_min):
+    intervals = []
+    ordered = sorted(slots)
+    if not ordered:
+        return intervals
+    start = previous = ordered[0]
+    for slot in ordered[1:]:
+        if slot != previous + 1:
+            intervals.append({"from": clock24(opening_min + start * 5),
+                              "to": clock24(opening_min + (previous + 1) * 5)})
+            start = slot
+        previous = slot
+    intervals.append({"from": clock24(opening_min + start * 5),
+                      "to": clock24(opening_min + (previous + 1) * 5)})
+    return intervals
+
+
+def _effective_asof(meta, now_utc):
+    asof = now_utc
+    if asof.tzinfo is not None:
+        asof = asof.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    reported = meta.get("regularMarketTime")
+    if isinstance(reported, (int, float)) and math.isfinite(reported):
+        provider_time = utc_of(reported)
+        if provider_time < asof:
+            asof = provider_time
+    return asof
+
+
+def data_quality(meta, bars, dropped, plan_date, now_utc, cutoff_bars, provider_metadata=None):
+    """Report candle coverage without treating absent bars as valid or fabricated."""
+    profile = market_config.current()
+    days = split_sessions(bars)
+    asof = _effective_asof(meta, now_utc)
+    asof_local = to_eastern(asof)
+    first = min(days) if days else None
+    last_seen = max(days) if days else None
+    last_day = min(max(last_seen, plan_date), asof_local.date().isoformat()) if last_seen else None
+    sessions = []
+    day = datetime.date.fromisoformat(first) if first else None
+    end_day = datetime.date.fromisoformat(last_day) if last_day else None
+    while day and end_day and day <= end_day:
+        schedule = market_config.session(day, profile)
+        if profile["market"] == "IN" and not market_config.calendar_known(day, profile):
+            raise TMError(market_config.calendar_note(day, profile))
+        if schedule:
+            opening, closing = schedule
+            open_min = opening.hour * 60 + opening.minute
+            close_min = closing.hour * 60 + closing.minute
+            expected = (close_min - open_min) // 5
+            if day < asof_local.date():
+                elapsed = expected
+            elif day == asof_local.date():
+                elapsed = min(expected, max(0, int((asof_local.hour * 60 + asof_local.minute - open_min) // 5)))
+            else:
+                elapsed = 0
+            observed = days.get(day.isoformat(), {})
+            present = {slot for slot in observed if 0 <= slot < expected}
+            missing = [slot for slot in range(elapsed) if slot not in present]
+            duplicates = sum(int(bar.get("duplicate_count", 0)) for bar in observed.values())
+            duplicate_slots = {slot for slot, bar in observed.items()
+                                if bar.get("duplicate_count") and 0 <= slot < expected}
+            selected_cutoff_complete = (
+                day.isoformat() < plan_date and expected >= cutoff_bars and
+                all(slot in present and not observed[slot].get("duplicate_count")
+                    for slot in range(cutoff_bars))
+            )
+            complete = elapsed == expected and not missing and not duplicates
+            if missing or duplicates:
+                status = "incomplete"
+            elif complete:
+                status = "complete"
+            else:
+                status = "in_progress"
+            configured_window = max(0, int(profile.get("flatten_minutes_before_close", 0)))
+            late_start = max(open_min, close_min - configured_window)
+            first_late = int(math.ceil((late_start - open_min) / 5.0))
+            late_slots = list(range(first_late, expected))
+            late_missing = [slot for slot in late_slots if slot < elapsed and slot not in present]
+            late_duplicates = [slot for slot in late_slots if slot < elapsed and slot in duplicate_slots]
+            if not late_slots:
+                late_status = "not_configured"
+            elif late_missing or late_duplicates:
+                late_status = "incomplete"
+            elif elapsed <= first_late:
+                late_status = "not_reached"
+            elif elapsed < expected:
+                late_status = "in_progress"
+            else:
+                late_status = "complete"
+            sessions.append({
+                "date": day.isoformat(),
+                "status": status,
+                "expected_bars": expected,
+                "elapsed_bars": elapsed,
+                "observed_bars": len(present),
+                "missing_intervals": _slot_intervals(missing, open_min),
+                "duplicate_timestamps": duplicates,
+                "duplicate_intervals": _slot_intervals(duplicate_slots, open_min),
+                "selected_cutoff_complete": selected_cutoff_complete,
+                "late_window": {
+                    "from": clock24(open_min + first_late * 5),
+                    "to": clock24(close_min),
+                    "status": late_status,
+                    "missing_intervals": _slot_intervals(late_missing, open_min),
+                    "duplicate_intervals": _slot_intervals(late_duplicates, open_min),
+                },
+            })
+        day += datetime.timedelta(days=1)
+
+    before_plan = [row for row in sessions if row["date"] < plan_date]
+    late_evaluated = [row for row in before_plan if row["late_window"]["status"] != "not_configured"]
+    delay = meta.get("exchangeDataDelayedBy")
+    if isinstance(delay, (int, float)) and not isinstance(delay, bool) and math.isfinite(delay) and delay >= 0:
+        delay_status = "reported_delayed" if delay > 0 else "provider_reports_zero_delay"
+        delay_seconds = int(delay)
+    else:
+        delay_status = "unknown"
+        delay_seconds = None
+    latest = bars[-1] if bars else None
+    latest_age = None
+    if latest:
+        latest_local = datetime.datetime.combine(
+            datetime.date.fromisoformat(latest["date"]),
+            datetime.time(int(latest["start"][:2]), int(latest["start"][3:])),
+        ) + datetime.timedelta(minutes=5)
+        latest_utc = market_config.to_utc(latest_local, profile)
+        latest_age = max(0, int((asof - latest_utc).total_seconds()))
+    history_close = market_config.parse_time(
+        profile.get("history_close_time", profile["close_time"]))
+    cutoff_minutes = (market_config.parse_time(profile["open_time"]).hour * 60 +
+                      market_config.parse_time(profile["open_time"]).minute + cutoff_bars * 5)
+    return {
+        "provider": dict(provider_metadata or {}),
+        "provider_delay": {
+            "status": delay_status,
+            "reported_seconds": delay_seconds,
+            "latest_completed_bar_age_seconds": latest_age,
+            "meaning": "bar age is not proof of real-time or delayed delivery",
+        },
+        "timezone_basis": meta.get("exchangeTimezoneName") or profile["timezone"],
+        "configured_history_limit": history_close.strftime("%H:%M"),
+        "selected_cutoff": clock24(cutoff_minutes),
+        "sessions": sessions,
+        "summary": {
+            "complete_sessions_before_plan": sum(1 for row in before_plan if row["status"] == "complete"),
+            "incomplete_sessions_before_plan": sum(1 for row in before_plan if row["status"] == "incomplete"),
+            "selected_cutoff_complete_sessions": sum(
+                1 for row in before_plan if row["selected_cutoff_complete"]),
+            "late_window_complete_before_plan": sum(
+                1 for row in late_evaluated if row["late_window"]["status"] == "complete"),
+            "late_window_sessions_before_plan": len(late_evaluated),
+            "duplicate_timestamps": sum(row["duplicate_timestamps"] for row in sessions),
+            "dropped": dict(dropped),
+        },
+    }
+
+
+def build_pool(sessions, session_bars=None):
     """pool[i] = every past session's bar i as (o, h, l, c) / bar i-1's close, in date order."""
-    pool = [[] for _ in range(SESSION_BARS)]
+    count = SESSION_BARS if session_bars is None else int(session_bars)
+    pool = [[] for _ in range(count)]
     for _, D in sessions:
-        for i in range(1, SESSION_BARS):
+        for i in range(1, count):
             pc = D[i - 1]["c"]
             pool[i].append((D[i]["o"] / pc, D[i]["h"] / pc, D[i]["l"] / pc, D[i]["c"] / pc))
     return pool
@@ -388,14 +628,15 @@ def pct(a, q):
 
 
 def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy",
-             cost_model=None, quantity=1):
+             cost_model=None, quantity=1, session_bars=None):
     """Monte Carlo replays of bars k+1..last. Same draws and order as the reel's sim.py."""
     long = side == "buy"
+    count = len(pool) if session_bars is None else int(session_bars)
     risk = (entry - stop) if long else (stop - entry)
     r_target = round(((target - entry) if long else (entry - target)) / risk, 4)
 
     def slot(rng, i):
-        return i if window == 0 else min(SESSION_BARS - 1, max(1, i + rng.randint(-window, window)))
+        return i if window == 0 else min(count - 1, max(1, i + rng.randint(-window, window)))
 
     rng = random.Random(seed)
     choice = rng.choice
@@ -766,7 +1007,8 @@ def verdict_notes(mc):
     return notes
 
 
-def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo"):
+def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
+                 provider_metadata=None):
     """Chart JSON text + a normalized plan -> the timemachine.json document."""
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
@@ -783,22 +1025,19 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("the data has %s bars; the time machine needs 5-minute bars" % gran)
     if not bars:
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
-    k = plan["entry_bar"]
     profile = market_config.current()
-    early = plan["date"] in NYSE_EARLY_CLOSE
-    end_min = min(EARLY_MIN if early else CLOSE_MIN, HISTORY_CLOSE_MIN)
-    if until is None and profile["market"] == "IN":
-        configured_until = plan.get("flat_by") or profile["flat_by"]
-        until_min = min(end_min, parse_clock(configured_until, "flat_by"))
-    else:
-        until_min = end_min if until is None else parse_clock(until, "--until")
-    if (until_min - OPEN_MIN) % 5 or until_min > end_min:
-        raise TMError("--until must be on the 5-minute grid and no later than %s%s"
-                      % (clock12(end_min), " (an early close)" if early else ""))
-    last = (until_min - OPEN_MIN) // 5 - 1
-    if last <= k:
-        raise TMError("--until %s leaves nothing to replay after the %s entry" % (clock12(until_min),
-                                                                             plan["entry_time"]))
+    plan_day = datetime.date.fromisoformat(plan["date"])
+    if profile["market"] == "IN" and not market_config.calendar_known(plan_day, profile):
+        raise TMError(market_config.calendar_note(plan_day, profile))
+    scheduled = market_config.session(plan_day, profile)
+    if scheduled is None:
+        raise TMError("%s is not a scheduled %s trading session"
+                      % (plan["date"], profile["exchange_name"]))
+    session_open, session_close = scheduled
+    session_open_min = session_open.hour * 60 + session_open.minute
+    session_close_min = session_close.hour * 60 + session_close.minute
+    early = session_close < market_config.parse_time(profile["close_time"])
+    k = plan["entry_bar"]
     days = split_sessions(bars)
     entry_day = days.get(plan["date"], {})
     if k not in entry_day:
@@ -807,28 +1046,49 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("the entry is not in the data: no complete %s bar (closing %s) on %s for %s (%s)"
                       % (clock24(OPEN_MIN + 5 * k), plan["entry_time"], plan["date"], sym, reason))
     eb = entry_day[k]
+    if eb.get("duplicate_count"):
+        raise TMError("the plan's entry bar has duplicate timestamps; verify the data before replaying")
     warn = []
-    profile = market_config.current()
-    market_close = market_config.parse_time(profile["close_time"])
-    history_close = market_config.parse_time(
-        profile.get("history_close_time", profile["close_time"]))
-    if history_close < market_close:
-        warn.append("Yahoo 5-minute history is only available through %s; %s closes at %s, so this replay "
-                    "does not cover the final part of the session."
-                    % (history_close.strftime("%H:%M"), profile["exchange_name"],
-                       market_close.strftime("%H:%M")))
     if not eb["l"] - 0.01 <= plan["entry"] <= eb["h"] + 0.01:
         warn.append("the plan's entry %.2f is outside that bar's range %.2f to %.2f"
                     % (plan["entry"], eb["l"], eb["h"]))
-    sessions, short = full_sessions(days, plan["date"])
-    if len(sessions) < MIN_SESSIONS:
+    or_bars = plan["opening_range"]["minutes"] // 5
+    minimum_bars = max(k + 2, or_bars + 1)
+    cutoff_bars, sessions, short = select_history(days, plan["date"], minimum_bars)
+    if cutoff_bars is None:
         raise TMError("only %d full session(s) of %s before %s in the data; the time machine needs at least %d"
                       % (len(sessions), sym, plan["date"], MIN_SESSIONS))
-    pool = build_pool(sessions)
+    cutoff_min = OPEN_MIN + cutoff_bars * 5
+    end_min = min(session_close_min, cutoff_min)
+    if until is None and profile["market"] == "IN":
+        configured_until = plan.get("flat_by") or profile["flat_by"]
+        until_min = min(end_min, parse_clock(configured_until, "flat_by"))
+    else:
+        until_min = end_min if until is None else parse_clock(until, "--until")
+    if (until_min - session_open_min) % 5 or until_min > end_min:
+        raise TMError("--until must be on the 5-minute grid and no later than %s%s"
+                      % (clock12(end_min), " (an early close)" if early else ""))
+    last = (until_min - session_open_min) // 5 - 1
+    if last <= k:
+        raise TMError("--until %s leaves nothing to replay after the %s entry" % (clock12(until_min),
+                                                                             plan["entry_time"]))
+    if cutoff_min < market_config.parse_time(profile.get("history_close_time", profile["close_time"])).hour * 60 + \
+            market_config.parse_time(profile.get("history_close_time", profile["close_time"])).minute:
+        warn.append("Only complete 5-minute history through %s is supported by at least %d prior sessions."
+                    % (clock12(cutoff_min), MIN_SESSIONS))
+    if cutoff_min < market_config.parse_time(profile["close_time"]).hour * 60 + \
+            market_config.parse_time(profile["close_time"]).minute:
+        warn.append("The replay does not cover the final part of the %s session, which closes at %s."
+                    % (profile["exchange_name"], profile["close_time"]))
+    delay_value = meta.get("exchangeDataDelayedBy")
+    if (not isinstance(delay_value, (int, float)) or isinstance(delay_value, bool) or
+            not math.isfinite(delay_value) or delay_value < 0):
+        warn.append("The provider did not report exchangeDataDelayedBy; data-delay status is unknown.")
+    pool = build_pool(sessions, cutoff_bars)
     cost_model = profile.get("cost_model") if profile.get("market") == "IN" else None
     quantity = plan.get("qty") or 1
     mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window,
-                  plan["side"], cost_model, quantity)
+                  plan["side"], cost_model, quantity, cutoff_bars)
     mc = dict(mc, until=clock24(until_min), pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0],
               band_times=[clock24(OPEN_MIN + 5 * (j + 1)) for j in range(k, last + 1)])
@@ -850,16 +1110,24 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
             warn.append("Net P&L uses a 1-share example because the plan has no quantity; "
                         "pass --qty or set qty in the plan for position-level estimates.")
     last_bar = bars[-1]
+    quality = data_quality(meta, bars, dropped, plan["date"], now_utc, cutoff_bars, provider_metadata)
+    if (provider_metadata or {}).get("fallback_used"):
+        attempts = (provider_metadata or {}).get("fallback_attempts") or []
+        warn.append("Used the explicitly configured local data fallback after provider failure: %s"
+                    % "; ".join(attempts))
     doc = {
         "created_by": "trader-timemachine",
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source,
         "data": {"symbol": msym or sym, "interval": "5m", "range": "60d",
-                 "history_cutoff": clock24(HISTORY_CLOSE_MIN),
+                 "history_cutoff": clock24(cutoff_min),
                  "market_close": profile["close_time"],
                  "last_bar": "%s %s %s" % (
                      last_bar["date"], last_bar["start"],
                      market_config.current()["timezone_label"]),
+                 "provider": (provider_metadata or {}).get("provider", source),
+                 "provider_metadata": dict(provider_metadata or {}),
+                 "quality": quality,
                  "dropped": dropped, "short_sessions_left_out": short},
         "plan": plan_out,
         "mc": mc,
@@ -895,6 +1163,20 @@ def report(doc):
         % ("{:,}".format(m["replays"]), p["entry_time"], until, m["bars_left"], m["seed"]),
         "Each bar is drawn whole from %s's own 5-min bars at the same time of day (+-%d bars) over its last "
         "%d full sessions (%s to %s)." % (p["symbol"], m["window"], m["pool_sessions"], m["pool_from"], m["pool_to"]),
+        "Market data: provider %s; delay %s; replay cutoff %s; late-window coverage %d/%d prior sessions."
+        % (doc["data"].get("provider", doc.get("source", "unknown")),
+           doc["data"]["quality"]["provider_delay"]["status"],
+           doc["data"]["history_cutoff"],
+           doc["data"]["quality"]["summary"]["late_window_complete_before_plan"],
+           doc["data"]["quality"]["summary"]["late_window_sessions_before_plan"]),
+        "Data quality: %d sessions complete through the selected cutoff, %d complete through the exchange close, "
+        "%d incomplete, %d duplicate timestamps; %d invalid OHLCV bars dropped."
+        % (doc["data"]["quality"]["summary"]["selected_cutoff_complete_sessions"],
+           doc["data"]["quality"]["summary"]["complete_sessions_before_plan"],
+           doc["data"]["quality"]["summary"]["incomplete_sessions_before_plan"],
+           doc["data"]["quality"]["summary"]["duplicate_timestamps"],
+           sum(doc["data"]["dropped"].get(name, 0)
+               for name in ("invalid_timestamp", "invalid_ohlc", "invalid_volume"))),
         "",
         "  target first   %s" % pc(m["p_target"]),
         "  stop first     %s" % pc(m["p_stop"]),
@@ -1004,14 +1286,57 @@ def _write(path, doc):
         fh.write("\n")
 
 
+class YahooChartProvider:
+    name = "yahoo"
+
+    def fetch(self, symbol):
+        try:
+            text = fetch_chart(symbol)
+            result = chart_result(text, symbol)
+        except TMError as exc:
+            raise market_data.ProviderError(str(exc))
+        meta = result.get("meta") or {}
+        return market_data.ProviderResult(
+            self.name, text, {
+                "provider": self.name,
+                "symbol": meta.get("symbol"),
+                "interval": meta.get("dataGranularity"),
+                "exchange_timezone": meta.get("exchangeTimezoneName"),
+                "exchange_delay_seconds": meta.get("exchangeDataDelayedBy"),
+                "fallback_used": False,
+            },
+        )
+
+
 def compute(a):
     now = parse_now(a.now)
     plan = load_plan(a, now)
     if a.offline:
-        text, source = read_offline(a.offline, plan["symbol"]), "offline"
+        if a.fallback_csv:
+            raise TMError("--fallback-csv cannot be combined with --offline")
+        if a.offline.lower().endswith(".csv"):
+            result = market_data.LocalCSVProvider(a.offline).fetch(plan["symbol"])
+            metadata = result.metadata
+        else:
+            text = read_offline(a.offline, plan["symbol"])
+            result = market_data.ProviderResult(
+                "offline_yahoo_chart_json", text,
+                {"provider": "offline_yahoo_chart_json", "fallback_used": False,
+                 "file": os.path.basename(a.offline)},
+            )
+            metadata = result.metadata
+        source = "offline"
     else:
-        text, source = fetch_chart(plan["symbol"]), "yahoo"
-    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source)
+        providers = [YahooChartProvider()]
+        if a.fallback_csv:
+            providers.append(market_data.LocalCSVProvider(a.fallback_csv))
+        try:
+            result = market_data.ProviderChain(providers).fetch(plan["symbol"])
+        except market_data.ProviderError as exc:
+            raise TMError(str(exc))
+        metadata = result.metadata
+        source = result.provider
+    return time_machine(result.text, plan, now, a.replays, a.seed, a.window, a.until, source, metadata)
 
 
 def cmd_run(a):
@@ -1068,7 +1393,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p.add_argument("--seed", type=int, default=19)
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
         p.add_argument("--until", help="end each replay at this time (India defaults to configured flat_by)")
-        p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
+        p.add_argument("--offline", metavar="FILE", help="saved Yahoo chart JSON or validated OHLCV CSV, no network")
+        p.add_argument("--fallback-csv", metavar="FILE", help="try a validated local OHLCV CSV if Yahoo fails")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" market local, or ISO with Z)')
 
     p = sub.add_parser("run", help="replay the plan: 10,000 simulated sessions plus the history")

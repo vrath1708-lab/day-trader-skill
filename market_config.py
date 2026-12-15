@@ -92,7 +92,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "exchange": "NSE",
         "open_time": "09:15",
         "close_time": "15:30",
-        "history_close_time": "15:15",
+        "history_close_time": "15:30",
         "early_close_time": "15:30",
         "currency": "INR",
         "symbol_suffix": ".NS",

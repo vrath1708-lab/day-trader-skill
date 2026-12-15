@@ -18,7 +18,7 @@ class MarketProfiles(unittest.TestCase):
         self.assertEqual((cfg["timezone"], cfg["open_time"], cfg["close_time"]),
                          ("Asia/Kolkata", "09:15", "15:30"))
         self.assertEqual(cfg["exchange"], "NSE")
-        self.assertEqual(cfg["history_close_time"], "15:15")
+        self.assertEqual(cfg["history_close_time"], "15:30")
         self.assertEqual((cfg["currency"], cfg["symbol_suffix"]), ("INR", ".NS"))
         self.assertEqual(market_config.base_symbol("RELIANCE.NS", cfg), "RELIANCE")
         with self.assertRaises(market_config.MarketConfigError):
@@ -115,7 +115,7 @@ class MarketProfiles(unittest.TestCase):
             cfg = timemachine.configure_market({"market": "IN"})
             self.assertEqual((timemachine.OPEN_MIN, timemachine.CLOSE_MIN,
                               timemachine.HISTORY_CLOSE_MIN, timemachine.SESSION_BARS),
-                             (555, 930, 915, 72))
+                             (555, 930, 930, 75))
             self.assertEqual(timemachine._until12({}), "3:15 PM")
             self.assertEqual(timemachine.parse_now("2026-10-19 09:15"),
                              datetime.datetime(2026, 10, 19, 3, 45))
@@ -128,7 +128,7 @@ class MarketProfiles(unittest.TestCase):
         finally:
             timemachine.configure_market({"market": "US"})
 
-    def test_time_machine_trims_unavailable_nse_close_bars(self):
+    def test_time_machine_accepts_available_nse_close_bars(self):
         try:
             timemachine.configure_market({"market": "IN"})
             start = datetime.datetime(2026, 10, 19, 9, 15)
@@ -144,9 +144,9 @@ class MarketProfiles(unittest.TestCase):
                                                 "volume": [1] * 75}]}}
             now = datetime.datetime(2026, 10, 19, 10, 0)
             _, bars, dropped = timemachine.parse_bars(series, now)
-            self.assertEqual(len(bars), 72)
-            self.assertEqual(bars[-1]["start"], "15:10")
-            self.assertEqual(dropped["outside_hours"], 3)
+            self.assertEqual(len(bars), 75)
+            self.assertEqual(bars[-1]["start"], "15:25")
+            self.assertEqual(dropped["outside_hours"], 0)
         finally:
             timemachine.configure_market({"market": "US"})
 
@@ -180,7 +180,7 @@ class MarketProfiles(unittest.TestCase):
         self.assertEqual(market_config.format_money(123456.78, cfg, decimals=0), "INR 1,23,457")
         try:
             timemachine.configure_market(dict(cfg))
-            self.assertEqual(timemachine._until12({}), "3:15 PM")
+            self.assertEqual(timemachine._until12({}), "3:20 PM")
         finally:
             timemachine.configure_market({"market": "US"})
 
