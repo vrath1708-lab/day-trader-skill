@@ -876,6 +876,63 @@ def performance_metrics(trades):
     return result
 
 
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_MIN_TRADES = 10
+
+
+def _percentile(sorted_values, q):
+    """Nearest-rank percentile of an already sorted list."""
+    return sorted_values[int(round(q * (len(sorted_values) - 1)))]
+
+
+def trade_bootstrap(rs, seed=19, resamples=BOOTSTRAP_RESAMPLES, block=None):
+    """Circular block bootstrap of a chronological R sequence.
+
+    Each resample stitches randomly started blocks of consecutive trades (wrapping
+    at the end) until it has as many trades as the history, so short runs of
+    dependent outcomes stay together. The block length defaults to the cube root
+    of the trade count, a common rule of thumb; it is not tuned to the data.
+    """
+    rs = [float(r) for r in rs]
+    count = len(rs)
+    if count < BOOTSTRAP_MIN_TRADES:
+        return {"available": False,
+                "reason": "needs at least %d trades; history has %d" % (BOOTSTRAP_MIN_TRADES, count)}
+    block = block or max(1, int(round(count ** (1.0 / 3.0))))
+    rng = random.Random(seed)
+    totals, drawdowns = [], []
+    for _ in range(resamples):
+        sample = []
+        while len(sample) < count:
+            start = rng.randrange(count)
+            sample.extend(rs[(start + offset) % count] for offset in range(block))
+        sample = sample[:count]
+        totals.append(sum(sample))
+        drawdowns.append(_drawdown(sample, [None] * count)[0])
+    totals.sort()
+    drawdowns.sort()
+    return {
+        "available": True,
+        "method": "circular block bootstrap of the chronological trade R sequence",
+        "resamples": resamples,
+        "block_length": block,
+        "seed": seed,
+        "trades_per_resample": count,
+        "total_r": {"p05": round(_percentile(totals, 0.05), 3),
+                    "p50": round(_percentile(totals, 0.5), 3),
+                    "p95": round(_percentile(totals, 0.95), 3)},
+        "max_drawdown_r": {"p50": round(_percentile(drawdowns, 0.5), 3),
+                           "p95": round(_percentile(drawdowns, 0.95), 3)},
+        "share_total_r_below_zero": round(sum(1 for t in totals if t < 0) / float(resamples), 4),
+        "assumptions": [
+            "Resamples only the trades this history produced; it cannot create conditions the "
+            "sample never saw.",
+            "Block length is the rounded cube root of the trade count, not fitted to the data.",
+            "Spread across resamples describes sampling uncertainty in this history, not a forecast.",
+        ],
+    }
+
+
 def _session_regimes(sessions, lookback, neutral_band_pct):
     """Classify each session using only closes from earlier complete sessions."""
     prior_closes = []
@@ -1340,6 +1397,9 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
                            "this plan's setup is %r" % plan["setup"]}
+    if history.get("metrics") is not None:
+        history["metrics"]["bootstrap"] = trade_bootstrap(
+            [trade["R"] for trade in history["trades"]], seed)
     if cost_model:
         warn.append("%s costs are estimates; confirm the brokerage schedule with your broker. "
                     "Slippage is set to %.2f bps and is not empirically estimated."
@@ -1479,6 +1539,7 @@ def report(doc):
                 lines.append("Trade metrics (per trade, R units, not annualized):")
                 lines.append("  " + _metrics_line("Full history", h["metrics"]))
                 lines.append("  " + _metrics_line("Later holdout", validation["holdout"]["metrics"]))
+                lines.append("  " + _bootstrap_line(h["metrics"].get("bootstrap")))
                 net = h["metrics"].get("net_pnl")
                 if net:
                     lines.append("  Net P&L metrics (estimated costs): total %s, max drawdown %s, "
@@ -1524,6 +1585,20 @@ def _metrics_line(label, metrics):
                _fmt(metrics["profit_factor_r"], "%.2f"), drawdown,
                _fmt(metrics["sharpe_per_trade"], "%.2f"), _fmt(metrics["sortino_per_trade"], "%.2f"),
                metrics["longest_losing_streak"]))
+
+
+def _bootstrap_line(boot):
+    if not boot:
+        return "Trade bootstrap: not run."
+    if not boot["available"]:
+        return "Trade bootstrap: skipped (%s)." % boot["reason"]
+    return ("Trade bootstrap (%s resamples, blocks of %d trades, seed %d): total %+.2fR to %+.2fR "
+            "(5th-95th percentile, median %+.2fR), max drawdown median %.2fR, 95th percentile %.2fR; "
+            "%.0f%% of resamples end below 0R."
+            % ("{:,}".format(boot["resamples"]), boot["block_length"], boot["seed"],
+               boot["total_r"]["p05"], boot["total_r"]["p95"], boot["total_r"]["p50"],
+               boot["max_drawdown_r"]["p50"], boot["max_drawdown_r"]["p95"],
+               boot["share_total_r_below_zero"] * 100.0))
 
 
 def _validation_line(label, validation):

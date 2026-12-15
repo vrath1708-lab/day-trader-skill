@@ -331,6 +331,55 @@ class PerformanceMetrics(unittest.TestCase):
         self.assertIn("Sharpe", text)
 
 
+class TradeBootstrap(unittest.TestCase):
+    def test_same_seed_same_numbers_and_new_seed_new_draws(self):
+        rs = [1.0, -1.0, -1.0, 2.0, -0.5, 1.0, -1.0, 0.5, -1.0, 2.0, -1.0, 1.0]
+        first, again = tm.trade_bootstrap(rs, seed=7), tm.trade_bootstrap(rs, seed=7)
+        self.assertEqual(first, again)
+        # Large runs of a discrete sequence settle on the same percentiles; a small
+        # run shows that the seed really drives the draws.
+        self.assertNotEqual(tm.trade_bootstrap(rs, seed=7, resamples=15),
+                            tm.trade_bootstrap(rs, seed=8, resamples=15))
+        self.assertTrue(first["available"])
+        self.assertEqual(first["block_length"], 2)       # round(12 ** (1/3)) = 2
+        self.assertEqual((first["resamples"], first["trades_per_resample"]), (2000, 12))
+        low, mid, high = (first["total_r"][key] for key in ("p05", "p50", "p95"))
+        self.assertLessEqual(low, mid)
+        self.assertLessEqual(mid, high)
+        self.assertLessEqual(first["max_drawdown_r"]["p50"], first["max_drawdown_r"]["p95"])
+        self.assertTrue(0 <= first["share_total_r_below_zero"] <= 1)
+
+    def test_constant_sequences_have_no_spread(self):
+        wins = tm.trade_bootstrap([1.0] * 27, seed=3)
+        self.assertEqual(wins["block_length"], 3)
+        self.assertEqual(wins["total_r"], {"p05": 27.0, "p50": 27.0, "p95": 27.0})
+        self.assertEqual(wins["max_drawdown_r"], {"p50": 0.0, "p95": 0.0})
+        self.assertEqual(wins["share_total_r_below_zero"], 0.0)
+        losses = tm.trade_bootstrap([-1.0] * 10, seed=3)
+        self.assertEqual(losses["max_drawdown_r"]["p95"], 10.0)
+        self.assertEqual(losses["share_total_r_below_zero"], 1.0)
+
+    def test_short_histories_are_skipped_with_a_reason(self):
+        result = tm.trade_bootstrap([1.0] * 9)
+        self.assertFalse(result["available"])
+        self.assertIn("at least 10", result["reason"])
+        self.assertEqual(tm._bootstrap_line(result), "Trade bootstrap: skipped (%s)." % result["reason"])
+
+    def test_the_reel_reports_the_bootstrap_with_the_run_seed(self):
+        code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
+                               "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
+                               "--offline", TSLA, "--now", NOW, "--json", "--seed", "11"])
+        self.assertEqual(code, 0, err)
+        boot = json.loads(text)["history"]["metrics"]["bootstrap"]
+        self.assertTrue(boot["available"])
+        self.assertEqual((boot["seed"], boot["trades_per_resample"], boot["block_length"]), (11, 33, 3))
+        code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
+                               "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
+                               "--offline", TSLA, "--now", NOW])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Trade bootstrap (2,000 resamples, blocks of 3 trades, seed 19)", text)
+
+
 class IndiaCosts(unittest.TestCase):
     def test_history_cutoff_uses_the_latest_cutoff_with_twenty_complete_sessions(self):
         old = tm.market_config.current()

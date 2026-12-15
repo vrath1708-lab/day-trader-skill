@@ -154,7 +154,10 @@ intervals assume independent decisive outcomes and do not adjust for serial
 dependence. History trades also get per-trade metrics in R (win rate,
 expectancy, profit factor, maximum drawdown, streaks, and non-annualized
 Sharpe/Sortino) for the full sample, the holdout and each fold, plus net
-money figures when India costs apply. Their lookback, trend-neutral band, holdout fraction, fold count,
+money figures when India costs apply. With at least 10 trades, a seeded
+circular block bootstrap of the trade sequence (2,000 resamples) reports a
+5th-95th percentile range of total R, the median and 95th percentile maximum
+drawdown, and the share of resamples ending below 0R. Their lookback, trend-neutral band, holdout fraction, fold count,
 and confidence level are configurable under `timemachine_validation` in the
 shared config.
 
@@ -459,8 +462,9 @@ wash sales likely. Nothing here is tax advice.
   cap, ROCE, profit growth, margins, promoter holding and pledge are not
   automatically sourced or scored.
 - The Time Machine reports per-trade metrics (profit factor, maximum
-  drawdown, non-annualized Sharpe/Sortino) for its fixed-rule history, but
-  not a ruin probability or block-bootstrap trade-sequence resampling. Its 10,000
+  drawdown, non-annualized Sharpe/Sortino) and a block bootstrap of its
+  fixed-rule trade sequence, but not a ruin probability; the bootstrap only
+  reshuffles trades in the sample and its block length is not fitted. Its 10,000
   bar-path simulations and historical sample are research diagnostics, not
   future success probabilities.
 - Intraday and ORB scores currently use a subset of possible dimensions.

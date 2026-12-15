@@ -131,6 +131,16 @@ errors are recorded in the output.
    A ratio that would divide by zero (no losing trades, fewer than two
    trades) is reported as unavailable, not as infinity. These are
    descriptive figures from a small fixed-rule sample, not forecasts.
+9. **Trade bootstrap.** With at least 10 history trades, the full-history R
+   sequence is resampled 2,000 times with a circular block bootstrap: blocks
+   of consecutive trades (length = rounded cube root of the trade count, not
+   fitted) are stitched together from random starting points until each
+   resample has as many trades as the history. The run's `--seed` drives it.
+   It reports the 5th, 50th and 95th percentile of total R, the median and
+   95th percentile of maximum drawdown, and the share of resamples ending
+   below 0R. This shows how much the result could vary from the order and
+   mix of these same trades; it cannot add market conditions the sample
+   never contained.
 
 **The seed.** The draws come from Python's `random.Random(seed)`, seed 19 by
 default. Same plan, same data, same seed: the same numbers, on any machine.
@@ -244,9 +254,11 @@ uses the configured flatten time and selected complete-history cutoff. See
 - A local CSV provider is only a user-supplied source or explicitly enabled
   fallback. It does not fill missing bars or certify exchange timeliness.
 - The default India holiday calendar falls back to weekdays only.
-- Trade metrics describe the past fixed-rule sample only. There is no
-  block-bootstrap resampling of the trade sequence and no ruin probability,
-  and Sharpe/Sortino are not annualized or adjusted for serial dependence.
+- Trade metrics describe the past fixed-rule sample only. Sharpe/Sortino
+  are not annualized or adjusted for serial dependence. The trade bootstrap
+  only reshuffles trades already in the sample, uses an unfitted block
+  length, and needs at least 10 trades. There is no ruin probability, since
+  that depends on account size and position sizing this tool does not know.
 
 ## Safety
 
