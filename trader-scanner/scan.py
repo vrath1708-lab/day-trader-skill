@@ -92,6 +92,7 @@ from typing import Optional, Sequence
 import market_config
 import market_cache
 import market_indicators
+import trade_scoring
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
@@ -542,9 +543,23 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
         closes = [c for _, c in bars]
         tags, nums = find_setups(closes)
         if tags:
-            hits.append({"symbol": sym, "setups": tags, "price": round(closes[-1], 2),
-                         "close_date": d_last.isoformat(), "rsi": round(nums["rsi"], 1),
-                         "volume": int(vol) if vol is not None else None})
+            components = {
+                "trend_alignment": 100.0 if closes[-1] > nums["ma20"] else 0.0,
+                "market_structure": 100.0 if any(
+                    setup in tags for setup in ("breakout_20d", "bull_flag", "reclaim_ma20")) else None,
+                "momentum": nums["rsi"],
+            }
+            weights = market_config.current()["trade_scoring"]["daily_weights"]
+            score = trade_scoring.score(components, weights)
+            hits.append({
+                "symbol": sym, "setups": tags, "price": round(closes[-1], 2),
+                "close_date": d_last.isoformat(), "rsi": round(nums["rsi"], 1),
+                "volume": int(vol) if vol is not None else None,
+                "score_strategy": "intraday_daily", "score": score["score"],
+                "score_breakdown": score["score_breakdown"],
+                "weights_used": score["weights_used"],
+                "score_interpretation": score["interpretation"],
+            })
     hits.sort(key=lambda h: (-(h["price"] * (h["volume"] or 0)), h["symbol"]))  # most dollars traded first
     last_date = max(dates, key=lambda d: (dates[d], d)) if dates else None
     counts["hits"] = len(hits)
@@ -710,6 +725,20 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         counts["confirmed"] += 1
         h = orb_hit(full, n_range)
         if h:
+            profile = market_config.current()
+            components = {
+                "market_structure": 100.0,
+                "momentum": min(100.0, h["pct_over"] /
+                                profile["trade_scoring"]["orb_breakout_scale_pct"] * 100.0),
+                "data_quality": 100.0,
+            }
+            score = trade_scoring.score(components, profile["trade_scoring"]["orb_weights"])
+            h.update({
+                "score_strategy": "intraday_orb", "score": score["score"],
+                "score_breakdown": score["score_breakdown"],
+                "weights_used": score["weights_used"],
+                "score_interpretation": score["interpretation"],
+            })
             hits.append(dict({"symbol": sym, "setups": ["orb"]}, **h))
     hits.sort(key=lambda x: (x["_t"], x["symbol"]))
     for h in hits:
@@ -953,8 +982,9 @@ def cmd_daily(a):
     else:
         print("No setups.")
     for h in hits[:a.show]:
-        print("  %-6s %10s  RSI %5.1f  %s" % (h["symbol"], money(h["price"]), h["rsi"],
-                                              ", ".join(LABEL[t] for t in h["setups"])))
+        print("  %-6s %10s  RSI %5.1f  score %5.1f  %s" % (
+            h["symbol"], money(h["price"]), h["rsi"], h["score"],
+            ", ".join(LABEL[t] for t in h["setups"])))
     if len(hits) > a.show:
         print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     if not a.no_write:
@@ -1046,8 +1076,9 @@ def cmd_orb(a):
               % (len(hits), ("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
                  else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
         for h in hits[:a.show]:
-            print("  %8s  %-6s %10s  range %s to %s  %+.2f%% over" % (
-                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]), h["pct_over"]))
+            print("  %8s  %-6s %10s  range %s to %s  %+.2f%% over  score %.1f" % (
+                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]),
+                h["pct_over"], h["score"]))
         if len(hits) > a.show:
             print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     else:

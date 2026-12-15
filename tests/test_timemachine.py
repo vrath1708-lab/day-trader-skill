@@ -123,6 +123,12 @@ class Reel(unittest.TestCase):
         first = h["trades"][0]
         self.assertEqual((first["date"], first["entry"], first["stop"], first["target"], first["outcome"]),
                          ("2026-07-28", 307.97, 304.89, 311.05, "target"))
+        self.assertTrue(0 <= first["score"] <= 100)
+        self.assertIn("market_structure", first["score_breakdown"])
+        self.assertEqual(h["walk_forward"]["score_validation"]["method"],
+                         "fixed_score_bands_out_of_sample_only")
+        self.assertTrue(all(band["status"] == "insufficient_sample"
+                            for band in h["walk_forward"]["score_validation"]["bands"]))
 
     def test_the_verdict_says_coin_flip(self):
         self.assertEqual(self.doc["verdict"], "Close to a coin flip: target first 29.4 % vs stop first 25.5 %.")

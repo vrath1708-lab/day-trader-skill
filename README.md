@@ -112,6 +112,18 @@ dependence. Their lookback, trend-neutral band, holdout fraction, fold count,
 and confidence level are configurable under `timemachine_validation` in the
 shared config.
 
+Scanner, swing, and Time Machine also share an explainable 0-100 research
+scorer. Scores are heuristic rankings, not probabilities or trade
+authorizations; Time Machine score-band results use only its chronological
+holdout and require at least 20 trades per band. Optional risk controls
+include weekly logged stop-risk, portfolio drawdown and exposure, sector
+concentration, user-supplied historical correlation, and ATR/gap allowance.
+They are configurable and disabled unless enabled, except gross exposure's
+100% default cap. Correlation requires a user-maintained daily-close CSV;
+drawdown requires a maintained `portfolio.peak_equity`; ATR controls require
+a positive `atr` in the plan. No external service is used to fill these
+inputs.
+
 Swing defaults are in the shared market profile and can be overridden with
 the `swing` object in `trader/config.json`. US uses SPY, NSE uses `^NSEI`, and
 BSE uses `^BSESN` as the default relative-strength benchmark. The swing

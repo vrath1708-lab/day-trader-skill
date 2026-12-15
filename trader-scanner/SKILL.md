@@ -99,6 +99,14 @@ A closing-high breakout fires more often than an intraday-high one (KO on
 Oct 16 broke its 20-day closing high, not its 20-day intraday high). Hits are
 listed most traded first (price times volume).
 
+Each hit also includes a shared 0-100 research score and its component
+breakdown. Daily scores use trend alignment, setup structure and RSI; the
+opening-range scan scores breakout confirmation, extension and bar-data
+quality. The score is a configurable heuristic, not a probability, forecast,
+or trade authorization, and it does not reorder the liquidity-first
+watchlist. Missing components are omitted and the remaining weights are
+renormalized.
+
 ## The opening-range breakout scan (during the session)
 
 The opening range is the first `--or-minutes` (15) of the session: the 9:30,

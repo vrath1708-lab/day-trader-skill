@@ -79,6 +79,9 @@ import market_config
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
     "min_order_usd": 5, "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_trades_per_day": 3,
+    "max_weekly_loss_usd": 0, "max_drawdown_pct": 0, "max_portfolio_exposure_pct": 100,
+    "max_sector_exposure_pct": 0, "max_correlation": 0, "correlation_history_file": "",
+    "correlation_lookback_sessions": 60, "atr_stop_multiple": 0, "gap_risk_atr_multiple": 0,
     "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True,
     "no_entries_before": "09:45", "no_entries_after": "15:30", "flat_by": "15:55",
     "max_open_positions": 0,
@@ -285,6 +288,83 @@ def nse_symbols(profile):
         raise RiskError("cannot read the NSE universe file %s: %s" % (path, exc))
 
 
+def nse_industries(profile):
+    """Industry labels from the same editable universe used to validate NSE symbols."""
+    path = profile.get("universe_file")
+    if not path:
+        return {}
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            return {(row.get("Symbol") or "").strip().upper():
+                    (row.get("Industry") or "").strip()
+                    for row in reader if row.get("Symbol") and row.get("Industry")}
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise RiskError("cannot read NSE universe industries at %s: %s" % (path, exc))
+
+
+def load_price_history(path):
+    """Read user-supplied daily closes (symbol,date,close) for correlation checks."""
+    if not path:
+        return {}
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not {"symbol", "date", "close"}.issubset(set(reader.fieldnames or [])):
+                raise RiskError("correlation history CSV needs symbol,date,close columns")
+            history = {}
+            for row_number, row in enumerate(reader, 2):
+                symbol = str(row.get("symbol") or "").strip().upper()
+                try:
+                    day = datetime.date.fromisoformat(str(row.get("date") or "").strip()).isoformat()
+                    close = float(row.get("close"))
+                except (TypeError, ValueError):
+                    raise RiskError("correlation history row %d has an invalid date or close" % row_number)
+                if not symbol or not math.isfinite(close) or close <= 0:
+                    raise RiskError("correlation history row %d needs a symbol and positive close" % row_number)
+                prices = history.setdefault(symbol, {})
+                if day in prices:
+                    raise RiskError("correlation history has duplicate %s data for %s" % (symbol, day))
+                prices[day] = close
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise RiskError("cannot read correlation history at %s: %s" % (path, exc))
+    return history
+
+
+def return_correlation(history, left, right, lookback=60, as_of=None):
+    """Pearson correlation of close-to-close returns on shared supplied dates."""
+    if not history or left not in history or right not in history:
+        return None
+    dates = sorted(set(history[left]) & set(history[right]))
+    if as_of:
+        dates = [day for day in dates if day <= str(as_of)]
+    dates = dates[-(lookback + 1):]
+    if len(dates) < 21:
+        return None
+    left_returns = [history[left][b] / history[left][a] - 1
+                    for a, b in zip(dates, dates[1:])]
+    right_returns = [history[right][b] / history[right][a] - 1
+                     for a, b in zip(dates, dates[1:])]
+    mean_left = sum(left_returns) / len(left_returns)
+    mean_right = sum(right_returns) / len(right_returns)
+    covariance = sum((a - mean_left) * (b - mean_right)
+                     for a, b in zip(left_returns, right_returns))
+    variance_left = sum((value - mean_left) ** 2 for value in left_returns)
+    variance_right = sum((value - mean_right) ** 2 for value in right_returns)
+    if variance_left <= 0 or variance_right <= 0:
+        return None
+    return covariance / math.sqrt(variance_left * variance_right)
+
+
+def weekly_entries(state, today):
+    """Placed or filled entries in the current market-local ISO week."""
+    day = datetime.date.fromisoformat(today)
+    start = day - datetime.timedelta(days=day.weekday())
+    return [rec for rec in (state or {}).get("orders", [])
+            if rec.get("status") in ("placed", "filled") and rec_is_entry(rec)
+            and start.isoformat() <= rec_day(rec) <= today]
+
+
 def money(x):
     return market_config.format_money(x, trim_zeros=True)
 
@@ -324,7 +404,7 @@ def account(cfg, portfolio, prices):
             values[t] = shares[t] * prices[t]
         else:
             basis = sum(_f(l.get("cost")) or 0 for l in p.get("lots", []))
-            values[t] = basis
+            values[t] = -abs(basis) if shares[t] < 0 else basis
             warnings.append("no price for %s: valued at its cost basis %s" % (t, money(basis)))
     return {"cash": cash, "shares": shares, "values": values}, warnings
 
@@ -373,7 +453,8 @@ def day_trades(state, today):
 
 # ---------------------------------------------------------------- the check
 
-def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None):
+def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
+          price_history=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its New York date is "today"
@@ -394,12 +475,69 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 or open_cap_value < 0):
             raise RiskError("max_open_positions must be a non-negative whole number (0 means unlimited)")
         open_cap = int(open_cap_value)
+    for key in ("max_weekly_loss_usd", "max_drawdown_pct", "max_sector_exposure_pct",
+                "max_correlation", "atr_stop_multiple", "gap_risk_atr_multiple"):
+        value = _f(c.get(key))
+        if value is None or not math.isfinite(value) or value < 0:
+            raise RiskError("%s must be a non-negative finite number" % key)
+        c[key] = value
+    if _f(c["max_drawdown_pct"]) > 100 or _f(c["max_sector_exposure_pct"]) > 100:
+        raise RiskError("max_drawdown_pct and max_sector_exposure_pct must be between 0 and 100")
+    exposure_cap = _f(c.get("max_portfolio_exposure_pct"))
+    if exposure_cap is None or not math.isfinite(exposure_cap) or not 0 <= exposure_cap <= 100:
+        raise RiskError("max_portfolio_exposure_pct must be between 0 and 100")
+    c["max_portfolio_exposure_pct"] = exposure_cap
+    correlation_cap = _f(c.get("max_correlation"))
+    if correlation_cap > 1:
+        raise RiskError("max_correlation must be 0 (disabled) or between 0 and 1")
+    c["max_correlation"] = correlation_cap
+    raw_lookback = c.get("correlation_lookback_sessions")
+    if (isinstance(raw_lookback, bool) or not isinstance(raw_lookback, int)
+            or raw_lookback < 20):
+        raise RiskError("correlation_lookback_sessions must be an integer of at least 20")
+    history_path = c.get("correlation_history_file")
+    if not isinstance(history_path, str):
+        raise RiskError("correlation_history_file must be a string")
+    for key in ("max_weekly_loss_usd",):
+        value = _f(configured_amount(c, key))
+        if value is None or not math.isfinite(value) or value < 0:
+            raise RiskError("%s must be a non-negative finite number" % key)
     allowed_nse_symbols = nse_symbols(profile) if profile["market"] == "IN" else None
+    industry_by_symbol = (nse_industries(profile)
+                          if profile["market"] == "IN" and c["max_sector_exposure_pct"] > 0 else {})
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
     now_utc = now or parse_now(None)
     now_et = to_eastern(now_utc)
     today = today or now_et.date().isoformat()
     acct, top_warn = account(c, portfolio, prices)
+    account_equity = acct["cash"] + sum(acct["values"].values())
+    drawdown_pct = None
+    drawdown_unavailable = False
+    if c["max_drawdown_pct"] > 0:
+        peak_equity = _f((portfolio or {}).get("peak_equity"))
+        if peak_equity is None or not math.isfinite(peak_equity) or peak_equity <= 0:
+            drawdown_unavailable = True
+        else:
+            drawdown_pct = max(0.0, (peak_equity - account_equity) / peak_equity * 100.0)
+    sector_values = {}
+    unknown_sector_value = 0.0
+    if c["max_sector_exposure_pct"] > 0 and isinstance(portfolio, dict):
+        symbol_sectors = {}
+        for position in portfolio.get("positions", []):
+            ticker = str(position.get("ticker") or position.get("symbol") or "").upper()
+            sector = str(position.get("sector") or position.get("industry") or
+                         industry_by_symbol.get(ticker) or "").strip().lower()
+            if ticker in symbol_sectors and symbol_sectors[ticker] != sector:
+                symbol_sectors[ticker] = ""
+            else:
+                symbol_sectors[ticker] = sector
+        for ticker, sector in symbol_sectors.items():
+            value = acct["values"].get(ticker, 0.0)
+            if value:
+                if sector:
+                    sector_values[sector] = sector_values.get(sector, 0.0) + abs(value)
+                else:
+                    unknown_sector_value += abs(value)
     blocked = {str(b).upper() for b in c.get("blocked") or []}
     done_today = placed_today(state, today)
     count_today = len(done_today)
@@ -412,6 +550,18 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                             "the daily loss" % (r.get("side"), r.get("symbol")))
         else:
             loss_today += ml
+    week_loss = 0.0
+    week_unknown = False
+    for record in weekly_entries(state, today):
+        maximum_loss = _f(record.get("max_loss"))
+        if maximum_loss is None:
+            week_unknown = True
+            top_warn.append("an entry in the current week (%s %s) has no max loss in the log; "
+                            "weekly risk cannot be fully measured"
+                            % (record.get("side"), record.get("symbol")))
+        else:
+            week_loss += maximum_loss
+    weekly_limit = _f(configured_amount(c, "max_weekly_loss_usd")) or 0
     placed_keys = {(str(r.get("symbol", "")).upper(), r.get("side")) for r in done_today}
     win_reasons, win_warns = window_check(now_et, c)
     pdt_enabled = bool(c.get("pdt_guard")) and profile["market"] == "US"
@@ -558,9 +708,16 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         elif side == "buy" and held < -1e-9 and q is not None:
             exiting = q <= -held + 1e-9
         kind = "exit" if exiting else "entry"
+        order_sector = ""
         if kind == "entry" and value is None and q:
             later.append("price: no price for %s to size a %s-share order; add it to "
                          "trader/prices.json (trader-alerts: alerts.py quote %s --write)" % (sym, qty, sym))
+        if kind == "entry" and c["max_drawdown_pct"] > 0:
+            if drawdown_unavailable:
+                later.append("drawdown: portfolio.peak_equity is required to enforce max_drawdown_pct")
+            elif drawdown_pct >= c["max_drawdown_pct"]:
+                later.append("drawdown: current drawdown %.2f%% has reached your %.2f%% limit"
+                             % (drawdown_pct, c["max_drawdown_pct"]))
 
         # blocked list and size
         if sym in blocked:
@@ -598,6 +755,53 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("position: %s would be %s, %.1f%% of the %s account, over your %s%% cap"
                              % (sym, money(pos_after), 100.0 * pos_after / total, money(total),
                                 _pct(c["max_position_pct"])))
+        if kind == "entry" and side in ("buy", "sell"):
+            if value is None:
+                later.append("portfolio exposure: a current order value is required to enforce exposure limits")
+            else:
+                held_value = acct["values"].get(sym, 0.0)
+                signed_change = value if side == "buy" else -value
+                updated_value = held_value + signed_change
+                exposure = (sum(abs(amount) for amount in acct["values"].values())
+                            - abs(held_value) + abs(updated_value))
+                exposure_limit = total * c["max_portfolio_exposure_pct"] / 100.0
+                if exposure > exposure_limit + CENT:
+                    later.append("portfolio exposure: %s would exceed your %.2f%% account exposure limit of %s"
+                                 % (money(exposure), c["max_portfolio_exposure_pct"], money(exposure_limit)))
+                if c["max_sector_exposure_pct"] > 0:
+                    order_sector = str(o.get("sector") or plan.get("sector") or
+                                       industry_by_symbol.get(sym) or "").strip().lower()
+                    existing_sector = symbol_sectors.get(sym, "") if isinstance(portfolio, dict) else ""
+                    if unknown_sector_value > CENT:
+                        later.append("sector exposure: existing positions worth %s have no sector metadata"
+                                     % money(unknown_sector_value))
+                    if not order_sector:
+                        later.append("sector exposure: no sector metadata for %s; add sector to its order or "
+                                     "portfolio, or use the configured NSE universe" % sym)
+                    elif held_value and existing_sector and existing_sector != order_sector:
+                        later.append("sector exposure: %s has conflicting existing and proposed sector metadata"
+                                     % sym)
+                    else:
+                        old_sector_value = abs(held_value) if existing_sector == order_sector else 0.0
+                        sector_total = (sector_values.get(order_sector, 0.0) - old_sector_value
+                                        + abs(updated_value))
+                        sector_limit = total * c["max_sector_exposure_pct"] / 100.0
+                        if sector_total > sector_limit + CENT:
+                            later.append("sector exposure: %s would reach %s, over your %.2f%% account limit of %s"
+                                         % (order_sector, money(sector_total), c["max_sector_exposure_pct"],
+                                            money(sector_limit)))
+        if c["max_correlation"] > 0 and kind == "entry" and side in ("buy", "sell"):
+            held_symbols = [ticker for ticker, shares in acct["shares"].items()
+                            if ticker != sym and abs(shares) > 1e-9]
+            for ticker in held_symbols:
+                correlation = return_correlation(
+                    price_history, sym, ticker, c["correlation_lookback_sessions"], today)
+                if correlation is None:
+                    later.append("correlation: insufficient shared history for %s and %s; "
+                                 "max_correlation cannot be checked" % (sym, ticker))
+                elif correlation >= c["max_correlation"]:
+                    later.append("correlation: %s and %s have %.2f correlation, at or above your %.2f limit"
+                                 % (sym, ticker, correlation, c["max_correlation"]))
         if side == "sell" and sym and kind == "entry":
             if q is not None:
                 over = q > held + 1e-9
@@ -610,7 +814,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                "If you bought it, record the fill first (ticket.py fill)" % (sym, _num(held)))
 
         # day-trade checks: stop, loss, reward:risk, daily loss, trades, window, pdt
-        max_loss = risk_ps = rr = stop = target = None
+        max_loss = risk_ps = stop_risk_ps = gap_buffer_ps = rr = stop = target = None
         if kind == "entry" and side in ("buy", "sell"):
             long = side == "buy"
             leg_stop, plan_stop = _f(o.get("stop_loss_stop_price")), _f(plan.get("stop"))
@@ -633,7 +837,22 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     later.append("stop: the stop %s must be %s the entry %s for a %s"
                                  % (_p(stop), "below" if long else "above", _p(ref), side))
                 else:
-                    risk_c = int(round(abs(ref - stop) * 100))
+                    stop_risk_c = int(round(abs(ref - stop) * 100))
+                    stop_risk_ps = stop_risk_c / 100.0
+                    atr = _f(plan.get("atr"))
+                    atr_valid = atr is not None and math.isfinite(atr) and atr > 0
+                    atr_stop_multiple = c["atr_stop_multiple"]
+                    gap_multiple = c["gap_risk_atr_multiple"]
+                    if (atr_stop_multiple > 0 or gap_multiple > 0) and not atr_valid:
+                        later.append("ATR risk: a positive plan.atr is required by the configured ATR risk limits")
+                    if atr_stop_multiple > 0 and atr_valid and stop_risk_c / 100.0 + CENT < \
+                            atr * atr_stop_multiple:
+                        later.append("ATR stop: stop distance %s is under %.2f x ATR (%s)"
+                                     % (_p(stop_risk_c / 100.0), atr_stop_multiple,
+                                        _p(atr * atr_stop_multiple)))
+                    gap_buffer = atr * gap_multiple if atr_valid and gap_multiple > 0 else 0.0
+                    gap_buffer_ps = round(gap_buffer, 2)
+                    risk_c = int(round(stop_risk_c + gap_buffer * 100))
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
@@ -661,6 +880,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     later.append("daily loss: %s already at risk today plus %s for this one = %s, over your %s "
                                  "daily loss limit" % (money(used), money(max_loss), money(used + max_loss),
                                                        money(daily)))
+            if weekly_limit:
+                if week_unknown:
+                    later.append("weekly loss: an entry in the current week has no logged max loss; "
+                                 "cannot safely enforce your weekly limit")
+                elif max_loss is not None and week_loss + batch_loss + max_loss > weekly_limit + CENT:
+                    later.append("weekly loss: %s already at risk this week plus %s for this one = %s, "
+                                 "over your %s weekly limit"
+                                 % (money(week_loss + batch_loss), money(max_loss),
+                                    money(week_loss + batch_loss + max_loss), money(weekly_limit)))
             cap_t = int(c.get("max_trades_per_day") or 0)
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
@@ -671,9 +899,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                              "pattern-day-trader rule your broker applies (\"pdt_guard\": true)"
                              % (pdt_n, ", ".join(pdt_list)))
             if stop and ref and risk_ps:
-                info.append("entry %s (%s), stop %s, target %s: risk %s a share"
+                info.append("entry %s (%s), stop %s, target %s: risk %s a share%s"
                             % (_p(ref), REF_WORDS.get(ref_from, ref_from), _p(stop),
-                               _p(target) if target else "none", _p(risk_ps)))
+                       _p(target) if target else "none", _p(risk_ps),
+                       " including configured gap-risk allowance" if c["gap_risk_atr_multiple"] > 0 else ""))
                 info.append("max loss %s%s, reward:risk %s%s"
                             % (money(max_loss), (" (limit %s)" % money(configured_amount(
                                 c, "max_loss_per_trade_usd")))
@@ -684,6 +913,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 info.append("today before this: %d of %s trades, %s of %s daily loss"
                             % (len(entries_today) + batch_entries, cap_t or "unlimited",
                                money(loss_today + batch_loss), money(daily) if daily else "no limit on"))
+            if weekly_limit:
+                info.append("this week before this: %s at risk of %s weekly loss"
+                            % (money(week_loss + batch_loss), money(weekly_limit)))
 
         # duplicates and the daily order limit
         key = (sym, side)
@@ -708,6 +940,16 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if kind == "entry" and side in ("buy", "sell"):
                 batch_entries += 1
                 batch_loss += max_loss or 0.0
+            if kind == "entry" and side in ("buy", "sell") and value is not None and order_sector:
+                held_value = acct["values"].get(sym, 0.0)
+                signed_change = value if side == "buy" else -value
+                updated_value = held_value + signed_change
+                existing_sector = symbol_sectors.get(sym, "") if isinstance(portfolio, dict) else ""
+                if existing_sector == order_sector:
+                    sector_values[order_sector] = (sector_values.get(order_sector, 0.0)
+                                                   - abs(held_value) + abs(updated_value))
+                else:
+                    sector_values[order_sector] = sector_values.get(order_sector, 0.0) + abs(updated_value)
             if side == "buy":
                 if value is not None:
                     acct["cash"] -= value
@@ -719,7 +961,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             elif side == "sell":
                 if value is not None:
                     acct["cash"] += value
-                    acct["values"][sym] = max(acct["values"].get(sym, 0.0) - value, 0.0)
+                    acct["values"][sym] = acct["values"].get(sym, 0.0) - value
                 if q is not None:
                     acct["shares"][sym] = held - q
                 elif ref and value is not None:
@@ -729,7 +971,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             "amount": money(_f(notional) or 0) if notional is not None else ("%s shares" % qty),
             "value_usd": round(value, 2) if value is not None else None,
             "entry_ref": round(ref, 2) if ref else None, "entry_ref_from": ref_from,
-            "stop": stop, "target": target, "risk_per_share": risk_ps, "max_loss": max_loss,
+            "stop": stop, "target": target, "risk_per_share": risk_ps,
+            "stop_risk_per_share": stop_risk_ps, "gap_buffer_per_share": gap_buffer_ps,
+            "max_loss": max_loss,
             "reward_risk": rr, "fingerprint": fingerprint(o), "verdict": verdict,
             "reasons": reasons, "warnings": warns, "info": info,
         })
@@ -743,6 +987,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         "block": sum(1 for r in results if r["verdict"] == "BLOCK"),
         "warnings": top_warn,
         "cash_after": round(acct["cash"], 2),
+        "risk_metrics": {
+            "account_equity": round(account_equity, 2),
+            "drawdown_pct": round(drawdown_pct, 2) if drawdown_pct is not None else None,
+            "drawdown_status": ("disabled" if c["max_drawdown_pct"] == 0 else
+                                "unavailable" if drawdown_unavailable else "measured"),
+            "portfolio_exposure": round(sum(max(0.0, amount) for amount in acct["values"].values()), 2),
+            "weekly_loss_at_risk": round(week_loss, 2),
+            "weekly_loss_status": "incomplete" if week_unknown else "measured",
+        },
         "today": {"orders_placed": count_today, "entries_placed": len(entries_today),
                   "loss_at_risk": round(loss_today, 2), "day_trades_5d": pdt_n if pdt_enabled else None},
     }
@@ -817,6 +1070,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="your account; if missing, a fresh account funded with the budget")
     ap.add_argument("--prices", default="trader/prices.json")
     ap.add_argument("--state", default="trader/state/broker.json", help="what trader-broker placed today")
+    ap.add_argument("--correlation-history", help="daily close CSV (symbol,date,close) for correlation limits")
     ap.add_argument("--now", help="pretend it is this market-local time, e.g. \"2026-10-19 10:15\"")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in the configured market)")
     ap.add_argument("--out", default="trader/state/risk.json", help="where the verdicts are recorded")
@@ -837,7 +1091,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pdoc = read_json(a.prices, "prices", required=False) or {}
         prices, times = load_prices(pdoc)
         state = read_json(a.state, "broker state", required=False)
-        res = check(orders, cfg, portfolio, prices, state, a.today, now, times)
+        history_path = a.correlation_history or cfg.get("correlation_history_file") or ""
+        price_history = load_price_history(history_path)
+        res = check(orders, cfg, portfolio, prices, state, a.today, now, times, price_history)
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

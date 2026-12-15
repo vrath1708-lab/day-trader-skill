@@ -210,6 +210,87 @@ class DayTradeChecks(unittest.TestCase):
         yesterday = {"orders": [placed(s, day="2026-10-16") for s in ("AAPL", "AMD", "NVDA")]}
         self.assertEqual(verdicts(check.check([tsla()], cfg(), state=yesterday, now=at(NOW))), ["PASS"])
 
+    def test_weekly_loss_counts_full_logged_entry_risk_and_fails_closed(self):
+        state = {"orders": [placed("AAPL", max_loss=60), placed("AMD", max_loss=45)]}
+        res = check.check([tsla()], cfg(max_daily_loss_usd=0, max_weekly_loss_usd=100),
+                          state=state, now=at(NOW))
+        self.assertIn("weekly loss:", reasons(res))
+        self.assertEqual(res["risk_metrics"]["weekly_loss_at_risk"], 105.0)
+        incomplete = {"orders": [placed("AAPL", max_loss=None)]}
+        res = check.check([tsla()], cfg(max_weekly_loss_usd=100), state=incomplete, now=at(NOW))
+        self.assertIn("cannot safely enforce", reasons(res))
+
+    def test_drawdown_requires_a_portfolio_high_water_mark(self):
+        config = cfg(max_drawdown_pct=10, cash_buffer_pct=0, max_position_pct=100)
+        portfolio = {"cash": 5000, "positions": [], "peak_equity": 6000}
+        res = check.check([tsla()], config, portfolio=portfolio, now=at(NOW))
+        self.assertIn("drawdown:", reasons(res))
+        self.assertEqual(res["risk_metrics"]["drawdown_pct"], 16.67)
+        missing = check.check([tsla()], config, portfolio={"cash": 5000, "positions": []}, now=at(NOW))
+        self.assertIn("peak_equity is required", reasons(missing))
+
+    def test_portfolio_exposure_cap_and_sector_cap_are_independent(self):
+        exposure = check.check(
+            [buy("AAPL", 1000)], v1(cash_buffer_pct=0, max_position_pct=100,
+                                    max_portfolio_exposure_pct=80),
+            portfolio={"cash": 1000, "positions": [{"ticker": "KO", "shares": 40}]},
+            prices={"KO": 100}, today=V1_TODAY)
+        self.assertIn("portfolio exposure:", reasons(exposure))
+
+        india = cfg(market="IN", cash_buffer_pct=0, max_position_pct=100,
+                    max_sector_exposure_pct=30, max_loss_per_trade_inr=0,
+                    max_daily_loss_inr=0, max_order_inr=10000, min_order_inr=1,
+                    min_reward_risk=0)
+        portfolio = {"cash": 8000, "positions": [{"ticker": "INFY", "shares": 2}]}
+        prices = {"INFY": 1000}
+        order = bracket("TCS", 1, 1500, 1490, 1520)
+        old = market_config.current()
+        try:
+            market_config.configure(india)
+            res = check.check([order], india, portfolio=portfolio, prices=prices, now=at(NOW))
+        finally:
+            market_config.configure(old)
+        self.assertIn("sector exposure:", reasons(res))
+
+    def test_portfolio_exposure_counts_existing_and_new_short_positions_gross(self):
+        order = buy("TSLA", 1000)
+        order["side"] = "sell"
+        res = check.check(
+            [order], v1(allow_short=True, cash_buffer_pct=0, max_portfolio_exposure_pct=20),
+            portfolio={"cash": 5000, "positions": [{"ticker": "AAPL", "shares": -5}]},
+            prices={"AAPL": 100}, today=V1_TODAY)
+        self.assertIn("portfolio exposure:", reasons(res))
+
+    def test_correlation_limit_requires_aligned_user_supplied_history(self):
+        history = {"AAPL": {}, "MSFT": {}}
+        start = datetime.date(2026, 9, 1)
+        for index in range(25):
+            day = (start + datetime.timedelta(days=index)).isoformat()
+            history["AAPL"][day] = 100.0 + index
+            history["MSFT"][day] = 200.0 + index * 2
+        self.assertAlmostEqual(check.return_correlation(history, "AAPL", "MSFT", 60, TODAY), 1.0)
+        config = v1(max_correlation=0.8, correlation_lookback_sessions=60)
+        portfolio = {"cash": 4800, "positions": [{"ticker": "MSFT", "shares": 1}]}
+        res = check.check([buy("AAPL", 100)], config, portfolio=portfolio,
+                          prices={"MSFT": 200}, state={}, today=V1_TODAY, price_history=history)
+        self.assertIn("correlation:", reasons(res))
+        missing = check.check([buy("AAPL", 100)], config, portfolio=portfolio,
+                              prices={"MSFT": 200}, state={}, today=V1_TODAY)
+        self.assertIn("insufficient shared history", reasons(missing))
+
+    def test_atr_stop_and_gap_allowance_are_included_in_risk(self):
+        order = bracket("TSLA", 5, 364.18, 354.18, 384.18)
+        order["plan"]["atr"] = 2.0
+        res = check.check([order], cfg(gap_risk_atr_multiple=1), now=at(NOW))
+        result = res["results"][0]
+        self.assertEqual(result["stop_risk_per_share"], 10.0)
+        self.assertEqual(result["gap_buffer_per_share"], 2.0)
+        self.assertEqual(result["risk_per_share"], 12.0)
+        self.assertIn("max loss per trade", reasons(res))
+        order["plan"].pop("atr")
+        res = check.check([order], cfg(gap_risk_atr_multiple=1), now=at(NOW))
+        self.assertIn("positive plan.atr is required", reasons(res))
+
     def test_exits_and_declines_do_not_count_as_trades(self):
         st = {"orders": [placed("AAPL"), placed("AAPL", side="sell", kind="exit", max_loss=None),
                          placed("AMD", status="declined"), placed("NVDA", status="failed")]}

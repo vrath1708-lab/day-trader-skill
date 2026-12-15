@@ -298,6 +298,10 @@ class Daily(unittest.TestCase):
             self.assertIn(tag, self.EXPECT[sym], sym)
         blk = [h for h in hits if h["symbol"] == "BLK"][0]
         self.assertEqual((blk["price"], blk["rsi"], blk["close_date"]), (1134.38, 63.7, "2026-10-16"))
+        self.assertTrue(0 <= blk["score"] <= 100)
+        self.assertEqual(blk["score_strategy"], "intraday_daily")
+        self.assertEqual(blk["score_breakdown"]["market_structure"], 100.0)
+        self.assertIn("not_probability", blk["score_interpretation"])
 
     def test_the_in_progress_bar_is_dropped(self):
         before = scan.scan_daily(self.data, self.syms, scan.parse_now("2026-10-19 09:00"), 0, 0)
@@ -391,9 +395,14 @@ class Orb(unittest.TestCase):
         self.assertEqual(self.errors, {"SQ": "no data for SQ: No data found, symbol may be delisted"})
         self.assertEqual(counts["unusable"], 2)            # WBD (no bars), PARA (missing bars)
         tsla = [h for h in hits if h["symbol"] == "TSLA"][0]
-        self.assertEqual(tsla, {"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:15 AM",
-                                "bar_start": "10:10", "bar_index": 8, "or_high": 362.18, "or_low": 354.47,
-                                "pct_over": 0.55})
+        self.assertEqual({key: tsla[key] for key in ("symbol", "setups", "price", "at", "bar_start",
+                                                     "bar_index", "or_high", "or_low", "pct_over")},
+                         {"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:15 AM",
+                          "bar_start": "10:10", "bar_index": 8, "or_high": 362.18, "or_low": 354.47,
+                          "pct_over": 0.55})
+        self.assertTrue(0 <= tsla["score"] <= 100)
+        self.assertEqual(tsla["score_strategy"], "intraday_orb")
+        self.assertEqual(tsla["score_breakdown"]["data_quality"], 100.0)
         self.assertEqual(hits[0]["symbol"], "AMC")         # sorted by time, then symbol
         self.assertEqual([h["at"] for h in hits], sorted([h["at"] for h in hits], key=lambda x: scan.parse_hhmm(
             x[:-3]).hour % 12 * 60 + int(x[-5:-3])))
@@ -520,9 +529,13 @@ class LiveFiveMinute(unittest.TestCase):
         day, cut = scan.orb_window(self.now, None, 15, datetime.time(15, 30))
         hits, counts, failed = scan.scan_orb(self.spark, ["TSLA", "AMC"], day, cut, 15, 5, 0, lambda s: self.v8)
         # range 9:30 to 9:45: high 370.49 (the 9:30 bar), low 363.64; the 9:55 bar closed 370.585
-        self.assertEqual(hits, [{"symbol": "TSLA", "setups": ["orb"], "price": 370.58, "at": "10:00 AM",
-                                 "bar_start": "09:55", "bar_index": 5, "or_high": 370.49, "or_low": 363.64,
-                                 "pct_over": 0.03}])
+        expected = {"symbol": "TSLA", "setups": ["orb"], "price": 370.58, "at": "10:00 AM",
+                    "bar_start": "09:55", "bar_index": 5, "or_high": 370.49, "or_low": 363.64,
+                    "pct_over": 0.03}
+        self.assertEqual({key: hits[0][key] for key in expected}, expected)
+        self.assertGreaterEqual(hits[0]["score"], 0)
+        self.assertLessEqual(hits[0]["score"], 100)
+        self.assertIn("score_breakdown", hits[0])
         self.assertEqual(counts["illiquid"], 1)            # AMC under the $5 floor
 
     def test_stage_two_cap_takes_the_most_traded(self):
@@ -574,8 +587,11 @@ class Cli(unittest.TestCase):
         self.assertIn("Fetched 2 of 17 charts (15 failed or had no data)", text)
         doc = self.read(self.wl)
         self.assertEqual((doc["mode"], doc["universe"], doc["scanned"], doc["failed"]), ("daily", 17, 2, 15))
-        self.assertEqual(doc["hits"], [{"symbol": "KO", "setups": ["breakout_20d"], "price": 93.9,
-                                        "close_date": "2026-10-16", "rsi": 75.3, "volume": 3680307}])
+        expected = {"symbol": "KO", "setups": ["breakout_20d"], "price": 93.9,
+                    "close_date": "2026-10-16", "rsi": 75.3, "volume": 3680307}
+        self.assertEqual({key: doc["hits"][0][key] for key in expected}, expected)
+        self.assertEqual(doc["hits"][0]["score_strategy"], "intraday_daily")
+        self.assertIn("weights_used", doc["hits"][0])
         self.assertEqual(doc["as_of"], "2026-10-16 close")
 
         # the reel's 10:15 scan
@@ -591,8 +607,12 @@ class Cli(unittest.TestCase):
                          {"created_by": "trader-scanner", "created_at": "2026-10-19T14:15:00Z", "mode": "orb",
                           "as_of": "2026-10-19 10:15 ET", "universe": 234, "scanned": 231, "source": "yahoo"})
         self.assertEqual(len(doc["hits"]), 42)
-        self.assertIn({"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:15 AM", "bar_start": "10:10",
-                       "bar_index": 8, "or_high": 362.18, "or_low": 354.47, "pct_over": 0.55}, doc["hits"])
+        expected = {"symbol": "TSLA", "setups": ["orb"], "price": 364.18, "at": "10:15 AM", "bar_start": "10:10",
+                    "bar_index": 8, "or_high": 362.18, "or_low": 354.47, "pct_over": 0.55}
+        tsla_hit = next(hit for hit in doc["hits"] if hit["symbol"] == "TSLA")
+        self.assertEqual({key: tsla_hit[key] for key in expected}, expected)
+        self.assertGreaterEqual(tsla_hit["score"], 0)
+        self.assertLessEqual(tsla_hit["score"], 100)
 
         # the hits read back as a watchlist, with --at instead of --now
         code, text, _ = run(["orb", "--offline", WALL, "--at", "10:15", "--watchlist", self.wl, "--min-price", "0",

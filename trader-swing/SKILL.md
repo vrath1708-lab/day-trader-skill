@@ -89,6 +89,9 @@ Only available components contribute; the result includes the normalized
 weights actually used. This avoids treating missing fundamentals as a zero
 or silently claiming that they were checked. The thresholds are configurable
 examples, not validated investment criteria.
+The composite uses the same shared scoring helper as scanner and Time
+Machine results; it remains a research ranking, not a probability,
+recommendation or trade permission.
 
 ## Optional sector rotation
 

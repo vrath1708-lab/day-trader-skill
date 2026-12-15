@@ -123,6 +123,20 @@ SECTOR_ROTATION_DEFAULTS = {
     "ema_slow": 50,
 }
 
+TRADE_SCORING_DEFAULTS = {
+    "daily_weights": {
+        "trend_alignment": 0.30,
+        "market_structure": 0.40,
+        "momentum": 0.30,
+    },
+    "orb_weights": {
+        "market_structure": 0.50,
+        "momentum": 0.30,
+        "data_quality": 0.20,
+    },
+    "orb_breakout_scale_pct": 0.5,
+}
+
 PROFILES: Dict[str, MarketProfile] = {
     "US": {
         "market": "US",
@@ -153,6 +167,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="SPY")),
         "timemachine_validation": copy.deepcopy(TIMEMACHINE_VALIDATION_DEFAULTS),
         "sector_rotation": copy.deepcopy(SECTOR_ROTATION_DEFAULTS),
+        "trade_scoring": copy.deepcopy(TRADE_SCORING_DEFAULTS),
     },
     "IN": {
         "market": "IN",
@@ -187,6 +202,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="^NSEI")),
         "timemachine_validation": copy.deepcopy(TIMEMACHINE_VALIDATION_DEFAULTS),
         "sector_rotation": copy.deepcopy(SECTOR_ROTATION_DEFAULTS),
+        "trade_scoring": copy.deepcopy(TRADE_SCORING_DEFAULTS),
     },
 }
 
@@ -260,6 +276,9 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     sector_overrides = overrides.pop("sector_rotation", None)
     if sector_overrides is not None and not isinstance(sector_overrides, dict):
         raise MarketConfigError("sector_rotation must be an object")
+    scoring_overrides = overrides.pop("trade_scoring", None)
+    if scoring_overrides is not None and not isinstance(scoring_overrides, dict):
+        raise MarketConfigError("trade_scoring must be an object")
     if market == "IN":
         for key, us_default in (
                 ("no_entries_before", "09:45"),
@@ -289,6 +308,12 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
                 profile["sector_rotation"][key].update(value)
             else:
                 profile["sector_rotation"][key] = value
+    if scoring_overrides is not None:
+        for key, value in scoring_overrides.items():
+            if key in ("daily_weights", "orb_weights") and isinstance(value, dict):
+                profile["trade_scoring"][key].update(value)
+            else:
+                profile["trade_scoring"][key] = value
     cost_model = overrides.pop("cost_model", None)
     profile.update(overrides)
     if cost_model is not None:
@@ -346,6 +371,26 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
             raise MarketConfigError("sector_rotation.%s must be a positive integer" % key)
     if sectors["ema_fast"] >= sectors["ema_slow"]:
         raise MarketConfigError("sector_rotation.ema_fast must be shorter than ema_slow")
+    scoring = profile["trade_scoring"]
+    if (not isinstance(scoring, dict) or set(scoring) != set(TRADE_SCORING_DEFAULTS) or
+            not isinstance(scoring["daily_weights"], dict) or
+            not isinstance(scoring["orb_weights"], dict) or
+            set(scoring["daily_weights"]) != set(TRADE_SCORING_DEFAULTS["daily_weights"]) or
+            set(scoring["orb_weights"]) != set(TRADE_SCORING_DEFAULTS["orb_weights"])):
+        raise MarketConfigError("trade_scoring must define the supported daily and orb weights")
+    for strategy in ("daily_weights", "orb_weights"):
+        weights = scoring[strategy]
+        for key, weight in weights.items():
+            if (isinstance(weight, bool) or not isinstance(weight, (int, float))
+                    or not math.isfinite(weight) or weight < 0):
+                raise MarketConfigError("trade_scoring.%s.%s must be a non-negative finite number"
+                                        % (strategy, key))
+        if sum(weights.values()) <= 0:
+            raise MarketConfigError("trade_scoring.%s must have a positive total weight" % strategy)
+    scale = scoring["orb_breakout_scale_pct"]
+    if (isinstance(scale, bool) or not isinstance(scale, (int, float))
+            or not math.isfinite(scale) or scale <= 0):
+        raise MarketConfigError("trade_scoring.orb_breakout_scale_pct must be a positive finite number")
     if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
         profile["holiday_calendar_available"] = True
         if "calendar_years" not in overrides:

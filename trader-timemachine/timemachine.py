@@ -93,6 +93,7 @@ import market_config
 import market_cache
 import market_data
 import market_costs
+import trade_scoring
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
@@ -836,12 +837,17 @@ def _walk_forward_summary(sessions, trades, holdout_fraction, target_r, confiden
         end = int((index + 1) * len(holdout) / fold_count)
         folds.append(_period_summary(
             holdout[start:end], trades, target_r, confidence_level))
+    holdout_dates = {day for day, _ in holdout}
+    score_rows = [{"score": trade["score"], "outcome_r": trade["R"]}
+                  for trade in trades
+                  if trade.get("date") in holdout_dates and trade.get("score") is not None]
     return {
         "method": "chronological fixed-rule holdout in sequential folds; no parameters are fitted",
         "holdout_fraction": holdout_fraction,
         "earlier": _period_summary(earlier, trades, target_r, confidence_level),
         "holdout": _period_summary(holdout, trades, target_r, confidence_level),
         "folds": folds,
+        "score_validation": trade_scoring.outcome_buckets(score_rows),
     }
 
 
@@ -899,8 +905,17 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
             exit_price = cl
         R = ((t - e) if long else (e - t)) / risk if oc == "target" else -1.0 if oc == "stop" else \
             ((cl - e) if long else (e - cl)) / risk
+        breakout_pct = ((e / oh - 1.0) if long else (ol / e - 1.0)) * 100.0
+        score_config = market_config.current()["trade_scoring"]
+        momentum_score = min(
+            100.0, max(0.0, breakout_pct / score_config["orb_breakout_scale_pct"] * 100.0))
+        score = trade_scoring.score(
+            {"market_structure": 100.0, "momentum": momentum_score, "data_quality": 100.0},
+            score_config["orb_weights"])
         trade = {"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
-                 "outcome": oc or "close", "R": round(R, 2), "regime": regimes[d]}
+                 "outcome": oc or "close", "R": round(R, 2), "regime": regimes[d],
+                 "score": score["score"], "score_breakdown": score["score_breakdown"],
+                 "weights_used": score["weights_used"]}
         if cost_model:
             gross = ((exit_price - e) if long else (e - exit_price)) * quantity
             charge = market_costs.round_trip(e, exit_price, quantity, cost_model, side)

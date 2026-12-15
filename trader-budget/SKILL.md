@@ -79,6 +79,11 @@ the smallest of four limits:
 | max order | `max_order_usd` / entry |
 | cash | (budget minus the cash buffer) / entry, never more than the cash in `trader/portfolio.json` |
 
+When `atr_stop_multiple` or `gap_risk_atr_multiple` is enabled in the shared
+config, sizing also includes that configured ATR allowance in per-share risk.
+The plan must then contain a positive `atr`; the sizer does not fetch or
+guess ATR. These values default to zero and should be reviewed before use.
+
 The entry it sizes at: the limit price with `--limit`. For a market order, the
 plan's entry, or the price in `trader/prices.json` if it is fresh (under 15
 minutes old) and higher. A price that ran up since the plan means a bigger

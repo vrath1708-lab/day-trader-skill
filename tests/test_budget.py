@@ -22,7 +22,12 @@ CONTRACT_CFG = {
     "market": "US",
     "budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 75, "max_open_positions": 3,
     "max_order_usd": 4000, "min_order_usd": 5,
-    "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_trades_per_day": 3, "max_orders_per_day": 10,
+    "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_weekly_loss_inr": 0,
+    "max_weekly_loss_usd": 0,
+    "max_drawdown_pct": 0, "max_portfolio_exposure_pct": 100, "max_sector_exposure_pct": 0,
+    "max_correlation": 0, "correlation_history_file": "", "correlation_lookback_sessions": 60,
+    "atr_stop_multiple": 0, "gap_risk_atr_multiple": 0,
+    "max_trades_per_day": 3, "max_orders_per_day": 10,
     "min_reward_risk": 1.0, "require_stop": True,
     "no_entries_before": "09:45", "no_entries_after": "15:30", "flat_by": "15:55",
     "fractional": False, "broker": "alpaca", "paper": True, "blocked": [],
@@ -63,6 +68,15 @@ CONTRACT_CFG = {
         },
         "periods": {"1w": 5, "1m": 21, "3m": 63},
         "ema_fast": 20, "ema_slow": 50,
+    },
+    "trade_scoring": {
+        "daily_weights": {
+            "trend_alignment": 0.3, "market_structure": 0.4, "momentum": 0.3,
+        },
+        "orb_weights": {
+            "market_structure": 0.5, "momentum": 0.3, "data_quality": 0.2,
+        },
+        "orb_breakout_scale_pct": 0.5,
     },
 }
 # v1's rules, for the weights mode tests
@@ -183,6 +197,21 @@ class TheReel(unittest.TestCase):
 
 
 class PlanRules(unittest.TestCase):
+    def test_atr_gap_allowance_reduces_size_and_is_carried_to_the_ticket(self):
+        source = plan()
+        source["atr"] = 2.0
+        sizing = size.size_trade(
+            source, cfg(gap_risk_atr_multiple=1, min_reward_risk=0), today=TODAY)
+        self.assertEqual((sizing["qty"], sizing["stop_risk_per_share"],
+                          sizing["gap_buffer_per_share"], sizing["risk_per_share"]),
+                         (6, 5.86, 2.0, 7.86))
+        order = size.bracket_order(sizing)
+        self.assertEqual(order["plan"]["atr"], 2.0)
+        with self.assertRaises(size.SizeError):
+            size.size_trade(source, cfg(atr_stop_multiple=4), today=TODAY)
+        with self.assertRaises(size.SizeError):
+            size.size_trade(plan(), cfg(gap_risk_atr_multiple=1), today=TODAY)
+
     def test_zero_shares_is_a_plain_refusal(self):
         s = size.size_trade(plan(stop=300.0), cfg(), today=TODAY)
         self.assertEqual(s["qty"], 0)

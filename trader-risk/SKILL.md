@@ -73,6 +73,12 @@ batch that is fine order by order but breaks a limit together is caught.
 | loss | (entries) qty x (entry minus stop) over `max_loss_per_trade_usd`; India can override with `max_loss_per_trade_inr` |
 | reward:risk | (entries) (target minus entry) / (entry minus stop) under `min_reward_risk` |
 | daily loss | (entries) the max losses at the stops of today's entries, plus this one, over `max_daily_loss_usd`; India can override with `max_daily_loss_inr` |
+| weekly risk | (entries, when enabled) logged max loss at entry stops for this ISO week, plus this one, over `max_weekly_loss_usd`; India can override with `max_weekly_loss_inr` |
+| drawdown | (entries, when enabled) account equity drawdown from `portfolio.peak_equity` reaches `max_drawdown_pct`; missing/invalid peak equity blocks entries |
+| portfolio exposure | (entries) gross position value after this buy or short sale exceeds `max_portfolio_exposure_pct` of account equity |
+| sector exposure | (entries, when enabled) sector exposure exceeds `max_sector_exposure_pct`; missing sector labels block checking rather than assuming diversification |
+| correlation | (entries, when enabled) correlation with an existing position is at or above `max_correlation`; requires sufficient shared daily closes |
+| ATR/gap risk | (entries, when enabled) `plan.atr` is missing/invalid or per-share stop risk plus configured gap allowance exceeds a loss limit |
 | trades | (entries) `max_trades_per_day` entries already placed today |
 | window | (entries) before `no_entries_before` or after `no_entries_after`, or the market is closed |
 | pdt | (US entries only, with `pdt_guard` true) 3 day trades already in the last 5 business days; ignored for `market=IN` |
@@ -89,6 +95,25 @@ How the numbers work:
   used, and it says so.
 - **Daily loss** counts the full max loss of every entry placed today, win or
   lose, as trader-broker logged it. Three full-size trades use up a $150 day.
+- **Optional portfolio controls** are in `trader/config.json` (defaults are
+  disabled, except gross exposure is capped at 100%). Weekly risk totals
+  recorded entry stop-risk, not realized P&L. Drawdown requires the user to
+  keep `peak_equity` current in `trader/portfolio.json`; the checker does not
+  infer a high-water mark. Sector exposure uses the India universe's
+  `Industry` field or explicit `sector`/`industry` metadata on US holdings
+  and orders. When enabled, unknown sector data blocks new entries.
+- **Correlation** is never fetched automatically. Set
+  `correlation_history_file` to a user-maintained CSV with
+  `symbol,date,close` columns and one positive close per symbol/date. The
+  checker uses aligned close-to-close returns through the check date, needs
+  at least 20 returns, and refuses the entry if correlation cannot be
+  calculated. It is a historical diagnostic, not a forecast.
+- **ATR and gap allowance** use a positive `atr` field in the proposed plan;
+  no ATR source is fetched or assumed. `atr_stop_multiple` adds ATR-based
+  stop risk to the stop distance, and `gap_risk_atr_multiple` adds a
+  configurable adverse-gap allowance. Both default to zero. If enabled,
+  missing ATR blocks the entry. Budget sizing applies the same configured
+  per-share allowance so the proposed quantity matches the risk check.
 - **Capital limits**: buys cannot spend beyond available cash, must preserve
   `cash_buffer_pct`, and are capped by `max_position_pct` and
   `max_open_positions`. India uses bare NSE symbols from the configured

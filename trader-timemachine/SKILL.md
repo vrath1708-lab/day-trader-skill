@@ -126,6 +126,12 @@ historical trend lookback, neutral band, later holdout fraction, and confidence
 level and fold count. Defaults are 20 sessions, 2 percent, 30 percent, three
 folds, and 95 percent.
 
+The chronological holdout also reports realized outcomes in fixed score
+bands for opening-range entries. Scores use only information available at
+entry and bands are descriptive; they are not fitted, optimized, or
+probabilities of future success. Bands with fewer than 20 holdout trades are
+marked insufficient rather than interpreted as validation.
+
 **5-minute bars only.** Yahoo keeps 60 days of 5-min bars but only about 7
 days of 1-min bars, too few sessions for a fair pool. It refuses, in one
 plain line, when there are fewer than 20 full sessions, when the entry bar is

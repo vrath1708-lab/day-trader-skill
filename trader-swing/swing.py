@@ -19,6 +19,7 @@ if _ROOT not in sys.path:
 import market_config
 import market_indicators
 import market_sectors
+import trade_scoring
 
 _SCANNER_PATH = os.path.join(_ROOT, "trader-scanner", "scan.py")
 _SCANNER_SPEC = importlib.util.spec_from_file_location("_trader_swing_scanner", _SCANNER_PATH)
@@ -320,20 +321,17 @@ def score_components(bars, benchmark, settings, fundamentals=None):
         "fundamentals": fundamental_score,
     }
     weights = settings["score_weights"]
-    active = {name: float(weights[name]) for name, value in components.items()
-              if value is not None and float(weights[name]) > 0}
-    total_weight = sum(active.values())
-    if total_weight <= 0:
+    try:
+        scored = trade_scoring.score(components, weights)
+    except trade_scoring.ScoringError as exc:
+        raise SwingError(str(exc))
+    if scored["score"] is None:
         raise SwingError("no configured swing score components are available")
-    score = sum(components[name] * weight for name, weight in active.items()) / total_weight
-    breakdown = {name: None if value is None else round(value, 1)
-                 for name, value in components.items()}
-    normalized_weights = {name: round(weight / total_weight, 4)
-                          for name, weight in active.items()}
     return {
-        "score": round(score, 1),
-        "score_breakdown": breakdown,
-        "weights_used": normalized_weights,
+        "score": scored["score"],
+        "score_breakdown": scored["score_breakdown"],
+        "weights_used": scored["weights_used"],
+        "score_interpretation": scored["interpretation"],
         "relative_strength_pct": round(rs, 2),
         "rsi": round(rsi, 1),
         "ema_fast": round(ema_fast, 2),
