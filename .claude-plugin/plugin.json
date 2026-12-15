@@ -1,6 +1,6 @@
 {
   "name": "day-trader-skill",
-  "description": "12 Claude skills for day trading and swing research: scan charts, track breaking news, time every entry and exit, and replay outcomes before you risk money.",
+  "description": "13 Claude skills for day trading, swing research, and isolated paper simulation: scan charts, track breaking news, time entries and exits, and replay outcomes.",
   "version": "2.0.0",
   "author": {
     "name": "Jake Schincariol",

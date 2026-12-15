@@ -1,0 +1,137 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from _load import load
+import market_config
+
+paper = load("trader-paper", "paper")
+
+
+class PaperTrading(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = self.temp.name
+        self.profile = market_config.configure({"market": "US"})
+        self.at = "2026-10-19T10:00:00"
+        paper.initialize(10000, self.profile, self.at, project_root=self.root)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_open_mark_target_and_daily_report_are_virtual_and_deterministic(self):
+        opened = paper.open_trade("TSLA", "5", 100, 95, 110, "market", self.profile,
+                                  "2026-10-19T10:01:00", project_root=self.root)
+        self.assertEqual(opened["status"], "paper_filled")
+        self.assertIn("NOT SENT TO A BROKER", opened["safety"])
+
+        marked = paper.update_bar("TSLA", 100, 105, 99, 104, self.profile, "2026-10-19T10:05:00",
+                                  project_root=self.root)
+        self.assertEqual(marked["results"][0]["status"], "open")
+        self.assertEqual(marked["results"][0]["unrealized_net_pnl"], 20.0)
+
+        closed = paper.update_bar("TSLA", 109, 112, 108, 111, self.profile, "2026-10-19T10:10:00",
+                                  project_root=self.root)
+        self.assertEqual(closed["results"][0]["reason"], "target")
+        self.assertEqual(closed["results"][0]["net_pnl"], 50.0)
+        summary = paper.report(self.profile, "2026-10-19T10:10:00", project_root=self.root)
+        self.assertEqual(summary["realized_net_pnl_today"], 50.0)
+        self.assertEqual(summary["equity"], 10050.0)
+        self.assertEqual(summary["open_positions"], [])
+        self.assertEqual(len(paper.history(self.profile, project_root=self.root)["closed_trades"]), 1)
+
+    def test_ambiguous_bar_stops_first_and_stop_gap_fills_at_open(self):
+        paper.open_trade("AAPL", 2, 100, 95, 110, "limit", self.profile,
+                         "2026-10-19T10:01:00", project_root=self.root)
+        both = paper.update_bar("AAPL", 100, 112, 94, 108, self.profile, "2026-10-19T10:05:00",
+                                project_root=self.root)
+        self.assertEqual(both["results"][0]["reason"], "stop_and_target_same_bar_stop_first")
+        self.assertEqual(both["results"][0]["exit"], 95)
+
+        paper.open_trade("MSFT", 1, 100, 95, 110, "market", self.profile,
+                         "2026-10-19T10:06:00", project_root=self.root)
+        gap = paper.update_bar("MSFT", 90, 99, 89, 97, self.profile, "2026-10-19T10:10:00",
+                               project_root=self.root)
+        self.assertEqual(gap["results"][0]["reason"], "stop_gap")
+        self.assertEqual(gap["results"][0]["exit"], 90)
+
+    def test_india_uses_market_currency_and_configured_round_trip_costs(self):
+        profile = market_config.configure({"market": "IN"})
+        paper.initialize(100000, profile, self.at, project_root=self.root, reset=True,
+                         confirmation=paper.RESET_CONFIRMATION)
+        opened = paper.open_trade("INFY", 10, 1500, 1470, 1560, "market", profile,
+                                  "2026-10-19T10:01:00", project_root=self.root)
+        self.assertGreater(opened["entry_cost"], 0)
+        closed = paper.close_trade("INFY", 1512, profile, "2026-10-19T10:05:00", project_root=self.root)
+        trade = closed["trades"][0]
+        self.assertEqual(trade["gross_pnl"], 120.0)
+        self.assertGreater(trade["total_costs"], 0)
+        self.assertLess(trade["net_pnl"], trade["gross_pnl"])
+        self.assertEqual(closed["market"], "IN")
+        with self.assertRaises(paper.PaperError):
+            paper.open_trade("INFY.NS", 1, 1500, 1470, 1560, "market", profile,
+                             "2026-10-19T10:06:00", project_root=self.root)
+
+    def test_validation_cash_limits_duplicate_entries_and_chronology(self):
+        with self.assertRaises(paper.PaperError):
+            paper.open_trade("TSLA", 101, 100, 95, 110, "market", self.profile,
+                             "2026-10-19T10:01:00", project_root=self.root)
+        paper.open_trade("TSLA", 5, 100, 95, 110, "market", self.profile,
+                         "2026-10-19T10:01:00", project_root=self.root)
+        with self.assertRaises(paper.PaperError):
+            paper.open_trade("TSLA", 1, 100, 95, 110, "market", self.profile,
+                             "2026-10-19T10:02:00", project_root=self.root)
+        with self.assertRaises(paper.PaperError):
+            paper.update_bar("TSLA", 100, 104, 96, 101, self.profile, "2026-10-19T10:01:00",
+                             project_root=self.root)
+        with self.assertRaises(paper.PaperError):
+            paper.update_bar("TSLA", 100, 99, 96, 101, self.profile, "2026-10-19T10:05:00",
+                             project_root=self.root)
+
+    def test_reset_requires_confirmation_and_cannot_modify_real_portfolio(self):
+        trader = os.path.join(self.root, "trader")
+        os.makedirs(trader, exist_ok=True)
+        real_portfolio = os.path.join(trader, "portfolio.json")
+        with open(real_portfolio, "w", encoding="utf-8") as handle:
+            handle.write('{"cash": 12345, "positions": []}')
+        with self.assertRaises(paper.PaperError):
+            paper.initialize(5000, self.profile, self.at, project_root=self.root, reset=True,
+                             confirmation="yes")
+        reset = paper.initialize(5000, self.profile, self.at, project_root=self.root, reset=True,
+                                 confirmation=paper.RESET_CONFIRMATION)
+        self.assertEqual(reset["status"], "reset")
+        with open(real_portfolio, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["cash"], 12345)
+        state = paper.history(self.profile, project_root=self.root)
+        self.assertEqual(state["closed_trades"], [])
+        self.assertEqual(state["open_positions"], [])
+
+    def test_existing_account_cannot_be_overwritten_by_init_and_market_mismatch_fails(self):
+        with self.assertRaises(paper.PaperError):
+            paper.initialize(5000, self.profile, self.at, project_root=self.root)
+        india = market_config.configure({"market": "IN"})
+        with self.assertRaises(paper.PaperError):
+            paper.history(india, project_root=self.root)
+
+    def test_cli_writes_only_the_paper_state_and_labels_the_simulated_fill(self):
+        os.remove(paper._safe_state_path(self.root))
+        previous = os.getcwd()
+        output = io.StringIO()
+        try:
+            os.chdir(self.root)
+            with redirect_stdout(output):
+                self.assertEqual(paper.main(["init", "--capital", "1000", "--now", self.at]), 0)
+                self.assertEqual(paper.main(["open", "--symbol", "IBM", "--qty", "2", "--entry", "100",
+                                             "--stop", "95", "--target", "110", "--now",
+                                             "2026-10-19T10:01:00"]), 0)
+        finally:
+            os.chdir(previous)
+        self.assertIn("PAPER SIMULATION ONLY - NOT SENT TO A BROKER", output.getvalue())
+        self.assertTrue(os.path.isfile(os.path.join(self.root, paper.STATE_RELATIVE_PATH)))
+
+
+if __name__ == "__main__":
+    unittest.main()

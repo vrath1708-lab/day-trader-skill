@@ -5,14 +5,15 @@ import unittest
 
 from _load import ROOT
 
-# v2, the day-trading pack: the twelve folders the repo card shows
+# v2, the day-trading pack and its research/simulation skills
 SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trader-timemachine",
           "trader-risk", "trader-budget", "trader-broker", "trader-alerts", "trader-analyst",
-          "trader-pelosi", "trader-swing"]
-ABOUT = ("12 Claude skills for day trading and swing research: scan charts, track breaking news, time every "
-         "entry and exit, and replay outcomes before you risk money.")
-README_ABOUT = ("12 Claude skills for day trading and swing research in US markets or NSE-first Indian markets: "
-                "scan charts, track news, time entries and exits, and replay outcomes before you risk money.")
+          "trader-pelosi", "trader-swing", "trader-paper"]
+ABOUT = ("13 Claude skills for day trading, swing research, and isolated paper simulation: scan charts, track breaking "
+         "news, time entries and exits, and replay outcomes.")
+README_ABOUT = ("13 Claude skills for day trading, swing research and isolated paper simulation in US markets or "
+                "NSE-first Indian markets: scan charts, track news, time entries and exits, and replay outcomes "
+                "before you risk money.")
 # skills on the way to an order carry the safety block
 ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine", "trader-budget",
               "trader-pelosi", "trader-risk", "trader-broker", "trader-alerts"]
@@ -35,10 +36,16 @@ def every_text_file():
 
 
 class Repo(unittest.TestCase):
-    def test_twelve_skill_folders_at_the_root(self):
+    def test_thirteen_skill_folders_at_the_root(self):
         found = sorted(d for d in os.listdir(ROOT)
                        if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
         self.assertEqual(found, sorted(SKILLS))
+
+    def test_paper_account_state_is_git_ignored(self):
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as fh:
+            ignored = fh.read().splitlines()
+        self.assertIn("/trader/paper/state.json", ignored)
+        self.assertIn("/trader/paper/.paper-state-*.tmp", ignored)
 
     def test_root_matches_the_reel(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__")

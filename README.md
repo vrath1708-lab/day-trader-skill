@@ -1,6 +1,6 @@
 # The Day Trader skill
 
-12 Claude skills for day trading and swing research in US markets or
+13 Claude skills for day trading, swing research and isolated paper simulation in US markets or
 NSE-first Indian markets: scan charts, track news, time entries and exits, and
 replay outcomes before you risk money.
 
@@ -167,7 +167,14 @@ fixtures. It does not submit an order.
 The `/trader-swing` skill ranks historical charts against a market benchmark.
 It is separate from the day-trading chain and cannot create orders.
 
-## The twelve
+The `/trader-paper` simulator is also separate from the broker workflow. It
+stores a virtual account only in the git-ignored `trader/paper/state.json`,
+processes user-supplied OHLC bars, applies the configured market costs and reports
+realized/unrealized results. It makes no network or broker requests. Its
+manual entry fill and conservative stop-first candle handling are assumptions,
+not actual executions.
+
+## The thirteen
 
 | command | job | what it does |
 | --- | --- | --- |
@@ -183,6 +190,7 @@ It is separate from the day-trading chain and cannot create orders.
 | `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
 | `/trader-swing` | Swing Research | Ranks daily or hourly charts against the configured benchmark; optional fundamentals are user-supplied and sourced. |
+| `/trader-paper` | Paper Trader | Simulates long entries, stop/target exits, costs, virtual cash and daily performance in an isolated local ledger. |
 
 ## How to use it
 

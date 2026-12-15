@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "day-trader-skill",
-      "description": "Twelve Claude skills for day trading and swing research: chart and swing scanners, news, entry and exit tools, historical replay, risk and budget checks, paper-only order workflow, alerts, earnings analysis, and Congress disclosures.",
+      "description": "Thirteen Claude skills for day trading and swing research: chart and swing scanners, news, entry and exit tools, historical replay, isolated paper simulation, risk and budget checks, paper-only order workflow, alerts, earnings analysis, and Congress disclosures.",
       "source": "./",
       "category": "productivity",
       "homepage": "https://github.com/Jakeschincariol/day-trader-skill"
