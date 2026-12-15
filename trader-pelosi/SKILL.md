@@ -21,6 +21,10 @@ dependent children's. The House Clerk posts every report as a PDF and lists
 them all in one index file per year. This skill reads that index, notices the
 moment a new report appears, and reads the report for you.
 
+This skill covers US Congressional disclosures only. When `market` is set to
+`IN` in `trader/config.json`, every command prints a friendly unavailable
+message and makes no requests to US disclosure sources.
+
 It is fast. It is not early. A PTR is due within 30 days of the member
 learning of the trade and never more than 45 days after it, so by the time
 anyone can read it the trade is days or weeks old. There is no inside

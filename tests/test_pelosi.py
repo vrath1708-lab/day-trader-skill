@@ -72,6 +72,19 @@ class Index(unittest.TestCase):
 
 
 class NewSinceLastCheck(unittest.TestCase):
+    def test_india_market_disables_congressional_filings_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = os.path.join(tmp, "config.json")
+            with open(config, "w", encoding="utf-8") as fh:
+                json.dump({"market": "IN"}, fh)
+            code, out, err = run(["index", "--config", config, "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        result = json.loads(out)
+        self.assertFalse(result["available"])
+        self.assertEqual(result["market"], "IN")
+        self.assertIn("US Congressional disclosures", result["message"])
+
     def test_alerts_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = os.path.join(tmp, "state", "pelosi.json")

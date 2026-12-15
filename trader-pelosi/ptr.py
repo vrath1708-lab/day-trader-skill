@@ -45,6 +45,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+import market_config
+
 INDEX_URL = "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/%d%s.zip"
 PTR_URL = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/%d/%s.pdf"
 FD_URL = "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/%d/%s.pdf"
@@ -414,6 +419,7 @@ def _parser():
     year = _dt.date.today().year
 
     def common(p):
+        p.add_argument("--config", default="trader/config.json")
         p.add_argument("--year", type=int, default=year)
         p.add_argument("--member", action="append",
                        help="last name or 'First Last'; repeat for more members")
@@ -439,6 +445,7 @@ def _parser():
 
     p = sub.add_parser("fetch", help="download one PTR PDF and read it")
     p.add_argument("doc_id")
+    p.add_argument("--config", default="trader/config.json")
     p.add_argument("--year", type=int, default=year)
     p.add_argument("--filed", help="filing date YYYY-MM-DD if known")
     p.add_argument("--pdf-dir", default="trader/state/ptr-pdfs")
@@ -448,6 +455,7 @@ def _parser():
 
     p = sub.add_parser("parse", help="rows from pdftotext -layout text of a PTR")
     p.add_argument("text_file")
+    p.add_argument("--config", default="trader/config.json")
     p.add_argument("--filed", help="filing date YYYY-MM-DD (else read from the signature)")
     p.add_argument("--tickers", nargs="*")
     p.add_argument("--portfolio", default="trader/portfolio.json")
@@ -478,6 +486,19 @@ def main(argv=None):
     if not args.cmd:
         _parser().print_help()
         return 2
+    try:
+        market_config.load_config(args.config)
+    except market_config.MarketConfigError as exc:
+        print("ptr: %s" % exc, file=sys.stderr)
+        return 2
+    if market_config.current()["market"] == "IN":
+        message = ("trader-pelosi is unavailable for market=IN: it tracks US Congressional "
+                   "disclosures, which are not applicable to Indian-market filings.")
+        if args.json:
+            print(json.dumps({"available": False, "market": "IN", "message": message}, indent=2))
+        else:
+            print("ptr: " + message)
+        return 0
     try:
         return _run(args)
     except (PtrError, OSError) as exc:

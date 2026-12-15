@@ -32,6 +32,10 @@ It needs the SEC User-Agent (`sec_user_agent` in `trader/config.json`, or
 `SEC_USER_AGENT`): "Your Name you@example.com" with the user's real name and
 email. It refuses to call SEC without one.
 
+This skill uses SEC XBRL filings and is available only when `market` is `US`.
+With `market` set to `IN`, it prints a friendly unavailable message and makes
+no SEC requests; it does not analyze NSE/BSE filings.
+
 ## What it reads and writes
 
 - Reads `https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json` (every

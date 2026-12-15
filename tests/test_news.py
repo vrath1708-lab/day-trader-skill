@@ -7,6 +7,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
 from _load import FIX, load
+import market_config
 
 news = load("trader-news", "news")
 DIR = os.path.join(FIX, "trader-news")
@@ -57,6 +58,51 @@ class Feeds(unittest.TestCase):
     def test_yahoo_symbols(self):
         self.assertEqual(news.yahoo_symbol("BRK.B"), "BRK-B")
 
+    def test_yahoo_url_uses_the_configured_market_locale(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            self.assertEqual(
+                news.yahoo_url("RELIANCE"),
+                "https://feeds.finance.yahoo.com/rss/2.0/headline?"
+                "s=RELIANCE.NS&region=IN&lang=en-IN")
+        finally:
+            market_config.configure(old)
+
+    def test_nse_announcements_are_matched_to_watched_company_names(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            errors = []
+            names = news.nse_company_names({"INFY": None}, errors)
+            items = news.parse_nse_announcements(
+                raw("nse-announcements.xml"), {"INFY": None}, names)
+        finally:
+            market_config.configure(old)
+        self.assertEqual(errors, [])
+        self.assertEqual(names["INFY"], "Infosys Ltd.")
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["ticker"], "INFY")
+        self.assertEqual(item["source"], "NSE")
+        self.assertIn("Board Meeting", item["title"])
+        self.assertEqual(item["time"].isoformat(), "2026-12-15T10:03:43+00:00")
+        self.assertTrue(item["link"].startswith("https://nsearchives.nseindia.in/"))
+
+    def test_india_collect_uses_nse_feed_without_sec_requests(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            errors = []
+            items = news.collect(news.Fetcher(offline=DIR), {"INFY": None}, {},
+                                 sec=True, errors=errors)
+        finally:
+            market_config.configure(old)
+        self.assertTrue(any(item["source"] == "NSE" and item["ticker"] == "INFY"
+                            for item in items))
+        self.assertTrue(any("SEC filings skipped for market=IN" in error for error in errors))
+        self.assertFalse(any("SEC ticker list" in error for error in errors))
+
 
 class Tagging(unittest.TestCase):
     def test_touches_and_tags(self):
@@ -104,6 +150,23 @@ class Check(unittest.TestCase):
         code, out, _ = run(["--tickers", "AAPL", "KO", "--hours", "24"] + self.base)
         self.assertEqual(code, 1)
         self.assertIn("Nothing new.", out)
+
+    def test_india_keeps_yahoo_headlines_and_skips_us_filings(self):
+        config = os.path.join(self.tmp.name, "config.json")
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump({"market": "IN"}, fh)
+        args = ["--tickers", "AAPL", "--config", config, "--no-moves", "--dry-run",
+                "--json"] + self.base
+        old = market_config.current()
+        try:
+            code, out, err = run(args)
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertTrue(data["items"])
+            self.assertTrue(any("SEC filings skipped for market=IN" in note
+                                and "NSE announcements are enabled" in note for note in data["notes"]))
+        finally:
+            market_config.configure(old)
 
     def test_filings_show_in_a_wider_window(self):
         code, out, err = run(["--tickers", "AAPL", "--hours", "2400"] + self.base)

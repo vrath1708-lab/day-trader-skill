@@ -17,7 +17,7 @@ positions in trader/portfolio.json.
 
 Sources, one request each per ticker:
   - Yahoo Finance headline RSS:
-    https://feeds.finance.yahoo.com/rss/2.0/headline?s=<TICKER>&region=US&lang=en-US
+    https://feeds.finance.yahoo.com/rss/2.0/headline?s=<TICKER>&region=<MARKET>&lang=<LANGUAGE>
   - SEC EDGAR filings Atom feed for the company (8-K by default: earnings,
     executive changes, deals, restatements):
     https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=<CIK>&type=8-K&count=10&output=atom
@@ -39,6 +39,7 @@ nothing here as advice.
 """
 
 import argparse
+import csv
 import datetime as _dt
 import email.utils
 import gzip
@@ -49,6 +50,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -57,7 +59,8 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 import market_config
 
-YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US"
+YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline"
+NSE_ANNOUNCEMENTS = "https://nsearchives.nseindia.in/content/RSS/Online_announcements.xml"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
 SEC_FEED = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=%s&type=%s"
             "&dateb=&owner=include&count=%d&output=atom")
@@ -110,7 +113,7 @@ def eastern_offset(utc):
 
 
 def to_eastern(utc):
-    """Aware or naive UTC -> naive New York wall-clock time."""
+    """Aware or naive UTC -> naive configured market wall-clock time."""
     return market_config.to_local(utc)
 
 
@@ -193,6 +196,16 @@ def yahoo_symbol(ticker):
     return market_config.yahoo_symbol(ticker)
 
 
+def yahoo_url(ticker):
+    profile = market_config.current()
+    query = urllib.parse.urlencode({
+        "s": yahoo_symbol(ticker),
+        "region": profile["yahoo_region"],
+        "lang": profile["yahoo_language"],
+    })
+    return "%s?%s" % (YAHOO, query)
+
+
 def cik_map(fetcher, state):
     """ticker -> 10-digit CIK, from SEC's company_tickers.json (cached in state)."""
     cached = state.setdefault("ciks", {})
@@ -218,7 +231,7 @@ def _text(el, name):
 
 
 def parse_time(value):
-    """RFC 822 (RSS) or ISO 8601 (Atom) -> aware UTC datetime, or None."""
+    """Yahoo/NSE RSS or SEC Atom timestamp -> aware UTC datetime, or None."""
     value = (value or "").strip()
     if not value:
         return None
@@ -230,7 +243,11 @@ def parse_time(value):
         try:
             d = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
-            return None
+            try:
+                local = _dt.datetime.strptime(value, "%d-%b-%Y %H:%M:%S")
+            except ValueError:
+                return None
+            return market_config.to_utc(local).replace(tzinfo=_dt.timezone.utc)
     if d.tzinfo is None:
         d = d.replace(tzinfo=_dt.timezone.utc)
     return d.astimezone(_dt.timezone.utc)
@@ -250,6 +267,73 @@ def parse_rss(data, ticker):
         out.append({"id": "rss:" + guid, "source": "Yahoo Finance", "kind": "headline",
                     "ticker": ticker, "title": title, "summary": _text(it, "description"),
                     "link": link, "time": parse_time(_text(it, "pubDate"))})
+    return out
+
+
+def _company_key(value):
+    value = re.sub(r"\bltd\b\.?", "limited", str(value or "").lower())
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", value).split())
+
+
+def nse_company_names(watch, errors=None):
+    """Resolve watched NSE symbols to names using the configured universe CSV."""
+    errors = [] if errors is None else errors
+    names = {ticker: str(name) for ticker, name in watch.items() if name}
+    path = market_config.current().get("universe_file")
+    if not path:
+        errors.append("NSE announcements need a configured universe_file with company names.")
+        return names
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames or not {"Symbol", "Company Name"}.issubset(reader.fieldnames):
+                errors.append("NSE announcements need Symbol and Company Name columns in %s." % path)
+                return names
+            for row in reader:
+                ticker = (row.get("Symbol") or "").strip().upper()
+                company = (row.get("Company Name") or "").strip()
+                if ticker in watch and company:
+                    names.setdefault(ticker, company)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        errors.append("NSE announcements cannot read company names from %s: %s" % (path, exc))
+        return names
+    missing = sorted(set(watch) - set(names))
+    if missing:
+        errors.append("NSE announcements cannot match company names for %s; add names to the "
+                      "configured universe CSV or watchlist." % ", ".join(missing))
+    return names
+
+
+def parse_nse_announcements(data, watch, names):
+    """NSE's public announcements RSS -> items for watched companies."""
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise NewsError("NSE announcements are not valid XML: %s" % exc)
+    company_keys = [(ticker, _company_key(name)) for ticker, name in names.items()
+                    if ticker in watch and _company_key(name)]
+    out = []
+    for entry in root.iter("item"):
+        rss_title = _text(entry, "title")
+        summary = _text(entry, "description")
+        searchable = _company_key("%s %s" % (rss_title, summary))
+        matches = [(ticker, key) for ticker, key in company_keys if key in searchable]
+        if matches:
+            longest = max(len(key) for _, key in matches)
+            tickers = sorted({ticker for ticker, key in matches if len(key) == longest})
+        else:
+            tickers = []
+        if not tickers:
+            continue
+        title = re.split(r"\s*\|SUBJECT:", summary, maxsplit=1, flags=re.I)[0].strip()
+        if not title:
+            title = rss_title
+        link = _text(entry, "link")
+        guid = _text(entry, "guid") or link
+        for ticker in tickers:
+            out.append({"id": "nse:" + guid, "source": "NSE", "kind": "filing",
+                        "ticker": ticker, "title": title, "summary": summary, "link": link,
+                        "time": parse_time(_text(entry, "pubDate"))})
     return out
 
 
@@ -378,12 +462,25 @@ def fingerprint(it):
 
 def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=None):
     errors = [] if errors is None else errors
+    profile = market_config.current()
+    india_market = profile["market"] == "IN"
+    if sec and india_market:
+        errors.append("SEC filings skipped for market=IN; public NSE announcements are enabled. "
+                      "BSE announcements are not configured.")
+        sec = False
     items = []
     for t in sorted(watch):
         try:
-            items += parse_rss(fetcher.get(YAHOO % yahoo_symbol(t), "yahoo-%s.xml" % t), t)
+            items += parse_rss(fetcher.get(yahoo_url(t), "yahoo-%s.xml" % t), t)
         except NewsError as exc:
             errors.append("headlines for %s: %s" % (t, exc))
+    if india_market:
+        names = nse_company_names(watch, errors)
+        try:
+            data = fetcher.get(NSE_ANNOUNCEMENTS, "nse-announcements.xml")
+            items += parse_nse_announcements(data, watch, names)
+        except NewsError as exc:
+            errors.append("NSE announcements: %s" % exc)
     if sec:
         try:
             ciks = cik_map(fetcher, state)
@@ -525,8 +622,12 @@ def main(argv=None):
     now = parse_time(args.now) if args.now else _dt.datetime.now(_dt.timezone.utc)
     state = load_json(args.state) or {}
     errors = []
-    ua = sec_user_agent(args.user_agent, args.config)
     sec = not args.no_sec
+    if sec and market_config.current()["market"] == "IN":
+        errors.append("SEC filings skipped for market=IN; public NSE announcements are enabled. "
+                      "BSE announcements are not configured.")
+        sec = False
+    ua = sec_user_agent(args.user_agent, args.config) if sec else None
     if sec and not ua and not args.offline:
         errors.append("SEC filings skipped: set sec_user_agent in trader/config.json or "
                       "SEC_USER_AGENT (\"Your Name you@example.com\") to include them")

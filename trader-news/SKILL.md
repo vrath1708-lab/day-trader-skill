@@ -2,10 +2,10 @@
 name: trader-news
 description: >-
   News Monitor. Tracks breaking news on every stock you watch and flags what
-  moves it: Yahoo Finance headlines per ticker, each company's 8-K filings on
+  moves it: Yahoo Finance headlines per ticker, US-company 8-K filings on
   SEC EDGAR (earnings, CEO changes, deals, restatements, bankruptcy) and how
   far each stock is from yesterday's close. Shows only what is new since the
-  last check, newest first, in New York time, tags each item (earnings,
+  last check, newest first, in the configured market timezone, tags each item (earnings,
   analyst, deal, halt, regulatory, macro...) and never repeats one. Use when
   the user says "any news on TSLA", "why is this moving", "what's the news on
   my watchlist", "morning briefing", "pre-market news", "monitor the news",
@@ -16,8 +16,8 @@ argument-hint: "[tickers]"
 # trader-news
 
 A chart can look perfect and still be about to gap on an earnings date, a
-halt or a lawsuit. Before a setup becomes a trade, this skill reads the two
-feeds that carry those first, for every stock on the watchlist, and tells you
+halt or a lawsuit. Before a setup becomes a trade, this skill reads the
+available news and filing feeds for every stock on the watchlist, and tells you
 only what is new. It also prints how far each stock has moved today, so a
 headline and a move sit side by side.
 
@@ -36,10 +36,20 @@ python3 "${CLAUDE_SKILL_DIR}/news.py" --no-sec --json
 | `--tickers`, else `trader/watchlist.json` | the scanner's hits (trader-scanner) |
 | `trader/plan.json` | the trade you are planning (trader-exit) |
 | `trader/portfolio.json` | what you hold (trader-broker records fills there) |
-| Yahoo Finance headline RSS | `https://feeds.finance.yahoo.com/rss/2.0/headline?s=TSLA&region=US&lang=en-US` |
+| Yahoo Finance headline RSS | Market-aware symbol, region and language from `trader/config.json` (`.NS`, `IN`, `en-IN` for India) |
 | Yahoo Finance chart endpoint | the last price against yesterday's close (unofficial, can lag) |
 | SEC EDGAR company Atom feed | 8-K by default (`--forms 8-K,10-Q` for more); needs `sec_user_agent` in `trader/config.json` or `SEC_USER_AGENT`, else filings are skipped with a note |
-| `trader/state/news.json` | what has been shown (kept 30 days) and each ticker's CIK |
+| NSE announcements RSS | [Public NSE feed](https://nsearchives.nseindia.in/content/RSS/Online_announcements.xml), matched using the configured universe CSV |
+| `trader/state/news.json` | items already shown (kept 30 days), and SEC CIKs when applicable |
+
+With `market` set to `IN`, the tool keeps Yahoo headlines and chart moves using
+`.NS` symbols and the India RSS locale. Yahoo returned headline items for
+several tested NSE symbols, but may return an empty feed for a particular
+symbol. SEC filings are skipped and the public NSE announcements RSS is used
+instead; BSE announcements are not configured. The NSE feed does not carry
+symbols, so the tool matches its company names against the configured
+`universe_file` CSV and reports when a watched ticker has no company-name
+match.
 
 ## The rules
 

@@ -50,6 +50,11 @@ import time
 import urllib.error
 import urllib.request
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+import market_config
+
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK%s.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK%s.json"
@@ -479,6 +484,19 @@ def main(argv=None):
     ap.add_argument("--offline", metavar="DIR")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    try:
+        market_config.load_config(args.config)
+    except market_config.MarketConfigError as exc:
+        print("facts: %s" % exc, file=sys.stderr)
+        return 2
+    if market_config.current()["market"] == "IN":
+        message = ("trader-analyst is unavailable for market=IN: this skill uses US SEC XBRL "
+                   "filings and does not support Indian exchange filings.")
+        if args.json:
+            print(json.dumps({"available": False, "market": "IN", "message": message}, indent=2))
+        else:
+            print("facts: " + message)
+        return 0
     if not args.tickers and not args.cik:
         ap.print_help()
         return 2

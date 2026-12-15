@@ -121,6 +121,17 @@ class LaggingData(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_india_market_disables_sec_analysis_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = os.path.join(tmp, "config.json")
+            with open(config, "w", encoding="utf-8") as fh:
+                json.dump({"market": "IN"}, fh)
+            code, out, err = run(["AAPL", "--config", config])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("unavailable for market=IN", out)
+        self.assertIn("does not support Indian exchange filings", out)
+
     def test_metrics_file_for_the_screener(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "trader", "metrics.json")
