@@ -59,6 +59,18 @@ attachment, which the tool does not download. Its `pubDate` omits a timezone;
 the raw value is preserved and interpreted in the configured market timezone
 (Asia/Kolkata for India).
 
+The JSON and text output also label each item's information type, source tier,
+freshness, and heuristic sentiment. Source tiers describe provenance only:
+`official_primary` and `regulatory_primary` identify official feeds, while
+`aggregated_headline_source` identifies Yahoo Finance headlines; none of these
+tiers verifies every claim in an item. Freshness is measured against the check
+time using `--hours`; unavailable timestamps are `unknown`, and future-dated
+items are called out separately. Sentiment is a small keyword heuristic
+(`positive`, `negative`, `mixed`, or `unclassified`), not an AI model, verified
+fact, confidence score, or trading signal. Rumour and unconfirmed-language
+markers are labeled `reported_rumour`; that label describes the wording, not
+the truth of the rumour.
+
 ## The rules
 
 - **Headlines are leads, not facts.** Before telling the user something
@@ -135,6 +147,9 @@ and BSE announcements feeds are used. See
   review. The RSS description may not include the full linked filing.
 - Announcement categories are heuristic keyword matches. The analyst's SEC
   source is US-only.
+- News sentiment and rumour labels are heuristic text cues only. They can miss
+  context, sarcasm, negation, or quoted language and must not be used as facts
+  or trade triggers.
 
 ## Safety
 

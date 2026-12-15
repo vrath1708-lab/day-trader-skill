@@ -401,6 +401,49 @@ class Check(unittest.TestCase):
         for t in ("halt", "regulatory", "macro"):
             self.assertIn(t, tags)
 
+    def test_intelligence_labels_are_provenance_aware_and_heuristic(self):
+        now = datetime.datetime(2026, 12, 15, 20, 0, tzinfo=datetime.timezone.utc)
+        items = [
+            {"id": "nse:1", "source": "NSE", "kind": "filing",
+             "source_type": "official_exchange_rss", "source_verified": True,
+             "title": "Company reports profit growth", "summary": "",
+             "time": now - datetime.timedelta(minutes=30)},
+            {"id": "rss:1", "source": "Yahoo Finance", "kind": "headline",
+             "title": "Unconfirmed rumour: company warns of loss but posts growth",
+             "summary": "", "time": now - datetime.timedelta(hours=3)},
+            {"id": "rss:2", "source": "Yahoo Finance", "kind": "headline",
+             "title": "Old story", "summary": "",
+             "time": now - datetime.timedelta(hours=49)},
+        ]
+
+        news.annotate_intelligence(items, now, freshness_hours=48)
+
+        official, rumour, stale = items
+        self.assertEqual(official["information_type"], "official_exchange_filing")
+        self.assertEqual(official["source_reliability"], "official_primary")
+        self.assertEqual(official["sentiment"], "positive")
+        self.assertEqual(official["freshness"], "fresh")
+        self.assertEqual(rumour["information_type"], "reported_rumour")
+        self.assertEqual(rumour["source_reliability"], "aggregated_headline_source")
+        self.assertEqual(rumour["sentiment"], "mixed")
+        self.assertEqual(rumour["freshness"], "fresh")
+        self.assertEqual(stale["freshness"], "stale")
+        for item in items:
+            self.assertEqual(item["sentiment_method"], "keyword_heuristic")
+            self.assertFalse(item["sentiment_is_fact"])
+
+    def test_intelligence_marks_unknown_and_future_publication_times(self):
+        now = datetime.datetime(2026, 12, 15, 20, 0, tzinfo=datetime.timezone.utc)
+        items = [
+            {"source": "Yahoo Finance", "title": "Story", "time": None},
+            {"source": "Yahoo Finance", "title": "Story",
+             "time": now + datetime.timedelta(minutes=5)},
+        ]
+        news.annotate_intelligence(items, now)
+        self.assertEqual(items[0]["freshness"], "unknown")
+        self.assertIsNone(items[0]["freshness_age_minutes"])
+        self.assertEqual(items[1]["freshness"], "future_dated")
+
     def test_state_forgets_after_30_days(self):
         state = {"seen": {"old": "2026-08-01T00:00:00+00:00"}}
         now = news.parse_time(NOW)

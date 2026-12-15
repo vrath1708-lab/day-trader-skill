@@ -74,6 +74,15 @@ PLACEHOLDER = "you@example.com"
 BROWSER_UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 KEEP_DAYS = 30
 MOVE_PCT = 3.0  # a stock this far from yesterday's close is flagged as moving
+POSITIVE_SENTIMENT = re.compile(
+    r"\b(?:beat|beats|growth|profit|approval|approved|award|raise|raises|raised|"
+    r"upgrade|upgraded|surge|surges|gain|gains|record high|dividend|buyback)\b", re.I)
+NEGATIVE_SENTIMENT = re.compile(
+    r"\b(?:miss|misses|loss|losses|cut|cuts|warning|downgrade|downgraded|lawsuit|"
+    r"halt|fraud|bankruptcy|breach|recall|resign|resignation|probe|decline|falls|"
+    r"drops|slumps)\b", re.I)
+RUMOUR_MARKERS = re.compile(
+    r"\b(?:rumou?rs?|unconfirmed|alleged(?:ly)?)\b", re.I)
 
 ITEMS_8K = {
     "1.01": "material agreement", "1.02": "agreement ended", "1.03": "bankruptcy",
@@ -536,7 +545,8 @@ def parse_sec_atom(data, ticker):
         out.append({"id": "sec:" + acc, "source": "SEC EDGAR", "kind": "filing", "form": form,
                     "ticker": ticker, "title": title, "summary": _text(entry, "form-name"),
                     "items": items, "important": bool(set(items) & IMPORTANT_ITEMS),
-                    "link": link, "time": parse_time(_text(entry, "updated"))})
+                    "link": link, "time": parse_time(_text(entry, "updated")),
+                    "source_type": "regulatory_filing", "source_verified": True})
     return out
 
 
@@ -600,6 +610,66 @@ def tag(items, watch):
         it["tags"] = [label for label, rx in KEYWORDS if re.search(rx, hay, re.I)]
         if it["kind"] == "filing" and "2.02" in it.get("items", []) and "earnings" not in it["tags"]:
             it["tags"].insert(0, "earnings")
+    return items
+
+
+def annotate_intelligence(items, now, freshness_hours=48):
+    """Attach provenance and explicitly heuristic interpretation labels."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_dt.timezone.utc)
+    else:
+        now = now.astimezone(_dt.timezone.utc)
+    for it in items:
+        source_type = it.get("source_type")
+        source = it.get("source")
+        if source_type == "official_exchange_rss":
+            reliability = "official_primary"
+            information_type = "official_exchange_filing"
+        elif source_type == "regulatory_filing" or source == "SEC EDGAR":
+            reliability = "regulatory_primary"
+            information_type = "regulatory_filing"
+        elif source == "Yahoo Finance":
+            reliability = "aggregated_headline_source"
+            information_type = "reported_headline"
+        else:
+            reliability = "unknown"
+            information_type = "unverified_report"
+
+        text = "%s %s" % (it.get("title") or "", it.get("summary") or "")
+        if RUMOUR_MARKERS.search(text):
+            information_type = "reported_rumour"
+        positive = bool(POSITIVE_SENTIMENT.search(text))
+        negative = bool(NEGATIVE_SENTIMENT.search(text))
+        sentiment = ("mixed" if positive and negative else
+                     "positive" if positive else
+                     "negative" if negative else "unclassified")
+
+        published = it.get("published_at") or it.get("time")
+        age_minutes = None
+        if published is None:
+            freshness = "unknown"
+        else:
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=_dt.timezone.utc)
+            else:
+                published = published.astimezone(_dt.timezone.utc)
+            age_minutes = (now - published).total_seconds() / 60.0
+            if age_minutes < 0:
+                freshness = "future_dated"
+            elif age_minutes <= freshness_hours * 60:
+                freshness = "fresh"
+            else:
+                freshness = "stale"
+
+        it.update({
+            "information_type": information_type,
+            "source_reliability": reliability,
+            "freshness": freshness,
+            "freshness_age_minutes": age_minutes,
+            "sentiment": sentiment,
+            "sentiment_method": "keyword_heuristic",
+            "sentiment_is_fact": False,
+        })
     return items
 
 
@@ -668,7 +738,11 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
     items = []
     for t in sorted(watch):
         try:
-            items += parse_rss(fetcher.get(yahoo_url(t), "yahoo-%s.xml" % t), t)
+            headlines = parse_rss(fetcher.get(yahoo_url(t), "yahoo-%s.xml" % t), t)
+            retrieved_at = _dt.datetime.now(_dt.timezone.utc)
+            for item in headlines:
+                item["retrieved_at"] = retrieved_at
+            items += headlines
         except NewsError as exc:
             errors.append("headlines for %s: %s" % (t, exc))
     if india_market:
@@ -769,6 +843,12 @@ def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
         extra = []
         if it["tags"]:
             extra.append("tags: " + ", ".join(it["tags"]))
+        extra.append("type: %s; source tier: %s; freshness: %s; sentiment: %s "
+                     "(keyword heuristic, not fact)" % (
+                         it.get("information_type", "unclassified"),
+                         it.get("source_reliability", "unknown"),
+                         it.get("freshness", "unknown"),
+                         it.get("sentiment", "unclassified")))
         extra.append(it["link"])
         out.append("      " + "  ".join(extra))
     for e in errors:
@@ -843,6 +923,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     forms = [f.strip().upper() for f in args.forms.split(",") if f.strip()]
     items = collect(fetcher, watch, state, sec=sec, forms=forms, errors=errors)
     items = dedupe(tag(items, watch))
+    annotate_intelligence(items, now, args.hours)
     shown = select(items, state, now, hours=args.hours, show_all=args.all)
     moves = [] if args.no_moves else collect_moves(fetcher, watch, errors)
     if args.json:
