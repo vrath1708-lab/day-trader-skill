@@ -39,8 +39,8 @@ Quotes (free, delayed, unofficial; for alerts only, never for timing an order):
           CSV; it answered 404 on 2026-10-13, kept for when it is back)
   --offline DIR reads DIR/<source>-<TICKER>.json|csv (or .json.gz) instead.
 
-NYSE calendar: the 2026 and 2027 holidays and 1:00 p.m. early closes as
-published at https://www.nyse.com/markets/hours-calendars (read 2026-10-13).
+NYSE calendar: the 2026-2028 holidays and 1:00 p.m. early closes as
+published at https://www.nyse.com/markets/hours-calendars (read 2026-12-15).
 Outside those years the clock says the holiday list is unknown.
 """
 

@@ -237,6 +237,9 @@ wash sales likely. Nothing here is tax advice.
 - India's holiday calendar is unavailable in the default profile, so session
   checks use weekdays only and display that fallback. Verify NSE holidays and
   special sessions independently.
+- The bundled US exchange holiday calendar is verified through 2028; later
+  years report that the holiday list is unknown. Verify future dates against
+  the exchange calendar.
 - NSE announcements are matched by company names in the configured CSV;
   unmatched names may not be attributed. BSE announcements are not configured.
 - The analyst and Pelosi skills are US-only (SEC and Congress filings).

@@ -89,7 +89,7 @@ close, so "flat by close" at 15:55 rings at 12:55 on those days.
 
 For US, the regular session is 9:30 a.m. to 4:00 p.m. New York time, closed
 on weekends and on these holidays, from nyse.com/markets/hours-calendars
-(read 2026-10-13):
+(read 2026-12-15):
 
 - 2026: Jan 1, Jan 19, Feb 16, Apr 3 (Good Friday), May 25, Jun 19, Jul 3
   (Independence Day observed), Sep 7, Nov 26, Dec 25. Early close 1:00 p.m. on
@@ -97,6 +97,8 @@ on weekends and on these holidays, from nyse.com/markets/hours-calendars
 - 2027: Jan 1, Jan 18, Feb 15, Mar 26 (Good Friday), May 31, Jun 18
   (Juneteenth observed), Jul 5 (Independence Day observed), Sep 6, Nov 25,
   Dec 24 (Christmas observed). Early close 1:00 p.m. on Nov 26.
+- 2028: Jan 17, Feb 21, Apr 14 (Good Friday), May 29, Jun 19, Jul 4, Sep 4,
+  Nov 23, Dec 25. Early close 1:00 p.m. on Jul 3 and Nov 24.
 
 For India, the profile uses 09:15-15:30 Asia/Kolkata and weekdays only; the
 NSE holiday calendar is unavailable and the tool reports that fallback.

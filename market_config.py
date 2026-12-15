@@ -36,11 +36,22 @@ US_HOLIDAYS = {
     "2027-09-06": "Labor Day",
     "2027-11-25": "Thanksgiving Day",
     "2027-12-24": "Christmas Day (observed)",
+    "2028-01-17": "Martin Luther King, Jr. Day",
+    "2028-02-21": "Washington's Birthday",
+    "2028-04-14": "Good Friday",
+    "2028-05-29": "Memorial Day",
+    "2028-06-19": "Juneteenth National Independence Day",
+    "2028-07-04": "Independence Day",
+    "2028-09-04": "Labor Day",
+    "2028-11-23": "Thanksgiving Day",
+    "2028-12-25": "Christmas Day",
 }
 US_EARLY_CLOSES = {
     "2026-11-27": "day after Thanksgiving",
     "2026-12-24": "Christmas Eve",
     "2027-11-26": "day after Thanksgiving",
+    "2028-07-03": "day before Independence Day",
+    "2028-11-24": "day after Thanksgiving",
 }
 
 PROFILES: Dict[str, MarketProfile] = {
@@ -65,7 +76,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "no_entries_after": "15:30",
         "holidays": US_HOLIDAYS,
         "early_closes": US_EARLY_CLOSES,
-        "calendar_years": (2026, 2027),
+        "calendar_years": (2026, 2027, 2028),
         "holiday_calendar_available": True,
     },
     "IN": {

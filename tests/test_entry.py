@@ -331,7 +331,7 @@ class Calendar(unittest.TestCase):
         self.assertEqual((r["status"], r["phase"]), ("no-data", "open"))
         r = at("2026-10-20 10:15")                                # Yahoo sent yesterday's bars only
         self.assertEqual(r["status"], "no-data")
-        self.assertFalse(at("2028-03-01 10:30")["calendar_known"])
+        self.assertFalse(at("2029-03-01 10:30")["calendar_known"])
 
     def test_yahoo_errors(self):
         bad = json.dumps({"chart": {"result": None, "error": {"code": "Not Found",
