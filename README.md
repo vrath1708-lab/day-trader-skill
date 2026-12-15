@@ -206,6 +206,25 @@ The tests run offline on fixtures cut from real US and NSE data: TSLA's
 House Clerk's 2026 index, real PTR text and real XBRL facts. The US fixtures
 reproduce the numbers in the example above.
 
+## Shared indicator engine
+
+`market_indicators.py` provides standard-library, bar-aligned SMA/EMA, Wilder
+RSI/ATR/ADX, MACD, Stochastic RSI, ROC, Bollinger Bands and historical
+volatility, plus session and anchored VWAP. Volume tools include volume
+averages, relative volume, spikes and OBV. Structure helpers expose
+right-bar-confirmed swing levels, support/resistance, close-confirmed BOS and
+CHoCH, one-time wick-and-reclaim liquidity sweeps, three-bar fair-value gaps,
+pivot-candle supply/demand zones, and completed previous day/week/month levels.
+These are explicit rule-based calculations, not trade recommendations.
+
+Missing values suppress affected calculations; indicator warmup and pivot
+confirmation are aligned to the point when the result becomes knowable.
+Historical-volatility annualization and candle-based structure definitions
+are conventions, not universal standards. Delivery percentage is calculated
+only when both exchange delivery volume and traded volume are supplied; this
+project does not source that field automatically. No signal is inferred when
+that data is unavailable.
+
 ## Fine print
 
 **Not financial advice.** This is software that reads public data and does
@@ -292,7 +311,7 @@ trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
-market_indicators.py shared causal SMA, EMA, Wilder RSI/ATR, VWAP and confirmed pivots
+market_indicators.py shared causal indicators, volume tools and market structure
 tests/              unittest suite + offline fixtures
 ```
 
