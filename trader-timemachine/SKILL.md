@@ -89,7 +89,21 @@ errors are recorded in the output.
 4. **The history.** The plan's own rule (the same opening range, stop rule
    and target R) runs again on every one of those past sessions. That is
    what really happened, not a simulation.
-5. **The verdict** is one line from the numbers. It looks only at the
+5. **Validation, not optimization.** The fixed rule is summarized on an
+   earlier chronological segment and a later holdout split into sequential
+   folds; no parameters are fit or selected from either segment. The report
+   also shows prior-session trend
+   regimes: the last complete close is compared with the mean of the configured
+   number of earlier closes, with the configured neutral band separating
+   sideways from up/down trends. Current-session bars are never used.
+   A Wilson confidence interval is shown for target share among trades that
+   hit either target or stop. Trades still open at the cutoff are excluded
+   from that interval but remain in average R. The break-even comparison is
+   gross of costs. A wide or overlapping interval is inconclusive, and even
+   an interval outside break-even is not proof of a future edge. The interval
+   assumes independent decisive outcomes and does not adjust for serial
+   dependence.
+6. **The verdict** is one line from the numbers. It looks only at the
    replays that hit one side, and asks how often the target came first. A
    bigger target needs to win less often to break even: 1 in (1 + R). That
    is 50 % at 1R, 33 % at 2R, 25 % at 3R. Less than 5 points from break-even:
@@ -98,7 +112,7 @@ errors are recorded in the output.
    more: "Strongly toward" one of them. So a 2R plan with target first
    24.1 % and stop first 50.5 % is close to break-even (it needs 33 % of
    the 74.6 % that hit a side, and got 32 %), not a loser.
-6. **Below the verdict**, when it applies: a line when more than 40 % of the
+7. **Below the verdict**, when it applies: a line when more than 40 % of the
    replays hit neither (the price at `--until` decides those), and the
    average R when its sign goes against the lean. Those can only point the
    other way because of the replays that hit neither.
@@ -106,6 +120,11 @@ errors are recorded in the output.
 **The seed.** The draws come from Python's `random.Random(seed)`, seed 19 by
 default. Same plan, same data, same seed: the same numbers, on any machine.
 Say the seed with every result so the user can repeat it.
+
+The `timemachine_validation` object in `trader/config.json` controls the
+historical trend lookback, neutral band, later holdout fraction, and confidence
+level and fold count. Defaults are 20 sessions, 2 percent, 30 percent, three
+folds, and 95 percent.
 
 **5-minute bars only.** Yahoo keeps 60 days of 5-min bars but only about 7
 days of 1-min bars, too few sessions for a fair pool. It refuses, in one

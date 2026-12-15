@@ -49,6 +49,10 @@ CONTRACT_CFG = {
             "debt_equity_max": 1, "pe_ratio_max": 40,
         },
     },
+    "timemachine_validation": {
+        "lookback_sessions": 20, "neutral_band_pct": 2.0,
+        "holdout_fraction": 0.3, "forward_folds": 3, "confidence_level": 0.95,
+    },
 }
 # v1's rules, for the weights mode tests
 V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_usd": 2000, "min_order_usd": 5,

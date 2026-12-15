@@ -744,6 +744,124 @@ def rule_stop(rule, oh, ol, entry, long):
     return cents_away(entry * (1 - frac) if long else entry * (1 + frac), long)
 
 
+def _wilson_bounds(successes, trials, confidence_level):
+    if trials <= 0:
+        return None
+    z = statistics.NormalDist().inv_cdf((1.0 + confidence_level) / 2.0)
+    proportion = successes / float(trials)
+    z_squared = z * z
+    denominator = 1.0 + z_squared / trials
+    center = (proportion + z_squared / (2.0 * trials)) / denominator
+    margin = (z * math.sqrt(proportion * (1.0 - proportion) / trials +
+                            z_squared / (4.0 * trials * trials)) / denominator)
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def wilson_interval(successes, trials, confidence_level):
+    """Return a rounded Wilson score interval for a binomial proportion."""
+    bounds = _wilson_bounds(successes, trials, confidence_level)
+    return [round(bound, 4) for bound in bounds] if bounds is not None else None
+
+
+def outcome_validation(trades, target_r, confidence_level):
+    decisive = sum(1 for trade in trades if trade["outcome"] in ("target", "stop"))
+    targets = sum(1 for trade in trades if trade["outcome"] == "target")
+    break_even = 1.0 / (1.0 + target_r)
+    bounds = _wilson_bounds(targets, decisive, confidence_level)
+    interval = [round(bound, 4) for bound in bounds] if bounds is not None else None
+    if bounds is None:
+        assessment = "insufficient_decisive_outcomes"
+        target_rate = None
+    else:
+        target_rate = targets / float(decisive)
+        assessment = ("above_break_even" if bounds[0] > break_even else
+                      "below_break_even" if bounds[1] < break_even else "inconclusive")
+    return {
+        "decisive_trades": decisive,
+        "target_share": round(target_rate, 4) if target_rate is not None else None,
+        "target_share_wilson_interval": interval,
+        "confidence_level": confidence_level,
+        "gross_break_even_target_share": round(break_even, 4),
+        "assessment": assessment,
+    }
+
+
+def _session_regimes(sessions, lookback, neutral_band_pct):
+    """Classify each session using only closes from earlier complete sessions."""
+    prior_closes = []
+    regimes = {}
+    for day, bars in sessions:
+        regime = "insufficient_history"
+        if len(prior_closes) >= lookback:
+            baseline = statistics.mean(prior_closes[-lookback:])
+            change_pct = (prior_closes[-1] / baseline - 1.0) * 100.0
+            regime = ("uptrend" if change_pct > neutral_band_pct else
+                      "downtrend" if change_pct < -neutral_band_pct else "sideways")
+        regimes[day] = regime
+        if bars:
+            last_bar = bars[max(bars)] if isinstance(bars, dict) else bars[-1]
+            prior_closes.append(last_bar["c"])
+    return regimes
+
+
+def _period_summary(sessions, trades, target_r, confidence_level):
+    dates = {day for day, _ in sessions}
+    period_trades = [trade for trade in trades if trade["date"] in dates]
+    return {
+        "sessions": len(sessions),
+        "from": min(dates) if dates else None,
+        "to": max(dates) if dates else None,
+        "triggered": len(period_trades),
+        "target": sum(1 for trade in period_trades if trade["outcome"] == "target"),
+        "stop": sum(1 for trade in period_trades if trade["outcome"] == "stop"),
+        "close": sum(1 for trade in period_trades if trade["outcome"] == "close"),
+        "avg_R": (round(statistics.mean(trade["R"] for trade in period_trades), 3)
+                  if period_trades else None),
+        "validation": outcome_validation(period_trades, target_r, confidence_level),
+    }
+
+
+def _walk_forward_summary(sessions, trades, holdout_fraction, target_r, confidence_level,
+                          forward_folds=3):
+    if len(sessions) < 2:
+        earlier, holdout = sessions, []
+    else:
+        split = max(1, min(len(sessions) - 1,
+                           int(len(sessions) * (1.0 - holdout_fraction))))
+        earlier, holdout = sessions[:split], sessions[split:]
+    fold_count = min(forward_folds, len(holdout))
+    folds = []
+    for index in range(fold_count):
+        start = int(index * len(holdout) / fold_count)
+        end = int((index + 1) * len(holdout) / fold_count)
+        folds.append(_period_summary(
+            holdout[start:end], trades, target_r, confidence_level))
+    return {
+        "method": "chronological fixed-rule holdout in sequential folds; no parameters are fitted",
+        "holdout_fraction": holdout_fraction,
+        "earlier": _period_summary(earlier, trades, target_r, confidence_level),
+        "holdout": _period_summary(holdout, trades, target_r, confidence_level),
+        "folds": folds,
+    }
+
+
+def _regime_summary(trades, target_r, confidence_level):
+    groups = {}
+    for trade in trades:
+        groups.setdefault(trade["regime"], []).append(trade)
+    return {
+        regime: {
+            "triggered": len(rows),
+            "target": sum(1 for trade in rows if trade["outcome"] == "target"),
+            "stop": sum(1 for trade in rows if trade["outcome"] == "stop"),
+            "close": sum(1 for trade in rows if trade["outcome"] == "close"),
+            "avg_R": round(statistics.mean(trade["R"] for trade in rows), 3),
+            "validation": outcome_validation(rows, target_r, confidence_level),
+        }
+        for regime, rows in sorted(groups.items())
+    }
+
+
 def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close beyond it (up to the --until bar), then stop first, then
@@ -751,6 +869,10 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
     long = side == "buy"
     n = rule["or_minutes"] // 5
     trades = []
+    validation_settings = market_config.current()["timemachine_validation"]
+    regimes = _session_regimes(
+        sessions, validation_settings["lookback_sessions"],
+        validation_settings["neutral_band_pct"])
     for d, D in sessions:
         oh, ol = opening_range(D, n)
         kk = next((i for i in range(n, last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
@@ -778,7 +900,7 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
         R = ((t - e) if long else (e - t)) / risk if oc == "target" else -1.0 if oc == "stop" else \
             ((cl - e) if long else (e - cl)) / risk
         trade = {"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
-                 "outcome": oc or "close", "R": round(R, 2)}
+                 "outcome": oc or "close", "R": round(R, 2), "regime": regimes[d]}
         if cost_model:
             gross = ((exit_price - e) if long else (e - exit_price)) * quantity
             charge = market_costs.round_trip(e, exit_price, quantity, cost_model, side)
@@ -793,6 +915,17 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
         "green": sum(1 for x in trades if x["R"] > 0),
         "avg_R": round(statistics.mean(x["R"] for x in trades), 3) if trades else None,
         "rule": rule, "trades": trades,
+        "walk_forward": _walk_forward_summary(
+            sessions, trades, validation_settings["holdout_fraction"], rule["target_r"],
+            validation_settings["confidence_level"], validation_settings["forward_folds"]),
+        "regime_settings": {
+            "lookback_sessions": validation_settings["lookback_sessions"],
+            "neutral_band_pct": validation_settings["neutral_band_pct"],
+        },
+        "validation": outcome_validation(
+            trades, rule["target_r"], validation_settings["confidence_level"]),
+        "regimes": _regime_summary(
+            trades, rule["target_r"], validation_settings["confidence_level"]),
     }
     if cost_model:
         gross = [trade["gross_pnl"] for trade in trades]
@@ -1209,6 +1342,33 @@ def report(doc):
                          "those %d real sessions fired %d times: %d target, %d stop, %d neither. Average R %+.3f."
                          % (ru["or_minutes"], stop_words, ru["target_r"], h["sessions"], h["triggered"],
                             h["target"], h["stop"], h["close"], h["avg_R"]))
+            validation = h["walk_forward"]
+            lines.append("Chronological holdout (fixed rule; no parameter fitting): earlier %d/%d triggered, "
+                         "later %.0f%% period %d/%d triggered across %d sequential folds."
+                         % (validation["earlier"]["triggered"], validation["earlier"]["sessions"],
+                            validation["holdout_fraction"] * 100.0,
+                            validation["holdout"]["triggered"], validation["holdout"]["sessions"],
+                            len(validation["folds"])))
+            for label, period in (("Earlier period", validation["earlier"]),
+                                  ("Later holdout", validation["holdout"])):
+                lines.append(_validation_line(label, period["validation"]))
+            for index, fold in enumerate(validation["folds"], 1):
+                lines.append("Forward fold %d (%s to %s): %d/%d triggered."
+                             % (index, fold["from"], fold["to"],
+                                fold["triggered"], fold["sessions"]))
+                lines.append("  " + _validation_line("Fold %d" % index, fold["validation"]))
+            regimes = h["regimes"]
+            if regimes:
+                regime_settings = h["regime_settings"]
+                lines.append("Prior-session trend regimes (%d-session mean; neutral band +/-%.2f%%):"
+                             % (regime_settings["lookback_sessions"],
+                                regime_settings["neutral_band_pct"]))
+                for regime, summary in regimes.items():
+                    lines.append("  %s: %d triggered, average R %+.3f."
+                                 % (regime, summary["triggered"], summary["avg_R"]))
+                    lines.append("  " + _validation_line(regime, summary["validation"]))
+            lines.append(_validation_line("Full history", h["validation"]))
+            lines.append("Wilson intervals assume independent decisive outcomes; serial dependence and costs are not adjusted.")
             if "total_net_pnl" in h:
                 lines.append("History P&L for %d share%s per triggered trade: gross %s, estimated costs %s, net %s."
                              % (h["quantity"], "" if h["quantity"] == 1 else "s",
@@ -1228,6 +1388,24 @@ def report(doc):
                         ", ".join(x["date"] for x in doc["data"]["short_sessions_left_out"])))
     lines.append(doc["note"] + " Repeat this run with --seed %d." % m["seed"])
     return lines
+
+
+def _validation_line(label, validation):
+    share = validation["target_share"]
+    interval = validation["target_share_wilson_interval"]
+    if share is None or interval is None:
+        return "%s: no decisive target/stop outcomes." % label
+    confidence_pct = validation["confidence_level"] * 100.0
+    assessment = {
+        "above_break_even": "interval above gross break-even",
+        "below_break_even": "interval below gross break-even",
+        "inconclusive": "inconclusive",
+    }.get(validation["assessment"], "insufficient data")
+    return ("%s: target share %.1f%% (%g%% Wilson interval %.1f-%.1f%%, gross break-even %.1f%%, "
+            "%d decisive); %s."
+            % (label, share * 100.0, confidence_pct, interval[0] * 100.0,
+               interval[1] * 100.0, validation["gross_break_even_target_share"] * 100.0,
+               validation["decisive_trades"], assessment))
 
 
 def render_chart(doc, height=17):

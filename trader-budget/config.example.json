@@ -63,5 +63,12 @@
       "debt_equity_max": 1,
       "pe_ratio_max": 40
     }
+  },
+  "timemachine_validation": {
+    "lookback_sessions": 20,
+    "neutral_band_pct": 2.0,
+    "holdout_fraction": 0.3,
+    "forward_folds": 3,
+    "confidence_level": 0.95
   }
 }

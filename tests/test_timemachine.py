@@ -154,6 +154,8 @@ class Reel(unittest.TestCase):
                      "target first   29.4 %", "stop first     25.5 %", "neither        45.1 %   still open at 4:00 PM",
                      "green          51.7 %", "median 364.36, 90 % of replays between 355.54 and 373.54",
                      "Average R: +0.034", "fired 33 times: 13 target, 15 stop, 5 neither. Average R -0.062",
+                     "Chronological holdout (fixed rule; no parameter fitting)",
+                     "Wilson interval", "Prior-session trend regimes",
                      "Close to a coin flip: target first 29.4 % vs stop first 25.5 %.\n45.1 % of the replays "
                      "hit neither by 4:00 PM; the price at 4:00 PM decides those.", "not a prediction", "--seed 19"):
             self.assertIn(line, text)
@@ -188,6 +190,62 @@ class Seeds(unittest.TestCase):
             machine(replays=0)
         with self.assertRaises(tm.TMError):
             machine(window=11)
+
+
+class StatisticalValidation(unittest.TestCase):
+    def test_wilson_interval_and_break_even_assessment(self):
+        self.assertEqual(tm.wilson_interval(5, 10, 0.95), [0.2366, 0.7634])
+        self.assertIsNone(tm.wilson_interval(0, 0, 0.95))
+        trades = ([{"outcome": "target"}] * 9 + [{"outcome": "stop"}] +
+                  [{"outcome": "close"}] * 3)
+        validation = tm.outcome_validation(trades, 1.0, 0.95)
+        self.assertEqual(validation["decisive_trades"], 10)
+        self.assertEqual(validation["target_share"], 0.9)
+        self.assertEqual(validation["assessment"], "above_break_even")
+        self.assertEqual(validation["gross_break_even_target_share"], 0.5)
+
+    def test_regime_uses_only_preceding_complete_sessions(self):
+        sessions = []
+        for index in range(22):
+            close = 200.0 if index == 20 else 100.0
+            sessions.append(("2026-01-%02d" % (index + 1), {0: {"c": close}}))
+        regimes = tm._session_regimes(sessions, 20, 2.0)
+        self.assertEqual(regimes["2026-01-20"], "insufficient_history")
+        self.assertEqual(regimes["2026-01-21"], "sideways")
+        self.assertEqual(regimes["2026-01-22"], "uptrend")
+
+    def test_chronological_holdout_keeps_later_sessions_out_of_earlier_summary(self):
+        sessions = [("2026-01-%02d" % (index + 1), {}) for index in range(10)]
+        trades = [
+            {"date": day, "outcome": "target" if index == 9 else "stop", "R": 1.0}
+            for index, (day, _) in enumerate(sessions)
+        ]
+        result = tm._walk_forward_summary(sessions, trades, 0.3, 1.0, 0.95)
+        self.assertEqual(result["earlier"]["sessions"], 7)
+        self.assertEqual(result["earlier"]["triggered"], 7)
+        self.assertEqual(result["earlier"]["validation"]["target_share"], 0.0)
+        self.assertEqual(result["holdout"]["sessions"], 3)
+        self.assertEqual(result["holdout"]["triggered"], 3)
+        self.assertAlmostEqual(result["holdout"]["validation"]["target_share"], 1.0 / 3.0, places=3)
+        self.assertEqual(len(result["folds"]), 3)
+        self.assertEqual([(fold["from"], fold["to"]) for fold in result["folds"]],
+                         [("2026-01-08", "2026-01-08"), ("2026-01-09", "2026-01-09"),
+                          ("2026-01-10", "2026-01-10")])
+        self.assertIn("no parameters are fitted", result["method"])
+
+    def test_validation_configuration_merges_and_rejects_bad_values(self):
+        old = tm.market_config.current()
+        try:
+            profile = tm.market_config.configure({
+                "market": "US", "timemachine_validation": {"lookback_sessions": 12}})
+            self.assertEqual(profile["timemachine_validation"]["lookback_sessions"], 12)
+            self.assertEqual(profile["timemachine_validation"]["holdout_fraction"], 0.30)
+            self.assertEqual(profile["timemachine_validation"]["forward_folds"], 3)
+            with self.assertRaises(tm.market_config.MarketConfigError):
+                tm.market_config.configure({
+                    "market": "US", "timemachine_validation": {"confidence_level": 1.0}})
+        finally:
+            tm.market_config.configure(old)
 
 
 class IndiaCosts(unittest.TestCase):

@@ -3,6 +3,7 @@
 import copy
 import datetime
 import json
+import math
 import os
 import re
 from typing import Any, Dict, Optional, Tuple
@@ -96,6 +97,14 @@ SWING_DEFAULTS = {
     },
 }
 
+TIMEMACHINE_VALIDATION_DEFAULTS = {
+    "lookback_sessions": 20,
+    "neutral_band_pct": 2.0,
+    "holdout_fraction": 0.30,
+    "forward_folds": 3,
+    "confidence_level": 0.95,
+}
+
 PROFILES: Dict[str, MarketProfile] = {
     "US": {
         "market": "US",
@@ -124,6 +133,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "calendar_years": (2026, 2027, 2028),
         "holiday_calendar_available": True,
         "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="SPY")),
+        "timemachine_validation": copy.deepcopy(TIMEMACHINE_VALIDATION_DEFAULTS),
     },
     "IN": {
         "market": "IN",
@@ -156,6 +166,7 @@ PROFILES: Dict[str, MarketProfile] = {
         "calendar_years": INDIA_CALENDARS["NSE"]["calendar_years"],
         "holiday_calendar_available": True,
         "swing": copy.deepcopy(dict(SWING_DEFAULTS, benchmark="^NSEI")),
+        "timemachine_validation": copy.deepcopy(TIMEMACHINE_VALIDATION_DEFAULTS),
     },
 }
 
@@ -223,6 +234,9 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     swing_overrides = overrides.pop("swing", None)
     if swing_overrides is not None and not isinstance(swing_overrides, dict):
         raise MarketConfigError("swing must be an object")
+    validation_overrides = overrides.pop("timemachine_validation", None)
+    if validation_overrides is not None and not isinstance(validation_overrides, dict):
+        raise MarketConfigError("timemachine_validation must be an object")
     if market == "IN":
         for key, us_default in (
                 ("no_entries_before", "09:45"),
@@ -244,6 +258,8 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
                 profile["swing"][key].update(value)
             else:
                 profile["swing"][key] = value
+    if validation_overrides is not None:
+        profile["timemachine_validation"].update(validation_overrides)
     cost_model = overrides.pop("cost_model", None)
     profile.update(overrides)
     if cost_model is not None:
@@ -263,6 +279,23 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
             market_costs.validate_model(profile.get("cost_model"))
         except market_costs.CostModelError as exc:
             raise MarketConfigError(str(exc))
+    validation = profile["timemachine_validation"]
+    if set(validation) != set(TIMEMACHINE_VALIDATION_DEFAULTS):
+        raise MarketConfigError("timemachine_validation must define all supported validation settings")
+    for key in ("lookback_sessions", "forward_folds"):
+        value = validation[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+            raise MarketConfigError("timemachine_validation.%s must be an integer of at least 2" % key)
+    for key in ("neutral_band_pct", "holdout_fraction", "confidence_level"):
+        value = validation[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise MarketConfigError("timemachine_validation.%s must be a finite number" % key)
+    if validation["neutral_band_pct"] < 0:
+        raise MarketConfigError("timemachine_validation.neutral_band_pct must be non-negative")
+    if not 0 < validation["holdout_fraction"] < 1:
+        raise MarketConfigError("timemachine_validation.holdout_fraction must be between 0 and 1")
+    if not 0.5 < validation["confidence_level"] < 1:
+        raise MarketConfigError("timemachine_validation.confidence_level must be between 0.5 and 1")
     if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
         profile["holiday_calendar_available"] = True
         if "calendar_years" not in overrides:

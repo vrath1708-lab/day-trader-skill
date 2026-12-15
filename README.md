@@ -100,6 +100,18 @@ offset timestamps are converted to UTC. The symbol, prices, OHLC ranges,
 volume and duplicate timestamps are validated. The CSV's provenance is
 included in the Time Machine result.
 
+The Time Machine also compares the fixed historical rule across earlier and
+later chronological periods (the later holdout is divided into sequential
+folds), reports outcomes by a prior-session trend
+classification (last close versus the mean of earlier closes), and gives a
+Wilson interval for target share among trades that hit either target or stop.
+These checks do not fit or optimize strategy parameters; confidence intervals
+are descriptive, gross of costs, and are not proof of future performance; the
+intervals assume independent decisive outcomes and do not adjust for serial
+dependence. Their lookback, trend-neutral band, holdout fraction, fold count,
+and confidence level are configurable under `timemachine_validation` in the
+shared config.
+
 Swing defaults are in the shared market profile and can be overridden with
 the `swing` object in `trader/config.json`. US uses SPY, NSE uses `^NSEI`, and
 BSE uses `^BSESN` as the default relative-strength benchmark. The swing
