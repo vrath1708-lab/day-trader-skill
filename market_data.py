@@ -276,9 +276,15 @@ class GrowwProvider:
                 if exc.code == 429 and attempt == 0:
                     self._sleep(GROWW_BACKOFF)
                     continue
-                if exc.code in (401, 403):
-                    raise ProviderError("Groww rejected the access token (HTTP %d%s); tokens expire "
-                                        "daily at 6:00 AM" % (exc.code, detail))
+                if exc.code == 401:
+                    raise ProviderError("Groww rejected the access token (HTTP 401%s); tokens expire "
+                                        "daily at 6:00 AM" % detail)
+                if exc.code == 403:
+                    # Seen live with a valid token whose account could read /v1/user/detail:
+                    # Groww refuses historical candles without an active Trading API subscription.
+                    raise ProviderError("Groww refused historical candles for %s (HTTP 403%s); the token "
+                                        "may be valid. Check that the Groww Trading API subscription "
+                                        "is active" % (params["groww_symbol"], detail))
                 raise ProviderError("Groww answered HTTP %d for %s%s"
                                     % (exc.code, params["groww_symbol"], detail))
             except urllib.error.URLError as exc:

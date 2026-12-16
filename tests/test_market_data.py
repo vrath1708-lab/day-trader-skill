@@ -225,6 +225,17 @@ class GrowwProvider(unittest.TestCase):
         self.assertIn("GA005", message)
         self.assertNotIn(TOKEN, message)
 
+    def test_forbidden_points_at_the_subscription_not_the_token(self):
+        body = json.dumps({"status": "FAILURE", "error": {
+            "code": "403", "message": "Access forbidden for this request."}}).encode()
+        with self.assertRaises(market_data.ProviderError) as caught:
+            self.provider(FakeOpener(http_error(403, body))).fetch("INFY")
+        message = str(caught.exception)
+        self.assertIn("subscription", message)
+        self.assertIn("Access forbidden", message)
+        self.assertNotIn("6:00 AM", message)
+        self.assertNotIn(TOKEN, message)
+
     def test_failure_status_is_an_error(self):
         opener = FakeOpener(groww_body(None, status="FAILURE"))
         with self.assertRaisesRegex(market_data.ProviderError, "FAILURE for NSE-INFY: GA004"):

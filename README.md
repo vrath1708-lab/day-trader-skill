@@ -116,7 +116,11 @@ $env:GROWW_ACCESS_TOKEN = "<token from Groww's Trade API page>"   # this termina
 export GROWW_ACCESS_TOKEN="<token from Groww's Trade API page>"
 ```
 
-Keep the token out of `trader/config.json`, chat and git. Groww access tokens
+Groww's docs list an active Trading API subscription as a prerequisite. In a
+live check (December 2026), a valid token on an account without it could read
+`/v1/user/detail` but got HTTP 403 "Access forbidden" from the candles
+endpoint; the provider reports that as a subscription problem, not a token
+problem. Keep the token out of `trader/config.json`, chat and git. Groww access tokens
 expire daily at 6:00 AM, so a new one is needed each trading day; a rejected
 token is reported with that reminder and the token itself is never printed.
 Only the read-only `GET /v1/historical/candles` endpoint is called (headers
