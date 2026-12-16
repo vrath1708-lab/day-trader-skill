@@ -57,7 +57,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # realpath: works through linked installs
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from typing import Optional, Sequence

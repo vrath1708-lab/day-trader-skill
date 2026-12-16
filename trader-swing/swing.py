@@ -12,7 +12,7 @@ import sys
 import time
 from urllib.parse import quote
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # realpath: works through linked installs
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 

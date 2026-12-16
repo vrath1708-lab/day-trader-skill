@@ -46,8 +46,20 @@ plain `/trader-scanner`:
 
 ```bash
 git clone https://github.com/Jakeschincariol/day-trader-skill.git
-cp -r day-trader-skill/trader-* ~/.claude/skills/
+cp -r day-trader-skill/trader-* day-trader-skill/*.py ~/.claude/skills/
 ```
+
+The `*.py` files are the shared modules every tool imports from the folder
+above its own, so copy them too. To keep the installed skills in step with a
+clone instead, link the folders: `ln -s "$PWD"/day-trader-skill/trader-*
+~/.claude/skills/` on macOS or Linux, or a directory junction per folder on
+Windows (`New-Item -ItemType Junction -Path $HOME\.claude\skills\trader-scanner
+-Target <clone>\trader-scanner`).
+
+On Windows, `python3` may be the Microsoft Store placeholder rather than
+Python. If `python3 --version` asks you to install from the Store, turn off
+the python and python3 entries under Settings > Apps > Advanced app settings >
+App execution aliases.
 
 Project-local instead of global: copy the same folders into your repo's
 `.claude/skills/`. No Claude Code at all? Paste any single `SKILL.md` at the

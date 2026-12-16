@@ -169,3 +169,30 @@ class EveryScriptStartsStandalone(unittest.TestCase):
                                      capture_output=True, text=True, timeout=60)
                 self.assertEqual(run.returncode, 0, "%s --help failed:\n%s" % (skill, run.stderr[-800:]))
                 self.assertIn("usage", run.stdout.lower(), skill)
+
+    def test_help_runs_through_a_linked_skill_folder(self):
+        """Installed as links in ~/.claude/skills, a tool must still find the shared modules."""
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as skills:
+            link = os.path.join(skills, "trader-paper")
+            try:
+                if os.name == "nt":
+                    made = subprocess.run(["cmd", "/c", "mklink", "/J", link, os.path.join(ROOT, "trader-paper")],
+                                          capture_output=True, text=True)
+                    if made.returncode:
+                        self.skipTest("cannot create a junction here")
+                else:
+                    os.symlink(os.path.join(ROOT, "trader-paper"), link)
+            except OSError:
+                self.skipTest("cannot create a link here")
+            try:
+                run = subprocess.run([sys.executable, "-I", os.path.join(link, "paper.py"), "--help"],
+                                     cwd=skills, capture_output=True, text=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr[-800:])
+            finally:
+                if os.name == "nt":
+                    os.rmdir(link)       # removes the junction only, never the target
+                else:
+                    os.unlink(link)
