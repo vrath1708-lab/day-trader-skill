@@ -6,3 +6,6 @@
 
 # a personal session handoff note kept next to the code
 /SESSION_HANDOFF.txt
+
+# Python bytecode
+__pycache__/

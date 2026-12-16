@@ -186,6 +186,27 @@ class BrokerRecords(_Temp):
                                       "--price", str(price), "--now", now, "--portfolio", self.pf,
                                       "--config", self.cfg, "--state", self.broker_path]), 0)
 
+    def test_the_approval_records_the_setup_and_the_journal_reads_it(self):
+        with open(self.broker_path, encoding="utf-8") as fh:
+            approved = [r for r in json.load(fh)["orders"] if r.get("status") == "approved"][0]
+        self.assertEqual((approved["setup"], approved["setup_version"]), ("orb", 1))
+        trades, _ = journal.broker_trades(self.broker_path)
+        by_symbol = {t["symbol"]: t["setup"] for t in trades}
+        self.assertEqual(by_symbol["TSLA"], "orb v1")
+        self.assertIsNone(by_symbol["KO"], "a fill with no approval has no setup")
+
+    def test_an_old_broker_log_without_setups_still_loads(self):
+        with open(self.broker_path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        for rec in state["orders"]:
+            for key in ("setup", "setup_params", "setup_version"):
+                rec.pop(key, None)
+        with open(self.broker_path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        trades, _ = journal.broker_trades(self.broker_path)
+        self.assertEqual(sorted(t["symbol"] for t in trades), ["KO", "TSLA"])
+        self.assertTrue(all(t["setup"] is None for t in trades))
+
     def test_round_trips_from_fills_with_the_logged_stop(self):
         trades, notes = journal.broker_trades(self.broker_path)
         self.assertEqual([t["symbol"] for t in trades], ["TSLA", "KO"])

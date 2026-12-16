@@ -25,6 +25,8 @@ Run commands from the project root:
 ```bash
 python3 trader-paper/paper.py init --capital 100000
 python3 trader-paper/paper.py open --symbol INFY --qty 10 --entry 1500 --stop 1470 --target 1560
+python3 trader-paper/paper.py open --symbol INFY --qty 10 --entry 1500 --stop 1470 --target 1560 \
+    --from-plan trader/plan.json     # also records the setup tag for /trader-journal
 python3 trader-paper/paper.py bar --symbol INFY --open 1502 --high 1510 --low 1498 --close 1508
 python3 trader-paper/paper.py bars --symbol INFY --file bars.csv --flat-by 15:15
 python3 trader-paper/paper.py close --symbol INFY --price 1512

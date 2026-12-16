@@ -17,6 +17,7 @@ if _REPO_ROOT not in sys.path:
 
 import market_config  # noqa: E402
 import market_costs
+import trade_setup
 
 
 SCHEMA_VERSION = 1
@@ -229,7 +230,8 @@ def initialize(capital, profile, now, project_root=None, reset=False, confirmati
             "capital": state["initial_capital"]}
 
 
-def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, project_root=None):
+def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, project_root=None, setup=None):
+    """setup: an optional trade_setup tag ({"setup", "setup_params", "setup_version"}) kept on the trade."""
     path, state = _read_state(profile, project_root)
     symbol = _symbol(symbol, profile)
     quantity = _quantity(quantity)
@@ -270,6 +272,10 @@ def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, 
         "last_bar_at": None,
         "status": "open",
     }
+    name, params, version = trade_setup.read(setup or {})
+    if name is not None:
+        position.update({"setup": name, "setup_params": params,
+                         "setup_version": version if version is not None else trade_setup.SETUP_VERSION})
     state["cash"] = round(state["cash"] - debit, 2)
     state["positions"].append(position)
     state["next_trade_id"] += 1
@@ -643,6 +649,9 @@ def _parser():
     p.add_argument("--stop", required=True, type=float)
     p.add_argument("--target", required=True, type=float)
     p.add_argument("--order-type", choices=("market", "limit"), default="market")
+    p.add_argument("--setup", help="setup name to record on the trade (for example orb or level)")
+    p.add_argument("--from-plan", help="read the setup name and parameters from a trader-exit plan.json "
+                                       "(entry, stop and target still come from the flags)")
 
     p = sub.add_parser("bar", help="process a user-supplied OHLC bar for stop/target simulation")
     common(p)
@@ -673,6 +682,27 @@ def _parser():
     return parser
 
 
+def _setup_arg(args):
+    tag = {}
+    if args.from_plan:
+        try:
+            with open(args.from_plan, encoding="utf-8") as handle:
+                plan = json.load(handle)
+        except (OSError, ValueError) as exc:
+            raise PaperError("could not read --from-plan %s: %s" % (args.from_plan, exc))
+        tag = trade_setup.from_plan(plan)
+        if not tag:
+            raise PaperError("%s names no setup" % args.from_plan)
+        plan_symbol = str(plan.get("symbol") or "").upper()
+        if plan_symbol and plan_symbol != str(args.symbol).upper():
+            raise PaperError("--from-plan is for %s, not %s" % (plan_symbol, args.symbol.upper()))
+    if args.setup:
+        if tag and tag["setup"] != args.setup.strip():
+            raise PaperError("--setup %s disagrees with the plan's setup %s" % (args.setup, tag["setup"]))
+        tag = tag or {"setup": args.setup.strip(), "setup_params": {}, "setup_version": trade_setup.SETUP_VERSION}
+    return tag or None
+
+
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
@@ -684,7 +714,7 @@ def main(argv=None):
             result = initialize(args.capital, profile, now, reset=True, confirmation=args.confirm)
         elif args.command == "open":
             result = open_trade(args.symbol, args.qty, args.entry, args.stop, args.target,
-                                args.order_type, profile, now)
+                                args.order_type, profile, now, setup=_setup_arg(args))
         elif args.command == "bar":
             result = update_bar(args.symbol, args.open, args.high, args.low, args.close, profile, now)
         elif args.command == "bars":

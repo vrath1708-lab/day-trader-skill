@@ -165,14 +165,20 @@ class TheReel(unittest.TestCase):
             "symbol": "TSLA", "side": "buy", "qty": "8", "type": "market", "time_in_force": "day",
             "order_class": "bracket", "take_profit_limit_price": "370.04", "stop_loss_stop_price": "358.32",
             "plan": {"entry": 364.18, "stop": 358.32, "target": 370.04, "risk_per_share": 5.86,
-                     "max_loss": 46.88, "setup": "orb", "entry_time": "10:15 AM", "flat_by": "15:55"}})
+                     "max_loss": 46.88, "setup": "orb", "entry_time": "10:15 AM", "flat_by": "15:55",
+                     "setup_params": {"interval": "5m", "or_minutes": 15, "stop_rule": "or_mid", "target_r": 1.0},
+                     "setup_version": 1}})
         self.assertIn("bound by your $50 max loss", why)
         self.assertIn("$46.88", why)
 
     def test_the_fixture_orders_file_is_what_it_writes(self):
         with open(os.path.join(FIX, "trader-risk", "orders-tsla.json")) as fh:
             fixture = json.load(fh)["orders"][0]
-        self.assertEqual(size.bracket_order(size.size_trade(plan(), cfg(), today=TODAY)), fixture)
+        order = size.bracket_order(size.size_trade(plan(), cfg(), today=TODAY))
+        # the fixture predates setup tags and is kept as an old-format record: other tests load it unchanged
+        order["plan"].pop("setup_params")
+        order["plan"].pop("setup_version")
+        self.assertEqual(order, fixture)
 
     def test_a_limit_order(self):
         o = size.bracket_order(size.size_trade(plan(), cfg(), limit=364.18, today=TODAY))

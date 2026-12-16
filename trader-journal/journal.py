@@ -27,6 +27,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import market_config  # noqa: E402
+import trade_setup
 
 PAPER_STATE = os.path.join("trader", "paper", "state.json")
 BROKER_STATE = os.path.join("trader", "state", "broker.json")
@@ -149,7 +150,7 @@ def paper_trades(path, profile):
             bad += 1
             continue
         reason = raw.get("exit_reason") or NOT_RECORDED
-        setup = raw.get("setup")
+        setup = trade_setup.label(*trade_setup.read(raw))
         trades.append(_finish({
             "source": "paper",
             "trade_id": "P%s" % raw.get("trade_id"),
@@ -163,7 +164,7 @@ def paper_trades(path, profile):
             "closed_at": raw.get("closed_at"),
             "exit_reason_raw": reason,
             "exit_reason": EXIT_GROUPS.get(reason, reason),
-            "setup": setup if isinstance(setup, str) and setup.strip() else None,
+            "setup": setup,
             "gross_pnl": round(gross, 2),
             "costs": round(costs, 2) if costs is not None else None,
             "net_pnl": round(net, 2),
@@ -201,9 +202,11 @@ def broker_trades(path):
             bad += 1
             continue
         if side == "buy":
-            plan = _entry_decision(records, index, symbol, str(rec.get("date") or str(rec.get("at", ""))[:10]))
+            day = str(rec.get("date") or str(rec.get("at", ""))[:10])
+            plan = _entry_decision(records, index, symbol, day)
             lots.setdefault(symbol, []).append({
                 "qty": qty, "price": price, "at": rec.get("at"),
+                "setup": _entry_setup(records, index, symbol, day),
                 "stop": _num(plan.get("stop")) if plan else None,
                 "max_loss": _num(plan.get("max_loss")) if plan else None})
             continue
@@ -228,7 +231,7 @@ def broker_trades(path):
                 "closed_at": rec.get("at") or rec.get("date"),
                 "exit_reason_raw": None,
                 "exit_reason": NOT_RECORDED,
-                "setup": None,
+                "setup": lot["setup"],
                 "gross_pnl": gross,
                 "costs": None,
                 "net_pnl": None,
@@ -247,8 +250,8 @@ def broker_trades(path):
             unmatched += 1
     open_lots = sum(1 for queue in lots.values() for _ in queue)
     if trades:
-        notes.append("broker log records no commissions or fees, exit reasons or setups; "
-                     "broker trades show gross P&L only")
+        notes.append("broker log records no commissions or fees or exit reasons; "
+                     "broker trades show gross P&L only (setups are recorded on approvals from this version on)")
     if unmatched:
         notes.append("%d sell fill%s in %s had no earlier logged buy to match and %s left out"
                      % (unmatched, "" if unmatched == 1 else "s", path, "was" if unmatched == 1 else "were"))
@@ -271,6 +274,20 @@ def _entry_decision(records, fill_index, symbol, day):
                 and rec.get("status") in ("placed", "approved")):
             found[rec["status"]] = rec
     return found.get("placed") or found.get("approved")
+
+
+def _entry_setup(records, fill_index, symbol, day):
+    """The setup label from the latest placed or approved buy record that carries one, else None."""
+    found = None
+    for rec in records[:fill_index]:
+        if (isinstance(rec, dict) and str(rec.get("symbol") or "").upper() == symbol
+                and str(rec.get("side") or "").lower() == "buy"
+                and str(rec.get("date") or str(rec.get("at", ""))[:10]) == day
+                and rec.get("status") in ("placed", "approved")):
+            name = trade_setup.label(*trade_setup.read(rec))
+            if name:
+                found = name
+    return found
 
 
 # ---------------------------------------------------------------- period
@@ -388,10 +405,43 @@ def compute(trades):
         best_streak = max(best_streak, streak)
     out["longest_losing_streak"] = best_streak
     out["by_setup"] = _group(trades, lambda t: t["setup"] or NOT_RECORDED)
+    out["setup_comparison"] = compare_setups(trades)
     out["by_symbol"] = _group(trades, lambda t: t["symbol"])
     out["by_exit_reason"] = _group(trades, lambda t: t["exit_reason"])
     out["by_entry_hour"] = sorted(_group(trades, _hour_bucket), key=lambda row: row["name"])
     return out
+
+
+NOISE_TRADES = 30
+NOISE_NOTE = "under 30 trades = noise"
+
+
+def compare_setups(trades):
+    """One row per setup label: trades, win rate, average win and loss in R, expectancy in R.
+
+    R is after costs only when every trade of that setup has costs on the record (paper trades);
+    otherwise it is gross and labelled so. A setup with no stop on any trade has no R figures."""
+    groups = {}
+    for t in trades:
+        groups.setdefault(t["setup"] or NOT_RECORDED, []).append(t)
+    rows = []
+    for name, items in groups.items():
+        net_ok = all(t["r_net"] is not None for t in items)
+        rs = [t["r_net"] if net_ok else t["r_gross"] for t in items]
+        rs = [r for r in rs if r is not None]
+        wins = [r for r in rs if r > 0]
+        losses = [r for r in rs if r < 0]
+        n = len(items)
+        rows.append({
+            "setup": name, "trades": n, "r_trades": len(rs),
+            "r_basis": "net of costs" if net_ok and rs else ("gross (costs not recorded)" if rs else None),
+            "win_rate": _ratio(sum(1 for t in items if t["pnl"] > 0), n),
+            "avg_win_r": _avg(wins), "avg_loss_r": _avg(losses),
+            "expectancy_r": _avg(rs) if len(rs) == n else None,
+            "confidence": NOISE_NOTE if n < NOISE_TRADES else "%d trades: still check against random entry" % n,
+        })
+    rows.sort(key=lambda row: (-row["trades"], str(row["setup"])))
+    return rows
 
 
 def _drawdown(series, digits=2):
@@ -551,6 +601,14 @@ def render(report, profile):
                 row["name"], row["trades"], " " if row["trades"] == 1 else "s", row["wins"], row["losses"],
                 _pct_text(row["win_rate"]),
                 money(row["pnl"]), _r_text(row["avg_r"])))
+    if m.get("setup_comparison"):
+        lines.append("")
+        lines.append("Setups compared (%s):" % NOISE_NOTE)
+        for row in m["setup_comparison"]:
+            lines.append("  %-34s %3d trade%s  win rate %-4s  avg win %s  avg loss %s  expectancy %s  [%s; %s]" % (
+                row["setup"], row["trades"], " " if row["trades"] == 1 else "s", _pct_text(row["win_rate"]),
+                _r_text(row["avg_win_r"]), _r_text(row["avg_loss_r"]), _r_text(row["expectancy_r"]),
+                row["r_basis"] or "no stop recorded, R n/a", row["confidence"]))
     lines.append("")
     lines.append("Trades:")
     for t in report["trades"]:

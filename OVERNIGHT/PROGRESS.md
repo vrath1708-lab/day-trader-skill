@@ -19,3 +19,14 @@ Times are IST. Newest entries at the bottom.
 - Changed: the refusal names the missing year and the file to edit. New `calendar_expiry_note` warns in the last
   31 days of the verified year (it fires now: 17 Dec 2026). 4 tests added. Blocker B1 logged (no official 2027 data).
 - Suite 544 green, smoke passed. Next: Task 3 (setup tagging).
+
+## Task 3 done (about 55 min)
+- New root module `trade_setup.py`: one tag shape (`setup`, `setup_params`, `setup_version`) built from a trader-exit
+  plan. Budget puts it in the order's `plan` (never sent: the fingerprint and the broker payload exclude `plan`),
+  broker approvals record it, paper `open` takes `--from-plan` / `--setup`, the journal reads it from both.
+- Journal: new "Setups compared" view (trades, win rate, avg win/loss R, expectancy R, net or gross labelled,
+  "under 30 trades = noise").
+- Backward compatibility: the TSLA orders fixture is kept unchanged as an old-format record; old paper ledgers and
+  old broker logs load unchanged (tests). 13 tests added (11 in test_trade_setup.py, 2 in test_journal.py).
+- Also: `__pycache__/` git-ignored; 8 .pyc files committed by mistake in 20026a7 are removed on this branch.
+- Suite 557 green, smoke passed. Next: Task 4 (consolidate Yahoo fetching).

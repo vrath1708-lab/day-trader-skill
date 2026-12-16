@@ -60,9 +60,16 @@ What is not on a record stays unavailable, never guessed:
 - **Exit reason.** trader-paper records it (stop, target, flat_by, manual;
   gap and same-bar stop fills group under stop or target). The broker log
   does not, so broker trades show "not recorded".
-- **Setup.** Neither ledger stores the setup (orb or level) today. If a record
-  carries a `setup` field it is used; otherwise the breakdown says "not
-  recorded".
+- **Setup.** Paper trades opened with `--from-plan` (or `--setup`) and broker
+  approvals carry a setup tag: the name, its parameters (bar interval,
+  opening-range minutes, stop rule, target R) and a tag version, shown as for
+  example `orb 5m OR15 stop=or_mid 2R v1`. Older records without a tag load
+  unchanged and show "not recorded"; nothing is guessed.
+- **Setups compared.** One row per setup: trades, win rate, average win and
+  loss in R, and expectancy in R, after costs when every trade of the setup
+  has costs on the record (paper), else gross and labelled so. Every row says
+  "under 30 trades = noise" until it has 30 trades, and even then a positive
+  number still needs a check against random entries.
 - Open positions, sells with no logged buy, and buys with no logged sell are
   left out and counted in the notes.
 

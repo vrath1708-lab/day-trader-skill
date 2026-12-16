@@ -65,6 +65,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_costs
+import trade_setup
 
 # v2 defaults: the contract's config.example.json. Missing keys fall back to these.
 DEFAULTS = {
@@ -485,6 +486,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                       money(configured_amount(c, "min_order_usd", profile["market"]))))
     result = {
         "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
+        "setup_tag": trade_setup.from_plan(plan),
         "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
         "entry": ref, "entry_from": ref_from, "stop": stop, "target": target,
         "risk_per_share": risk, "stop_risk_per_share": stop_risk,
@@ -541,6 +543,10 @@ def bracket_order(s):
     })
     if s.get("atr") is not None:
         o["plan"]["atr"] = s["atr"]
+    tag = s.get("setup_tag") or {}
+    if tag:
+        o["plan"]["setup_params"] = tag["setup_params"]
+        o["plan"]["setup_version"] = tag["setup_version"]
     if "gross_max_loss" in s:
         o["plan"].update(gross_max_loss=s["gross_max_loss"],
                          estimated_cost_at_stop=s["estimated_cost_at_stop"],
