@@ -135,3 +135,40 @@ class PaperTrading(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PaperText(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = self.temp.name
+        self.profile = market_config.configure({"market": "US"})
+        paper.initialize(10000, self.profile, "2026-10-19T10:00:00", project_root=self.root)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def emit(self, value):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            paper._emit(value, False)
+        return out.getvalue()
+
+    def test_close_line_names_the_trade_and_share_count(self):
+        paper.open_trade("TSLA", "5", 100, 95, 110, "market", self.profile, "2026-10-19T10:01:00",
+                         project_root=self.root)
+        text = self.emit(paper.close_trade("TSLA", 104, self.profile, "2026-10-19T10:30:00",
+                                           project_root=self.root))
+        self.assertIn("Closed TSLA (trade 1, 5 shares) at $104.00", text)
+
+    def test_history_is_a_readable_ledger_not_raw_json(self):
+        paper.open_trade("TSLA", "5", 100, 95, 110, "market", self.profile, "2026-10-19T10:01:00",
+                         project_root=self.root)
+        paper.close_trade("TSLA", 104, self.profile, "2026-10-19T10:30:00", project_root=self.root)
+        paper.open_trade("AAPL", "1", 200, 195, 210, "market", self.profile, "2026-10-19T11:00:00",
+                         project_root=self.root)
+        text = self.emit(paper.history(self.profile, project_root=self.root))
+        self.assertNotIn("{", text)
+        self.assertIn("Open positions: 1", text)
+        self.assertIn("#2 AAPL 1 share at $200.00", text)
+        self.assertIn("Closed trades: 1", text)
+        self.assertIn("#1 TSLA 5 shares, $100.00 -> $104.00", text)

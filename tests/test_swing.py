@@ -386,8 +386,13 @@ class SwingTest(unittest.TestCase):
         candidate = weekly["candidates"][0]
         self.assertEqual(candidate["timeframe"], "weekly")
         self.assertEqual(candidate["history_bars"], 49)
-        self.assertIsNone(candidate["weekly_trend"])
+        self.assertIsNone(candidate["weekly_trend"])          # 49 weeks: one short of the 50-week average
         self.assertGreater(candidate["relative_strength_pct"], 0)
+        longer = swing.analyze(
+            {"INFY": self.daily_series(330, slope=0.4)}, ["INFY"],
+            {"^NSEI": self.daily_series(330, slope=0.1)},
+            config, self.now_utc, self.now_local, "weekly")
+        self.assertEqual(longer["candidates"][0]["weekly_trend"], "up")  # from the weekly bars themselves
         days = self.session_days(20)
         four = swing.analyze(
             {"INFY": self.hourly_series(days, slope=0.08)}, ["INFY"],

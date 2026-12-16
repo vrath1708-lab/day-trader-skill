@@ -324,6 +324,14 @@ def _finish_position(state, position, exit_price, reason, now, profile):
     return closed
 
 
+def _qty_text(qty):
+    return "%d" % qty if float(qty).is_integer() else ("%f" % qty).rstrip("0").rstrip(".")
+
+
+def _shares_text(qty):
+    return "%s share%s" % (_qty_text(qty), "" if qty == 1 else "s")
+
+
 def update_bar(symbol, open_price, high, low, close, profile, now, project_root=None):
     path, state = _read_state(profile, project_root)
     symbol = _symbol(symbol, profile)
@@ -479,8 +487,11 @@ def _emit(value, as_json):
     elif value.get("status") == "closed" and "trades" in value:
         print(value["safety"])
         for trade in value["trades"]:
-            print("Closed %s %s at %s; gross P&L %s, costs %s, net P&L %s." %
-                  (trade["symbol"], trade["trade_id"], market_config.format_money(trade["exit_price"]),
+            qty = trade.get("quantity")
+            print("Closed %s (trade %s%s) at %s; gross P&L %s, costs %s, net P&L %s." %
+                  (trade["symbol"], trade["trade_id"],
+                   (", " + _shares_text(qty)) if qty is not None else "",
+                   market_config.format_money(trade["exit_price"]),
                    market_config.format_money(trade["gross_pnl"]),
                    market_config.format_money(trade["total_costs"]),
                    market_config.format_money(trade["net_pnl"])))
@@ -494,8 +505,33 @@ def _emit(value, as_json):
                market_config.format_money(value["realized_costs_today"]),
                market_config.format_money(value["realized_net_pnl_today"]),
                market_config.format_money(value["unrealized_net_pnl"])))
+    elif "closed_trades" in value and "open_positions" in value:
+        _print_history(value)
     else:
         print(json.dumps(value, indent=2, sort_keys=True))
+
+
+def _print_history(value):
+    money = market_config.format_money
+    print("%s: %s %s paper ledger (--json shows every fill and cost line)."
+          % (value["safety"], value["market"], value["exchange"]))
+    rows = value["open_positions"]
+    print("Open positions: %d" % len(rows))
+    for p in rows:
+        print("  #%s %s %s at %s (opened %s); stop %s, target %s, last mark %s."
+              % (p["trade_id"], p["symbol"], _shares_text(p["quantity"]), money(p["entry_price"]),
+                 str(p["opened_at"]).replace("T", " ")[:16], money(p["stop"]), money(p["target"]),
+                 money(p["mark_price"])))
+    rows = value["closed_trades"]
+    print("Closed trades: %d" % len(rows))
+    for t in rows:
+        print("  #%s %s %s, %s -> %s (%s to %s, %s); net P&L %s after costs %s."
+              % (t["trade_id"], t["symbol"], _shares_text(t["quantity"]), money(t["entry_price"]),
+                 money(t["exit_price"]), str(t["opened_at"]).replace("T", " ")[:16],
+                 str(t["closed_at"]).replace("T", " ")[11:16], t.get("exit_reason") or "exit",
+                 money(t["net_pnl"]), money(t["total_costs"])))
+    if rows:
+        print("Total net P&L on closed trades: %s." % money(round(sum(t["net_pnl"] for t in rows), 2)))
 
 
 def _parser():

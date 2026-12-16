@@ -518,17 +518,15 @@ def bracket_order(s):
         s.get("max_loss_limit", s["max_loss_per_trade_usd"]) or 0),
         "position cap": "position cap", "max order": "max order",
         "cash": "cash after the buffer"}[s["bound_by"]]
-    if s.get("gap_buffer_per_share", 0) > 0:
-        why = ("%s on %s: %d shares, bound by your %s (%d x %s = %s estimated max adverse loss)"
-               % (setup, s["symbol"], s["qty"], bound_label, s["qty"],
-                  _price(s["risk_per_share"]), money(s["max_loss"])))
-    else:
-        why = ("%s on %s: %d shares, bound by your %s (%d x %s = %s at the stop)"
-               % (setup, s["symbol"], s["qty"], bound_label, s["qty"],
-                  _price(s["risk_per_share"]), money(s["max_loss"])))
+    gap = s.get("gap_buffer_per_share", 0) > 0
+    where = "estimated max adverse loss" if gap else "at the stop"
+    gross = s.get("gross_max_loss", s["max_loss"])  # qty x risk a share (risk includes any gap buffer)
+    why = ("%s on %s: %s, bound by your %s (%d x %s = %s %s)"
+           % (setup, s["symbol"], _shares(s["qty"]), bound_label, s["qty"],
+              _price(s["risk_per_share"]), money(gross), where))
     if "gross_max_loss" in s:
-        why += " Gross loss %s plus estimated round-trip costs %s." % (
-            money(s["gross_max_loss"]), money(s["estimated_cost_at_stop"]))
+        why += ". With estimated round-trip costs of %s, that loss is about %s." % (
+            money(s["estimated_cost_at_stop"]), money(s["max_loss"]))
     o.update({
         "order_class": "bracket",
         "take_profit_limit_price": _price(s["target"]),
@@ -547,7 +545,12 @@ def bracket_order(s):
     return o
 
 
+def _shares(n):
+    return "%d share%s" % (n, "" if n == 1 else "s")
+
+
 def plan_report(s, order, notes=()):
+    india = market_config.current()["market"] == "IN"
     lines = []
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "setup")
     lines.append("%s buy, %s, entry %s%s" % (s["symbol"], setup, _price(s["entry_plan"]),
@@ -565,37 +568,39 @@ def plan_report(s, order, notes=()):
     lines.append("")
     lines.append("Limits (whole shares; the smallest one wins):")
     for l in s["limits"]:
-        lines.append("  %-13s %-58s %3d shares%s" % (l["name"], l["how"], l["shares"],
-                                                      "  <- binds" if l["binds"] else ""))
+        lines.append("  %-13s %-58s %10s%s" % (l["name"], l["how"], _shares(l["shares"]),
+                                               "  <- binds" if l["binds"] else ""))
     lines.append("")
     if order is None:
         lines.append("No order: " + s["refusal"])
         lines.append("Education and tooling, not financial advice.")
         return "\n".join(lines)
     if "gross_max_loss" in s:
-        lines.append("Size: %d shares of %s = %s at %s. Gross loss at the stop: %s; estimated costs: %s; "
-                     "net loss: %s." % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]),
+        lines.append("Size: %s of %s = %s at %s. Gross loss at the stop: %s; estimated costs: %s; "
+                     "net loss: %s." % (_shares(s["qty"]), s["symbol"], money(s["cost"]), _price(s["entry"]),
                                         money(s["gross_max_loss"]), money(s["estimated_cost_at_stop"]),
                                         money(s["max_loss_net"])))
         lines.append("Estimated entry charges: %s; estimated cash debit: %s."
                      % (money(s["estimated_entry_cost"]), money(s["cash_debit"])))
     else:
-        lines.append("Size: %d shares of %s = %s at %s. Max loss at the stop: %d x %s = %s."
-                     % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],
+        lines.append("Size: %s of %s = %s at %s. Max loss at the stop: %d x %s = %s."
+                     % (_shares(s["qty"]), s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],
                         _price(s["risk_per_share"]), money(s["max_loss"])))
     lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % _price(s["stop"]))
     lines.append("")
-    lines.append("Proposed bracket order (place_stock_order arguments, nothing has been placed):")
+    lines.append("Proposed order for a manual broker ticket (nothing has been placed):" if india else
+                 "Proposed bracket order (place_stock_order arguments, nothing has been placed):")
     how = "limit %s" % order["limit_price"] if order["type"] == "limit" else "market"
     lines.append("  buy %s %s, %s, day, take-profit %s, stop-loss %s"
                  % (order["qty"], order["symbol"], how, order["take_profit_limit_price"],
                     order["stop_loss_stop_price"]))
     if s["flat_by"]:
-        lines.append("Flat by %s %s: anything still open then gets closed (trader-alerts rings, "
-                     "trader-broker flatten)." % (
-                         s["flat_by"], market_config.current()["timezone_name"]))
+        lines.append("Flat by %s %s: anything still open then gets closed (trader-alerts rings, %s)." % (
+            s["flat_by"], market_config.current()["timezone_name"],
+            "you close it with your broker" if india else "trader-broker flatten"))
     lines.append("")
-    lines.append("Next: trader-risk checks it, then trader-broker asks you yes or no.")
+    lines.append("Next: trader-risk checks it, then trader-broker writes a manual ticket after you say yes."
+                 if india else "Next: trader-risk checks it, then trader-broker asks you yes or no.")
     lines.append("Education and tooling, not financial advice.")
     return "\n".join(lines)
 

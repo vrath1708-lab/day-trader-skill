@@ -844,10 +844,24 @@ def context_note(hit):
         if event["status"] != "ok":
             parts.append("news n/a (%s)" % event["reason"])
         elif event["scored_labels"]:
-            parts.append("news: " + ", ".join("%s %g" % item for item in event["scored_labels"].items()))
+            parts.append("news risk: " + ", ".join("%s (score %g)" % item for item in event["scored_labels"].items()))
+        elif event["items"]:
+            parts.append("news: %d item%s, no risk events" % (event["items"], "" if event["items"] == 1 else "s"))
         else:
-            parts.append("news: %d item%s, none scored" % (event["items"], "" if event["items"] == 1 else "s"))
+            parts.append("news: none in the window")
     return "; ".join(parts) or None
+
+
+def _local_stamp(value):
+    """ISO time from a context file -> '2026-12-16 23:09 IST'; unparseable text is shown as given."""
+    try:
+        moment = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value)
+    if moment.tzinfo is None:
+        return str(value)
+    local = to_eastern(moment.astimezone(datetime.timezone.utc).replace(tzinfo=None))
+    return "%s %s" % (local.strftime("%Y-%m-%d %H:%M"), market_config.current()["timezone_label"])
 
 
 def context_summary_line(summary):
@@ -859,7 +873,7 @@ def context_summary_line(summary):
     if summary.get("news"):
         new = summary["news"]
         parts.append("news from %s checked %s%s" % (
-            new["file"], new["checked"], "" if new["usable"] else " (left out: %s)" % new["reason"]))
+            new["file"], _local_stamp(new["checked"]), "" if new["usable"] else " (left out: %s)" % new["reason"]))
     return "Context: " + "; ".join(parts) + "."
 
 

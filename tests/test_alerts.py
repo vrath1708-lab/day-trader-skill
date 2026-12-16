@@ -372,6 +372,23 @@ class Cli(unittest.TestCase):
         return run(["check", "--rules", self.rules, "--state", self.state, "--prices-out", self.prices,
                     "--offline", QDIR, "--now", now])
 
+    def test_india_never_claims_a_stop_sits_at_the_broker(self):
+        cfg = os.path.join(self.d, "config-in.json")
+        with open(cfg, "w") as fh:
+            json.dump({"market": "IN"}, fh)
+        plan = os.path.join(self.d, "plan-in.json")
+        with open(plan, "w") as fh:
+            json.dump({"symbol": "INFY", "stop": 1170.0, "target": 1200.0, "date": "2026-12-15"}, fh)
+        old = market_config.current()
+        try:
+            code, text, _ = run(["add", "--from-plan", "--plan", plan, "--rules", self.rules,
+                                 "--state", self.state, "--config", cfg])
+        finally:
+            market_config.configure(old)
+        self.assertEqual(code, 0)
+        self.assertIn("set the stop-loss with your broker yourself", text)
+        self.assertNotIn("bracket orders are what actually stop you out", text)
+
     def test_the_reel_trade_from_the_plan(self):
         code, text, _ = run(["add", "--from-plan", "--plan", PLAN, "--rules", self.rules, "--state", self.state,
                              "--config", os.path.join(self.d, "none")])

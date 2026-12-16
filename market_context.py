@@ -121,8 +121,8 @@ def industry_component(symbol, industries, sectors, settings):
             or observed < settings["min_industry_observed"]
             or isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100):
         detail.update(status="too_few_observed",
-                      reason="%s has %s observed members (need %g)"
-                      % (industry, observed, settings["min_industry_observed"]))
+                      reason="%s has %s observed member%s (need %g)"
+                      % (industry, observed, "" if observed == 1 else "s", settings["min_industry_observed"]))
         return None, detail
     detail.update(status="ok", above_ema_pct=float(value), observed=int(observed),
                   members=row.get("members_in_selected_universe"), ema_period=row.get("above_ema_period"))

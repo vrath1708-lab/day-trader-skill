@@ -711,7 +711,8 @@ class ScoringContext(unittest.TestCase):
                                "--min-volume", "0", "--no-write", "--universe", self.uni,
                                "--sectors", self.sectors, "--news", self.news()])
         self.assertIn("Context: industry breadth from swing.json through 2026-10-16", text)
-        self.assertIn("Beverages 75% above EMA; news: earnings 50", text)
+        self.assertIn("Beverages 75% above EMA; news risk: earnings (score 50)", text)
+        self.assertIn("checked 2026-10-19 08:00 ET", text)
 
     def test_news_checked_after_the_scan_time_is_refused(self):
         code, _, err = self.daily("--news", self.news(checked="2026-10-19T15:00:00+00:00"))

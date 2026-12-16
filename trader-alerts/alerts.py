@@ -633,7 +633,12 @@ def cmd_check(a):
                 if quotes else ""))
         for e in errors:
             print("error: " + e)
-        if rings:
+        if rings and market_config.current()["market"] == "IN":
+            print("An alert is information, not an order. Indian tickets are manual: no stop-loss or target "
+                  "sits at your broker unless you placed it there yourself. Check your broker's positions, "
+                  "record any fill (ticket.py fill), and to close a position build a ticket with "
+                  "ticket.py flatten, then trader-risk and your yes.")
+        elif rings:
             print("An alert is information, not an order. A bracket's stop-loss and take-profit already sit at "
                   "the broker: check get_open_position and record any fill (ticket.py fill). To close a "
                   "position yourself: ticket.py flatten, then trader-risk and your yes.")
@@ -660,7 +665,9 @@ def cmd_add(a):
         for r in new:
             print("Added %s: %s" % (r["id"], json.dumps(r)))
         print("Run alerts.py check every few minutes while the trade is open (a scheduled task or /loop). "
-              "Free quotes are delayed; the broker's bracket orders are what actually stop you out.")
+              + ("Free quotes are delayed, and nothing here places a stop: Indian tickets are manual, so set "
+                 "the stop-loss with your broker yourself." if market_config.current()["market"] == "IN" else
+                 "Free quotes are delayed; the broker's bracket orders are what actually stop you out."))
         return 0
     if a.opening_bell:
         rule = {"id": a.id or "opening-bell", "type": "opening_bell"}

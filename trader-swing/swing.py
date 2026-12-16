@@ -672,8 +672,9 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
             metrics = score_components(bars, benchmark_bars, settings, valid_fundamental)
             weekly_trend = None
             weekly_ema_fast = weekly_ema_slow = None
-            if timeframe != "weekly":
-                weekly_bars = aggregate_weekly(bars, as_of_local, config)
+            # weekly mode already scores completed weekly bars; other modes roll their bars up to weeks
+            weekly_bars = bars if timeframe == "weekly" else aggregate_weekly(bars, as_of_local, config)
+            if weekly_bars:
                 weekly_closes = [bar["c"] for bar in weekly_bars]
                 periods = settings["indicator_periods"]
                 weekly_ema_fast = market_indicators.ema(weekly_closes, periods["weekly_fast"])[-1]
@@ -775,7 +776,7 @@ def _fetch_symbols(symbols, settings, timeframe, config, pause):
         if index and pause:
             time.sleep(pause)
         if index and index % 25 == 0:
-            print("Fetched %d of %d chart requests." % (index, len(symbols)), file=sys.stderr)
+            print("Progress: %d of %d charts requested so far..." % (index, len(symbols)), file=sys.stderr)
         try:
             data[symbol] = fetch_chart(symbol, interval, period, config)
         except SwingError as exc:
@@ -913,10 +914,12 @@ def main(argv=None):
                          rotation["lagging_sector"] or "unavailable"))
                 for sector in rotation["sectors"]:
                     if sector["status"] == "ok":
-                        print("  %-16s 1w %s%% 1m %s%% 3m %s%% RS 3m %s%% %s"
-                              % (sector["name"], sector["performance_pct"]["1w"],
-                                 sector["performance_pct"]["1m"], sector["performance_pct"]["3m"],
-                                 sector["relative_strength_pct"]["3m"], sector["trend"]))
+                        def pct(value):
+                            return "n/a" if value is None else "%+.2f%%" % value
+                        print("  %-16s 1w %7s  1m %7s  3m %7s  RS 3m %7s  %s"
+                              % (sector["name"], pct(sector["performance_pct"]["1w"]),
+                                 pct(sector["performance_pct"]["1m"]), pct(sector["performance_pct"]["3m"]),
+                                 pct(sector["relative_strength_pct"]["3m"]), sector["trend"]))
                     else:
                         print("  %-16s %s" % (sector["name"], sector.get("error", sector["status"])))
                 for group in rotation["industry_breadth"]:
