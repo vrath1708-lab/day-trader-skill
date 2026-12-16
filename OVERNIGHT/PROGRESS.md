@@ -30,3 +30,15 @@ Times are IST. Newest entries at the bottom.
   old broker logs load unchanged (tests). 13 tests added (11 in test_trade_setup.py, 2 in test_journal.py).
 - Also: `__pycache__/` git-ignored; 8 .pyc files committed by mistake in 20026a7 are removed on this branch.
 - Suite 557 green, smoke passed. Next: Task 4 (consolidate Yahoo fetching).
+
+## Task 4 done (about 60 min)
+- Survey: Yahoo fetch loops live in 5 tools. trader-entry and trader-exit were identical copies; scanner (retry rounds
+  across both hosts, JSON error bodies), Time Machine (pause between hosts, own 429/404 messages) and alerts (Stooq
+  fallback) each behave differently and their messages are tested.
+- 4a: new `market_yahoo.get`; entry and exit delegate to it (same messages, same test hooks). Caching was already
+  shared through market_cache.
+- 4b: new `market_yahoo.quality_notes` flags null closes and zero-volume bars whose price moved (the NSE 09:15 bar
+  separately). Never changes data. The entry timer (which has a volume check) prints them as "Data note:". Real
+  INFY fixture: 85 null closes, 09:15 zero volume on all 60 days. Swing already handled zero volume; the Time
+  Machine does not use volume.
+- 14 tests added. Suite 571 green, smoke passed. Next: Task 5 (cost model audit).

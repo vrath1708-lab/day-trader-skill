@@ -17,3 +17,7 @@ Each entry: the choice, the safer alternative considered, and why.
    data. Records written before this change carry no version and none is added when they are read.
 5. **Python bytecode removed from the branch.** Commit 20026a7 on main accidentally included 8 `__pycache__/*.pyc`
    files. They are deleted on this branch and `__pycache__/` is now ignored. main itself is untouched.
+
+6. **Only the two identical fetch loops were merged.** Folding the scanner, Time Machine and alerts loops into one
+   would change retry timing and user-facing messages that tests pin down, which the task rules forbid ("behaviour
+   must not change except for the added warnings"). They stay separate; all already share market_cache.

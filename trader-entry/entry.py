@@ -58,7 +58,6 @@ import os
 import re
 import sys
 import time
-import urllib.error
 import urllib.request
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # realpath: works through linked installs
@@ -309,6 +308,10 @@ def get_chart(sym, interval, day=None, offline=None, today=None):
         else:
             text = yahoo_get(chart_path(sym, chart_range(day or today, today, interval), interval))
     ch = parse_chart(text, sym)
+    try:
+        ch["quality"] = market_yahoo.quality_notes(json.loads(text), market_config.current()["open_time"])
+    except ValueError:
+        ch["quality"] = []
     if yahoo_symbol(ch["symbol"]) != yahoo_symbol(sym):
         raise EntryError("the chart file holds %s, not %s" % (ch["symbol"], sym))
     gran = ch["meta"].get("dataGranularity")
@@ -381,6 +384,7 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
            "calendar_expiry": market_config.calendar_expiry_note(day), "_bars": []}
     dt = chart.get("data_time")
     res["data_time"] = to_eastern(utc_of(dt)).strftime("%Y-%m-%d %H:%M:%S") if dt else None
+    res["data_quality"] = list(chart.get("quality") or [])
     ok, why = trading_day(day)
     if not ok:
         res.update(status="no-data", phase="closed",
@@ -625,6 +629,8 @@ def describe(res):
         out.append("Calendar note: " + res["calendar_note"])
     if res.get("calendar_expiry"):
         out.append(res["calendar_expiry"])
+    for note in res.get("data_quality") or []:
+        out.append("Data note: " + note)
     return out
 
 

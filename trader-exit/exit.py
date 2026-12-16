@@ -46,7 +46,6 @@ import os
 import re
 import sys
 import time
-import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 
