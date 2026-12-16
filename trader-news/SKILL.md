@@ -80,7 +80,11 @@ the truth of the rumour.
   what the company told the SEC.
 - **Say what it touches.** Every item lists the tickers it touches and its
   tags: earnings, analyst, legal, deal, capital, people, risk, halt,
-  regulatory, macro. Filings marked `!` carry an important 8-K item: earnings
+  regulatory, macro. Exchange notices add board, insider, material and debt
+  (commercial paper, debenture interest and similar paperwork, usually
+  routine for an equity day trade). Syndicated market-research releases
+  ("... Market Forecast to Grow from $X Billion ...") that only name-drop a
+  company are tagged `industry_report` and never count as earnings news. Filings marked `!` carry an important 8-K item: earnings
   results (2.02), an officer change (5.02), an impairment (2.06), a delisting
   notice (3.01), past financials no longer reliable (4.02), bankruptcy (1.03)
   or a cyber incident (1.05).
@@ -135,6 +139,14 @@ The shared `trader/config.json` selects `"market": "US"` (default) or
 the `.NS` suffix automatically. SEC filings are skipped and the public NSE
 and BSE announcements feeds are used. See
 [README](../README.md#market-selection-and-indian-setup) for setup steps.
+
+The same notice filed on both NSE and BSE is shown once, with `NSE/BSE` as
+its source, when its subject text matches exactly on the same day; notices
+worded differently on each exchange stay separate. A BSE notice whose
+description is only "Enclosed" or similar is titled "<company> filing (no
+description in the BSE feed; open the attachment)". An empty result says
+whether nothing was in the window at all or only nothing new since the last
+check.
 
 ## Known limitations
 

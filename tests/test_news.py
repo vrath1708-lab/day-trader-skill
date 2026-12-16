@@ -292,7 +292,10 @@ class Check(unittest.TestCase):
         self.assertEqual((data["tickers"], data["hours"], data["include_seen"]), (["AAPL", "KO"], 24, False))
         code, out, _ = run(["--tickers", "AAPL", "KO", "--hours", "24"] + self.base)
         self.assertEqual(code, 1)
-        self.assertIn("Nothing new.", out)
+        self.assertIn("Nothing new in the last 24 hours (items shown on an earlier check are hidden; "
+                      "--all includes them).", out)
+        self.assertEqual(news._quiet_line(48, True), "No items in the last 48 hours.")
+        self.assertEqual(news._quiet_line(1, True), "No items in the last 1 hour.")
 
     def test_india_keeps_yahoo_headlines_and_skips_us_filings(self):
         config = os.path.join(self.tmp.name, "config.json")
@@ -476,3 +479,98 @@ class NetworkFailures(unittest.TestCase):
         with mock.patch.object(news.urllib.request, "urlopen", dropped):
             with self.assertRaises(news.NewsError):
                 news.Fetcher(pause=0).get("https://www.bseindia.com/x.xml", "x.xml")
+
+
+class LiveIndiaFindings(unittest.TestCase):
+    """Cases taken from an 18-stock NIFTY 50 run on 2026-12-16."""
+
+    def headline(self, title, summary=""):
+        return {"id": title, "link": "https://finance.yahoo.com/x", "source": "Yahoo Finance", "kind": "headline",
+                "ticker": "TCS", "title": title, "summary": summary,
+                "time": datetime.datetime(2026, 12, 16, 9, 0, tzinfo=datetime.timezone.utc)}
+
+    def test_market_research_release_is_an_industry_report_not_earnings(self):
+        item = self.headline(
+            "IT Services Outsourcing Market Forecast to Grow from $718.95 Billion (2026) to $1.01 Trillion by 2030",
+            "The report has been added to ResearchAndMarkets.com's offering. Profiling TCS, Infosys")
+        news.tag([item], {"TCS": None})
+        self.assertEqual(item["tags"], ["industry_report"])
+        news.annotate_intelligence([item], datetime.datetime(2026, 12, 16, 10, 0, tzinfo=datetime.timezone.utc))
+        self.assertEqual(item["information_type"], "industry_report")
+
+    def test_bare_forecast_and_offering_are_not_earnings_or_a_share_sale(self):
+        item = self.headline("TCS weather forecast app joins the cloud offering")
+        news.tag([item], {"TCS": None})
+        self.assertNotIn("earnings", item["tags"])
+        self.assertNotIn("capital", item["tags"])
+        for title, label in [("TCS raises revenue forecast", "earnings"), ("TCS Q3 results", "earnings"),
+                             ("Company plans a secondary offering", "capital")]:
+            item = self.headline(title)
+            news.tag([item], {"TCS": None})
+            self.assertIn(label, item["tags"], title)
+
+    def test_exchange_categories_become_tags(self):
+        cases = {
+            "Intimation of Repayment of Commercial Paper (CP) for ISIN INE296A14K63": "debt",
+            "Interest Payment Disclosure SRS 79.": "debt",
+            "Update on conversion of partly paid-up equity shares into fully paid-up equity shares": "capital",
+            "Outcome of Board Meeting - Financial Results for the quarter": "earnings",
+        }
+        for text, label in cases.items():
+            item = news._announcement_item("BSE", "INFY", "Infosys Ltd.", text, "Infosys Ltd (500209)", text,
+                                           "https://www.bseindia.com/x.pdf",
+                                           datetime.datetime(2026, 12, 16, 9, 0, tzinfo=datetime.timezone.utc),
+                                           None, news.BSE_ANNOUNCEMENTS)
+            news.tag([item], {"INFY": None})
+            self.assertIn(label, item["tags"], text)
+
+    def test_placeholder_description_gets_a_useful_title(self):
+        item = news._announcement_item("BSE", "INFY", "Infosys Ltd.", "x", "Infosys Ltd (500209)", "Enclosed",
+                                       "https://www.bseindia.com/x.pdf",
+                                       datetime.datetime(2026, 12, 16, 9, 0, tzinfo=datetime.timezone.utc),
+                                       None, news.BSE_ANNOUNCEMENTS, display_title="Enclosed")
+        self.assertEqual(item["title"], "Infosys Ltd. filing (no description in the BSE feed; open the attachment)")
+
+    def test_nse_and_bse_copies_of_one_notice_merge(self):
+        when = datetime.datetime(2026, 12, 16, 8, 0, tzinfo=datetime.timezone.utc)
+        subject = "Press Release - TCS study finds 86% of manufacturers using AI in production see margin gains"
+        nse = news._announcement_item(
+            "NSE", "TCS", "Tata Consultancy Services Ltd.", "nse:1", "TCS",
+            "Tata Consultancy Services Limited has informed the Exchange regarding '%s'. |SUBJECT: Updates" % subject,
+            "https://nsearchives.nseindia.in/x.pdf", when, None, news.NSE_ANNOUNCEMENTS)
+        bse = news._announcement_item("BSE", "TCS", "Tata Consultancy Services Ltd.", "bse:1", "TCS (532540)",
+                                      subject, "https://www.bseindia.com/x.pdf", when, None, news.BSE_ANNOUNCEMENTS)
+        other = news._announcement_item("BSE", "TCS", "Tata Consultancy Services Ltd.", "bse:2", "TCS (532540)",
+                                        "Intimation of ESG Ratings", "https://www.bseindia.com/y.pdf", when, None,
+                                        news.BSE_ANNOUNCEMENTS)
+        for it in (nse, bse, other):
+            it["touches"] = ["TCS"]
+        merged = news.dedupe([nse, bse, other])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["source_exchanges"], ["BSE", "NSE"])
+
+    def test_nse_host_gets_the_plain_user_agent(self):
+        from unittest import mock
+        seen = {}
+
+        class Response(object):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"<rss/>"
+
+        def fake(request, timeout=None):
+            seen[request.full_url] = request.get_header("User-agent")
+            return Response()
+        with mock.patch.object(news.urllib.request, "urlopen", fake):
+            fetcher = news.Fetcher(pause=0)
+            fetcher.get(news.NSE_ANNOUNCEMENTS, "nse.xml")
+            fetcher.get(news.BSE_ANNOUNCEMENTS, "bse.xml")
+        self.assertEqual(seen[news.NSE_ANNOUNCEMENTS], news.NSE_UA)
+        self.assertEqual(seen[news.BSE_ANNOUNCEMENTS], news.BROWSER_UA)

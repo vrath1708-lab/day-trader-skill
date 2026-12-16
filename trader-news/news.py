@@ -73,6 +73,9 @@ SEC_FEED = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=%s&t
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 PLACEHOLDER = "you@example.com"
 BROWSER_UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
+# NSE's archive host stalls the long "compatible; ...; +URL" form until the read times out, but
+# answers this plain, still self-identifying product token at once (checked 2026-12-16).
+NSE_UA = "day-trader-skill/2.0 (RSS reader)"
 KEEP_DAYS = 30
 MOVE_PCT = 3.0  # a stock this far from yesterday's close is flagged as moving
 POSITIVE_SENTIMENT = re.compile(
@@ -96,13 +99,30 @@ ITEMS_8K = {
     "5.03": "bylaws or fiscal year change", "5.07": "shareholder vote results",
     "7.01": "Regulation FD disclosure", "8.01": "other events", "9.01": "exhibits",
 }
+# exchange announcement categories -> the tags every item carries
+CATEGORY_TAGS = {
+    "results": "earnings", "board_meeting": "board", "dividend": "capital", "stock_split": "capital",
+    "bonus_issue": "capital", "fundraising": "capital", "partly_paid_call": "capital",
+    "merger_acquisition": "deal", "insider_promoter_disclosure": "insider",
+    "material_development": "material", "debt_servicing": "debt",
+}
+# syndicated market-research releases that only name-drop listed companies
+INDUSTRY_REPORT = re.compile(
+    r"\bmarket\b.{0,80}\b(?:forecast|size|share|outlook|report)\b.{0,80}"
+    r"\b(?:grow|reach|cagr|billion|million|trillion)\b", re.I)
+INDUSTRY_REPORT_SOURCE = re.compile(
+    r"added to (?:ResearchAndMarkets|MarketsandMarkets|Research and Markets)", re.I)
+PLACEHOLDER_TEXT = {"enclosed", "attached", "please find enclosed", "please find attached",
+                    "enclosed herewith", "attached herewith", "pfa", "as attached", "as enclosed"}
 IMPORTANT_ITEMS = {"1.03", "1.05", "2.02", "2.04", "2.06", "3.01", "4.02", "5.01", "5.02"}
 KEYWORDS = [
-    ("earnings", r"\bearnings\b|\bresults\b|\bEPS\b|\bguidance\b|\bforecast\b"),
+    ("earnings", r"\bearnings\b|\bresults\b|\bEPS\b|\bguidance\b"
+                 r"|\b(?:profit|revenue|sales|earnings)\s+(?:forecast|outlook)\b"),
     ("analyst", r"\bupgrade[sd]?\b|\bdowngrade[sd]?\b|price target|\boutperform\b|\bunderperform\b"),
     ("legal", r"\blawsuit\b|\bsued\b|\bprobe\b|\binvestigation\b|\bSEC charges\b|\bantitrust\b|\bjudge\b|\bcourt\b"),
     ("deal", r"\bacqui(?:re|res|red|sition)\b|\bmerger\b|\bbuyout\b|\btakeover\b|\bdeal\b"),
-    ("capital", r"\bdividend\b|\bbuyback\b|\brepurchase\b|\bstock split\b|\boffering\b"),
+    ("capital", r"\bdividend\b|\bbuyback\b|\brepurchase\b|\bstock split\b"
+                r"|\b(?:public|share|stock|secondary|rights|follow-on)\s+offering\b|\boffering of (?:shares|stock)\b"),
     ("people", r"\bCEO\b|\bCFO\b|\bresign|\bsteps down\b|\bappoint"),
     ("risk", r"\brecall\b|\bbankrupt|\bdefault\b|\bdelist|\bhack|\bbreach\b|\boutage\b"),
     ("halt", r"\bhalt(?:s|ed)?\b|\btrading (?:pause|suspen)"),
@@ -118,6 +138,9 @@ ANNOUNCEMENT_CATEGORY_PATTERNS = [
     ("merger_acquisition", r"\bmerger\b|\bacquisition\b|\bamalgamation\b|\btakeover\b|\bscheme of arrangement\b"),
     ("fundraising", r"\bfund[ -]?rais(?:e|ing)\b|\bpreferential issue\b|\bqualified institutions placement\b|\bqip\b|\bright issue\b|\bissue of securities\b"),
     ("insider_promoter_disclosure", r"\bpromoter\b|\binsider trading\b|\bshareholding pattern\b|\bsubstantial acquisition\b|\bsast\b|\bpit regulations?\b"),
+    ("debt_servicing", r"\bcommercial paper\b|\bnon[- ]convertible debentures?\b|\bNCDs?\b|\binterest payment\b"
+                       r"|\bpayment of interest\b|\bdebentures?\b|\bbonds? (?:issue|allotment|redemption)\b"),
+    ("partly_paid_call", r"\bpartly paid(?:-up)?\b|\bcall money\b|\bfirst and final call\b"),
     ("material_development", r"\bregulation 30\b|\bmaterial event\b|\bmaterial development\b|\bmajor order\b|\bcommencement of commercial operations\b"),
 ]
 
@@ -204,7 +227,9 @@ class Fetcher(object):
         if gap < self.pause:
             time.sleep(self.pause - gap)
         self._last = time.time()
-        headers = {"User-Agent": self.sec_ua if sec else BROWSER_UA, "Accept-Encoding": "gzip"}
+        host = urllib.parse.urlsplit(url).hostname or ""
+        agent = self.sec_ua if sec else NSE_UA if host.endswith("nseindia.in") else BROWSER_UA
+        headers = {"User-Agent": agent, "Accept-Encoding": "gzip"}
         req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
@@ -332,6 +357,17 @@ def _publication_timezone(value):
     return "%s (assumed; source omitted offset)" % market_config.current()["timezone"]
 
 
+def _placeholder(text):
+    """'Enclosed', 'Please find attached.' and similar say nothing about the filing."""
+    return re.sub(r"[^a-z ]", "", (text or "").lower()).strip() in PLACEHOLDER_TEXT
+
+
+def _display_title(text, company, exchange):
+    if _placeholder(text):
+        return "%s filing (no description in the %s feed; open the attachment)" % (company, exchange)
+    return text
+
+
 def classify_announcement(headline, content="", source_category=""):
     """Return heuristic topic labels for an exchange announcement."""
     searchable = " ".join((headline or "", content or "", source_category or ""))
@@ -367,7 +403,7 @@ def _announcement_item(exchange, ticker, company, item_id, headline, content, li
         "announcement_categories": categories,
         "category_source": "keyword_inference",
         "source_category": source_category,
-        "title": display_title or content or headline,
+        "title": _display_title(display_title or content or headline, company or headline, exchange),
         "summary": content,
         "link": link,
         "time": published_at,
@@ -613,6 +649,14 @@ def tag(items, watch):
         it["tags"] = [label for label, rx in KEYWORDS if re.search(rx, hay, re.I)]
         if it["kind"] == "filing" and "2.02" in it.get("items", []) and "earnings" not in it["tags"]:
             it["tags"].insert(0, "earnings")
+        for category in it.get("announcement_categories") or []:
+            label = CATEGORY_TAGS.get(category)
+            if label and label not in it["tags"]:
+                it["tags"].append(label)
+        if it["kind"] != "filing" and (INDUSTRY_REPORT.search(it["title"]) or INDUSTRY_REPORT_SOURCE.search(hay)):
+            # a market-size release mentions the company; it is not news about the company
+            it["tags"] = ["industry_report"]
+            it["industry_report"] = True
     return items
 
 
@@ -639,7 +683,9 @@ def annotate_intelligence(items, now, freshness_hours=48):
             information_type = "unverified_report"
 
         text = "%s %s" % (it.get("title") or "", it.get("summary") or "")
-        if RUMOUR_MARKERS.search(text):
+        if it.get("industry_report"):
+            information_type = "industry_report"
+        elif RUMOUR_MARKERS.search(text):
             information_type = "reported_rumour"
         positive = bool(POSITIVE_SENTIMENT.search(text))
         negative = bool(NEGATIVE_SENTIMENT.search(text))
@@ -676,6 +722,17 @@ def annotate_intelligence(items, now, freshness_hours=48):
     return items
 
 
+NSE_SUBJECT = re.compile(
+    r"informed the Exchange regarding\s+(?:a press release[^'\"]*?titled\s+)?['\"\u201c](.+?)['\"\u201d]"
+    r"\.?\s*(?:\|SUBJECT:|$)", re.I)
+
+
+def _nse_subject(text):
+    """The quoted subject inside NSE's wrapper sentence, or '' when there is none."""
+    match = NSE_SUBJECT.search(text or "")
+    return match.group(1).strip() if match else ""
+
+
 def dedupe(items):
     """One item per story: same id, or same link, or same title the same day."""
     seen, out = {}, []
@@ -688,6 +745,10 @@ def dedupe(items):
             if content and company and when:
                 keys.append("announcement|%s|%s|%s" %
                             (company, content, when.date()))
+                # NSE wraps the subject BSE gives bare: "X has informed the Exchange regarding '<subject>'"
+                subject = _company_key(_nse_subject(it.get("original_content") or ""))
+                if subject:
+                    keys.append("announcement|%s|%s|%s" % (company, subject, when.date()))
         else:
             keys = [it["id"], it["link"],
                     "%s|%s" % (re.sub(r"\W+", " ", it["title"].lower()).strip(),
@@ -831,18 +892,27 @@ def format_move_price(value):
     return text
 
 
-def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
+def _quiet_line(hours, include_seen):
+    """What an empty result means: nothing at all in the window, or only nothing new."""
+    window = ("in the last %g hour%s" % (hours, "" if hours == 1 else "s")) if hours else "in the window"
+    if include_seen:
+        return "No items %s." % window
+    return "Nothing new %s (items shown on an earlier check are hidden; --all includes them)." % window
+
+
+def render(items, errors, now, moves=None, move_pct=MOVE_PCT, hours=None, include_seen=False):
     out = render_moves(moves or [], move_pct)
     if out:
         out.append("")
     if not items:
-        out.append("Nothing new.")
+        out.append(_quiet_line(hours, include_seen))
     for it in items:
         when = (to_eastern(it["time"]).strftime("%Y-%m-%d %H:%M")
                 + " " + market_config.current()["timezone_label"]) if it["time"] else "time unknown"
         mark = "!" if it.get("important") else " "
         who = ",".join(it["touches"]) or it["ticker"]
-        out.append("%s %s  %-11s %-13s %s" % (mark, when, who, it["source"], it["title"]))
+        source = "/".join(it["source_exchanges"]) if len(it.get("source_exchanges") or []) > 1 else it["source"]
+        out.append("%s %s  %-11s %-13s %s" % (mark, when, who, source, it["title"]))
         extra = []
         if it["tags"]:
             extra.append("tags: " + ", ".join(it["tags"]))
@@ -938,7 +1008,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           "include_seen": bool(args.all), "moves": mv, "items": _json_ready(shown),
                           "notes": errors}, indent=2))
     else:
-        sys.stdout.write(render(shown, errors, now, moves, args.move_pct))
+        sys.stdout.write(render(shown, errors, now, moves, args.move_pct, args.hours, bool(args.all)))
     if not args.dry_run:
         remember(items, state, now)
         folder = os.path.dirname(args.state)
