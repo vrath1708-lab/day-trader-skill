@@ -882,6 +882,11 @@ def main(argv=None):
             result["sector_rotation"] = _sector_rotation(
                 data, symbols, config, settings, as_of_utc, as_of_local,
                 args.timeframe, bool(args.offline), args.pause)
+        if args.timeframe == "daily" and result.get("last_bar_date"):
+            stale = market_config.stale_close_note(
+                datetime.date.fromisoformat(str(result["last_bar_date"])[:10]), as_of_utc, config)
+            if stale:
+                result["stale"] = stale
         if not args.no_write:
             _write_json(args.out, result)
         if args.json:
@@ -890,6 +895,9 @@ def main(argv=None):
             print("Swing scan: %d symbols, %d scored, %d failed (%s, %s; benchmark %s)."
                   % (result["universe"], result["scanned"], result["failed"],
                      config["market"], args.timeframe, benchmark_symbol))
+            stale = result.get("stale")
+            if stale:
+                print(stale)
             if result["universe"] < result["requested_universe"]:
                 print("LIMITED: selected %d of %d symbols (--limit or swing.max_symbols)."
                       % (result["universe"], result["requested_universe"]))

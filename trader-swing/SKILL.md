@@ -172,6 +172,9 @@ manual ticket flow remain separate.
 
 ## Known limitations
 
+- Daily scans print a STALE line when the newest daily close is older than the
+  last completed session, and record it under `stale`. Nothing is filled in.
+
 - Yahoo chart history limits and availability can change; two years is an
   observed request window, not a promise of a fixed number of bars.
 - BSE `.BO` history is uneven across symbols; names below the configured

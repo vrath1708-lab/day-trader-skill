@@ -557,7 +557,9 @@ def entry_doc(res, now_utc):
             "bar_index": t.get("bar_index"), "price": t.get("price"), "level": res.get("level"),
             "interval": res["interval"],
             "opening_range": {"high": orr["high"], "low": orr["low"], "minutes": orr["minutes"]} if orr else None,
-            "source": "yahoo", "checked_at": iso(now_utc), "reason": res.get("reason")}
+            "source": "yahoo", "checked_at": iso(now_utc), "reason": res.get("reason"),
+            "last": ({"close": res["last"]["close"], "bar_start": res["last"]["bar_start"]}
+                     if res.get("last") else None)}
 
 
 def write_json(path, doc):
@@ -615,6 +617,9 @@ def describe(res):
             out.append("That was %d minutes ago; the last close is %s (%s bar). A late entry is a different "
                        "trade: the price, the stop distance and the odds have moved." % (
                            res["minutes_since"], money(res["last"]["close"]), res["last"]["bar_start"]))
+            if res["last"].get("vs_level_pct") is not None and res["last"]["vs_level_pct"] < 0:
+                out.append("The price is back below %s: the breakout has not held so far."
+                           % ("the range high" if res["setup"] == "orb" else "the level"))
         if res.get("data_note"):
             out.append(res["data_note"] + ".")
         if res.get("minutes_since", 0) > step:
@@ -910,7 +915,8 @@ def cmd_watchlist(a):
                 pw, market_config.format_money(t["price"]) if t else "-",
                 lw, market_config.format_money(r["level"]) if r.get("level") is not None else "-",
                 lw, market_config.format_money(last["close"]) if last else "-",
-                ("%+.2f%%" % last["vs_level_pct"]) if last.get("vs_level_pct") is not None else "-"))
+                (("%+.2f%%" % last["vs_level_pct"]) if last.get("vs_level_pct") is not None else "-")
+                + ("  back below the level" if t and (last.get("vs_level_pct") or 0) < 0 else "")))
         n = sum(1 for _, r, _ in rows if r and r["status"] == "triggered")
         print("%d of %d triggered. Pick one, then: entry.py check <TICKER> --write, and /trader-exit." % (n, len(rows)))
         print("%s. Nothing was placed." % ("Groww Trade API bars (read-only)"

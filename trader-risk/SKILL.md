@@ -194,6 +194,11 @@ it is after the 3:30 entry cutoff: it is an exit.
 
 ## Rules
 
+- **India: max loss includes estimated costs.** The per-trade max loss is checked
+  as the loss at the stop plus the configured cost model's estimated round-trip
+  costs, the same figure trader-budget sizes to. The daily and weekly totals
+  still add the logged gross losses at the stops.
+
 - A PASS only means the order is allowed to be shown to the user. It is not a yes.
 - Every number comes from the config, the order, the portfolio, the prices or the broker log.
 - Free Yahoo prices are unofficial and can lag; the broker's price is the one that fills, and a

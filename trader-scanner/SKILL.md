@@ -219,6 +219,10 @@ oversold bounce).
 
 ## Rules
 
+- A STALE line appears when the newest daily close is older than the last
+  completed session (by the bundled calendar): the data provider has not yet
+  delivered that close. Say so and rerun before acting on the hits.
+
 - Say what was scanned: how many symbols, how many charts came back, how many
   were usable, and the time of the data.
 - Say "matched a rule", never "a buy", "a winner" or "a good trade".

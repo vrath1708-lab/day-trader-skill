@@ -215,6 +215,37 @@ class MarketProfiles(unittest.TestCase):
             market_config.configure({"market": "IN", "exchange": []})
 
 
+class StaleClose(unittest.TestCase):
+    def setUp(self):
+        self.old = market_config.current()
+        market_config.configure({"market": "IN"})
+
+    def tearDown(self):
+        market_config.configure(self.old)
+
+    def test_missing_close_after_the_session_is_flagged(self):
+        # 00:12 IST Thursday 17 Dec 2026: Wednesday's session has closed.
+        now = datetime.datetime(2026, 12, 16, 18, 42, tzinfo=datetime.timezone.utc)
+        self.assertEqual(market_config.last_completed_session(now), datetime.date(2026, 12, 16))
+        note = market_config.stale_close_note(datetime.date(2026, 12, 15), now)
+        self.assertIn("STALE", note)
+        self.assertIn("2026-12-16", note)
+        self.assertEqual(market_config.stale_close_note(datetime.date(2026, 12, 16), now), "")
+
+    def test_during_the_session_yesterday_is_the_latest(self):
+        now = datetime.datetime(2026, 12, 16, 6, 0, tzinfo=datetime.timezone.utc)   # 11:30 IST
+        self.assertEqual(market_config.last_completed_session(now), datetime.date(2026, 12, 15))
+        self.assertEqual(market_config.stale_close_note(datetime.date(2026, 12, 15), now), "")
+
+    def test_weekend_points_back_to_friday(self):
+        now = datetime.datetime(2026, 12, 19, 6, 0, tzinfo=datetime.timezone.utc)   # Saturday
+        self.assertEqual(market_config.last_completed_session(now), datetime.date(2026, 12, 18))
+
+    def test_unverified_calendar_year_never_guesses(self):
+        now = datetime.datetime(2027, 1, 5, 12, 0, tzinfo=datetime.timezone.utc)
+        self.assertIsNone(market_config.last_completed_session(now))
+        self.assertEqual(market_config.stale_close_note(datetime.date(2026, 12, 31), now), "")
+
 if __name__ == "__main__":
     unittest.main()
 

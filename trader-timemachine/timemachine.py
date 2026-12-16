@@ -721,6 +721,9 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
             avg_costs=round(statistics.mean(costs), 2),
             avg_net_pnl=round(statistics.mean(g - c for g, c in zip(gross_pnls, costs)), 2),
         )
+        if risk > 0:
+            cost_r = statistics.mean(costs) / (risk * quantity)
+            result.update(avg_cost_R=round(cost_r, 3), avg_net_R=round(statistics.mean(Rs) - cost_r, 3))
     return result
 
 
@@ -1071,6 +1074,8 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
             charge = market_costs.round_trip(e, exit_price, quantity, cost_model, side)
             trade.update(exit_price=round(exit_price, 2), gross_pnl=round(gross, 2),
                          costs=charge["total"], net_pnl=round(gross - charge["total"], 2))
+            if risk > 0:
+                trade["net_R"] = round(R - charge["total"] / (risk * quantity), 3)
         trades.append(trade)
     result = {
         "sessions": len(sessions), "triggered": len(trades),
@@ -1104,6 +1109,9 @@ def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1
             avg_costs=round(statistics.mean(charge), 2) if charge else None,
             avg_net_pnl=round(statistics.mean(g - c for g, c in zip(gross, charge)), 2) if gross else None,
         )
+        net_rs = [trade["net_R"] for trade in trades if "net_R" in trade]
+        if net_rs:
+            result["avg_net_R"] = round(statistics.mean(net_rs), 3)
     result["metrics"] = performance_metrics(trades)
     return result
 
@@ -1285,6 +1293,9 @@ def verdict(mc):
         head = "Leans toward the target" if d > 0 else "Leans toward the stop"
     else:
         head = "Strongly toward the target" if d > 0 else "Strongly toward the stop"
+    net = mc.get("avg_net_R")
+    if d >= COIN_FLIP and net is not None and net <= 0:
+        head += " before costs only"
     odds = "target first %.1f %% vs stop first %.1f %%" % (100 * pt, 100 * ps)
     if one_r:
         return "%s: %s." % (head, odds)
@@ -1292,9 +1303,22 @@ def verdict(mc):
             "it did in %.0f %% (%s)." % (head, round(r, 2), 100 * even, 100 * share, odds))
 
 
-def verdict_notes(mc):
+COSTLY_R = 0.10   # estimated round-trip costs at or above this share of the risk get a note
+
+
+def verdict_notes(mc, history=None):
     """The lines printed right below the verdict, so nothing reads as one-sided."""
     notes = []
+    if mc.get("avg_net_R") is not None:
+        notes.append("After estimated costs (about %.2fR a trade), the replays average %+.3fR, not %+.3fR."
+                     % (mc["avg_cost_R"], mc["avg_net_R"], mc["avg_R"]))
+        if mc["avg_cost_R"] >= COSTLY_R:
+            notes.append("Costs take %.0f %% of the risk on every trade: a tight stop makes them weigh more. "
+                         "The same money at risk with a wider stop and fewer shares pays less in costs per R."
+                         % (100 * mc["avg_cost_R"]))
+    if history and history.get("avg_net_R") is not None and history.get("avg_R") is not None:
+        notes.append("The %d real-session trades average %+.3fR after costs (%+.3fR before)."
+                     % (history["triggered"], history["avg_net_R"], history["avg_R"]))
     pn = mc.get("p_neither", 0)
     if pn > MANY_NEITHER and lean(mc) is not None:
         notes.append("%.1f %% of the replays hit neither by %s; the price at %s decides those."
@@ -1435,7 +1459,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         "mc": mc,
         "history": history,
         "verdict": verdict(mc),
-        "verdict_notes": verdict_notes(mc),
+        "verdict_notes": verdict_notes(mc, history),
         "warnings": warn,
         "note": ("A simulation built from %s's own last %d full sessions. It is not a prediction: earnings, "
                  "news and halts can do things those sessions never did. Same seed, same numbers." % (sym, len(sessions))),

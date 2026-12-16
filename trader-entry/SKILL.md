@@ -116,6 +116,11 @@ and the trigger moves to 10:35 AM at 365.75 (the 10:30 bar, 7.98x).
 
 ## Rules
 
+- A triggered setup whose last close is back below the level is said plainly:
+  "back below the level" in the watchlist, "the breakout has not held so far" in
+  a check. `entry.json` records the last close so trader-exit can check a late
+  entry.
+
 - Bar by bar, on free Yahoo 1-minute or 5-minute bars. They are unofficial
   and can lag. Say so when a minute matters.
 - A signal is information, not an order, and not a promise. Nothing here

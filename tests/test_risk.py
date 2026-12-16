@@ -674,5 +674,21 @@ class Cli(unittest.TestCase):
         self.assertIn("--today wants", err.getvalue())
 
 
+class IndianLossIncludesCosts(unittest.TestCase):
+    def test_gross_loss_at_the_cap_is_blocked_once_costs_are_added(self):
+        india = cfg(market="IN", budget=10000, max_position_pct=100, cash_buffer_pct=0,
+                    max_loss_per_trade_inr=80, max_daily_loss_inr=1000,
+                    max_order_inr=10000, min_order_inr=1, min_reward_risk=0)
+        order = bracket("INFY", 8, 1000, 990, 1020)        # 8 x 10 = INR 80 at the stop, gross
+        old = market_config.current()
+        try:
+            market_config.configure(india)
+            res = check.check([order], india, now=at(NOW))
+        finally:
+            market_config.configure(old)
+        self.assertIn("estimated round-trip costs", reasons(res))
+        row = res["orders"][0] if "orders" in res else res["results"][0]
+        self.assertGreater(row["max_loss_net"], row["max_loss"])
+
 if __name__ == "__main__":
     unittest.main()

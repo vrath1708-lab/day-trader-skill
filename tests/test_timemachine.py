@@ -1053,5 +1053,30 @@ class Cli(unittest.TestCase):
         self.assertEqual(again, text)
 
 
+class CostAwareVerdict(unittest.TestCase):
+    """A gross lean that costs erase must not read as an edge."""
+
+    MC = {"p_target": 0.329, "p_stop": 0.514, "p_neither": 0.157, "r_at_target": 2.0,
+          "avg_R": 0.222, "avg_cost_R": 0.142, "avg_net_R": 0.08}
+
+    def test_positive_net_keeps_the_head_and_states_the_net(self):
+        self.assertTrue(tm.verdict(self.MC).startswith("Leans toward the target:"))
+        notes = tm.verdict_notes(self.MC)
+        self.assertIn("After estimated costs (about 0.14R a trade), the replays average +0.080R, not +0.222R.",
+                      notes)
+        self.assertTrue(any("Costs take 14 %" in n for n in notes))
+
+    def test_net_at_or_below_zero_says_before_costs_only(self):
+        mc = dict(self.MC, avg_net_R=-0.01)
+        self.assertTrue(tm.verdict(mc).startswith("Leans toward the target before costs only:"))
+
+    def test_history_net_is_reported(self):
+        notes = tm.verdict_notes(self.MC, {"triggered": 30, "avg_R": 0.089, "avg_net_R": -0.056})
+        self.assertIn("The 30 real-session trades average -0.056R after costs (+0.089R before).", notes)
+
+    def test_cheap_costs_skip_the_tight_stop_note(self):
+        notes = tm.verdict_notes(dict(self.MC, avg_cost_R=0.02, avg_net_R=0.2))
+        self.assertFalse(any("Costs take" in n for n in notes))
+
 if __name__ == "__main__":
     unittest.main()

@@ -1086,6 +1086,9 @@ def cmd_daily(a):
            "source": "groww" if using_groww(a) else "yahoo",
            "filters": {"min_price": a.min_price, "min_volume": a.min_volume},
            "note": NOTE, "hits": hits}
+    stale = market_config.stale_close_note(last_date, now)
+    if stale:
+        doc["stale"] = stale
     if context_summary:
         doc["context"] = context_summary
     if a.offline:
@@ -1101,6 +1104,8 @@ def cmd_daily(a):
         local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
         last_date.isoformat() if last_date else "nothing",
         "Groww Trade API" if using_groww(a) else "Yahoo spark"))
+    if stale:
+        print(stale)
     print("Fetched %s of %s charts%s. %s passed the liquidity filter (%s+ and %s+ shares)%s; "
           "%s scanned." % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
                            (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",

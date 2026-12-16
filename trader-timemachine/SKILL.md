@@ -214,6 +214,12 @@ the user should hear before `/trader-budget` sizes 8 shares.
 
 ## Rules
 
+- **Costs come before the lean (India).** With a cost model, the replays and the
+  history also report average R after estimated round-trip costs. When the
+  verdict leans toward the target but the replays' net R is zero or below, the
+  verdict says "before costs only". When costs are 10 % of the risk or more, a
+  note says so: a tight stop makes fixed and turnover-based costs weigh more.
+
 - Every number comes from the run. Never round a coin flip up into an edge.
 - The verdict line and the lines under it are printed by the tool. Repeat
   them, do not rewrite them. Never judge a 2R or 3R plan by target first vs

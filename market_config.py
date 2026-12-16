@@ -567,6 +567,35 @@ def session(day: datetime.date, config: Optional[MarketProfile] = None) -> Optio
     return opening, closing
 
 
+def last_completed_session(utc: datetime.datetime,
+                           config: Optional[MarketProfile] = None) -> Optional[datetime.date]:
+    """The latest session that has closed at this UTC time, or None when the calendar cannot say."""
+    cfg = config or _ACTIVE
+    local = to_local(utc, cfg)
+    for back in range(15):
+        day = local.date() - datetime.timedelta(days=back)
+        if day.weekday() < 5 and not calendar_known(day, cfg) and cfg["market"] == "IN":
+            return None
+        hours = session(day, cfg)
+        if hours is None or (back == 0 and local.time() < hours[1]):
+            continue
+        return day
+    return None
+
+
+def stale_close_note(last_date: Optional[datetime.date], utc: datetime.datetime,
+                     config: Optional[MarketProfile] = None) -> str:
+    """A warning when the newest daily close is older than the last completed session."""
+    if last_date is None:
+        return ""
+    expected = last_completed_session(utc, config)
+    if expected is None or last_date >= expected:
+        return ""
+    return ("STALE: the newest daily close is %s, but the %s session has closed; its close is missing "
+            "from the data. Results are a session or more behind: rerun later before acting on them."
+            % (last_date.isoformat(), expected.isoformat()))
+
+
 def early_close(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[str]:
     cfg = config or _ACTIVE
     return cfg.get("early_closes", {}).get(day.isoformat())

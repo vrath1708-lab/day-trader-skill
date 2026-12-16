@@ -372,5 +372,40 @@ class SkillDoc(unittest.TestCase):
             self.assertNotIn(never, low)
 
 
+class LateEntryCheck(unittest.TestCase):
+    """From a live NSE replay: ETERNAL triggered at 413.30, then sat at 410.65 by 10:15."""
+
+    def plan(self):
+        stop_rule, stop_param = exitp.parse_stop("or-mid")
+        target_rule, target_param = exitp.parse_target("2R")
+        return exitp.compute(413.30, stop_rule, stop_param, target_rule, target_param, 412.45, 408.25)
+
+    def test_price_hugging_the_stop_is_flagged_as_noise(self):
+        late = exitp.late_entry_check({"close": 410.65, "bar_start": "10:10"}, self.plan())
+        self.assertEqual(late["check"]["status"], "inside_noise")
+        text = " ".join(late["warnings"])
+        self.assertIn("risk", text)
+        self.assertIn("LATE: only", text)
+        self.assertIn("not a better trade", text)
+
+    def test_price_at_or_below_the_stop_means_the_setup_failed(self):
+        late = exitp.late_entry_check({"close": 410.00, "bar_start": "10:10"}, self.plan())
+        self.assertEqual(late["check"]["status"], "at_or_below_stop")
+        self.assertIn("Do not enter", late["warnings"][0])
+
+    def test_price_past_the_target_is_spent(self):
+        late = exitp.late_entry_check({"close": 420.00}, self.plan())
+        self.assertEqual(late["check"]["status"], "at_or_past_target")
+
+    def test_modest_drift_only_restates_the_numbers(self):
+        late = exitp.late_entry_check({"close": 414.00, "bar_start": "09:40"}, self.plan())
+        self.assertEqual(late["check"]["status"], "open")
+        self.assertEqual(len(late["warnings"]), 1)
+        self.assertNotIn("LATE", late["warnings"][0])
+
+    def test_no_last_close_or_same_price_means_no_check(self):
+        self.assertIsNone(exitp.late_entry_check(None, self.plan()))
+        self.assertIsNone(exitp.late_entry_check({"close": 413.30}, self.plan()))
+
 if __name__ == "__main__":
     unittest.main()

@@ -547,12 +547,49 @@ def gather(a):
                 "interval": a.interval or doc.get("interval") or "5m",
                 "or_high": a.or_high if a.or_high is not None else orr.get("high"),
                 "or_low": a.or_low if a.or_low is not None else orr.get("low"),
-                "or_minutes": orr.get("minutes") or a.or_minutes, "source": path}
+                "or_minutes": orr.get("minutes") or a.or_minutes, "source": path,
+                "last": doc.get("last") if a.entry is None else None}
         if not info["symbol"] or info["entry"] is None:
             raise PlanError("%s has no symbol or price" % path)
     if info["interval"] not in INTERVALS:
         raise PlanError("interval is 5m or 1m")
     return info
+
+
+LATE_NOISE = Decimal("0.25")   # under this share of the planned risk left above the stop = inside the noise
+
+
+def late_entry_check(last, c):
+    """What entering at the entry timer's last close would look like, when it has moved off the trigger."""
+    if not last or last.get("close") is None:
+        return None
+    px = cents(last["close"])
+    if px == c["entry"]:
+        return None
+    stop, target, risk = c["stop"], c["target"], c["risk"]
+    when = " (%s bar)" % last["bar_start"] if last.get("bar_start") else ""
+    check = {"last_close": float(px), "bar_start": last.get("bar_start")}
+    if px <= stop:
+        check["status"] = "at_or_below_stop"
+        return {"check": check, "warnings": [
+            "LATE: the last close %s%s is at or below the stop %s: this setup has already failed. "
+            "Do not enter on this plan." % (money(px), when, money(stop))]}
+    if px >= target:
+        check["status"] = "at_or_past_target"
+        return {"check": check, "warnings": [
+            "LATE: the last close %s%s is already at or past the target %s: the planned move is spent."
+            % (money(px), when, money(target))]}
+    risk_now = px - stop
+    rr_now = (target - px) / risk_now
+    check.update(status="open", risk_per_share=float(risk_now), reward_risk=float(rr_now.quantize(CENT)))
+    lines = ["The plan uses the trigger price %s. Entering at the last close %s%s instead: risk %s a share, "
+             "reward:risk %s." % (money(c["entry"]), money(px), when, money(risk_now), ratio(rr_now))]
+    if risk_now < risk * LATE_NOISE:
+        check["status"] = "inside_noise"
+        lines.append("LATE: only %s is left above the stop (under a quarter of the planned risk): a stop that "
+                     "close sits inside ordinary bar-to-bar noise. The higher reward:risk is not a better trade."
+                     % money(risk_now))
+    return {"check": check, "warnings": lines}
 
 
 def build_plan(a, now_utc):
@@ -610,6 +647,10 @@ def build_plan(a, now_utc):
         if c["reward_risk"] < min_reward_risk:
             warnings.append("Reward:risk %s is under your min_reward_risk %s in the config: trader-risk checks that."
                             % (ratio(c["reward_risk"]), num(min_reward_risk)))
+    late = late_entry_check(info.get("last"), c)
+    if late:
+        plan["late_check"] = late["check"]
+        warnings.extend(late["warnings"])
     today = to_eastern(now_utc).date()
     if day != today:
         warnings.append("This plan is for %s, not today (%s)." % (day.isoformat(), today.isoformat()))

@@ -75,6 +75,7 @@ if _REPO_ROOT not in sys.path:
 from typing import Optional, Sequence
 
 import market_config
+import market_costs
 
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
@@ -248,6 +249,13 @@ def read_json(path, what, required=True):
             return json.load(fh)
     except json.JSONDecodeError as e:
         raise RiskError("%s is not valid JSON: %s" % (path, e))
+
+
+def _cost_model():
+    """India's configured cost model, or None when costs are not modelled (US)."""
+    profile = market_config.current()
+    model = profile.get("cost_model") if profile["market"] == "IN" else None
+    return model if model and model.get("name") != "none" else None
 
 
 def fingerprint(order):
@@ -814,6 +822,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                "If you bought it, record the fill first (ticket.py fill)" % (sym, _num(held)))
 
         # day-trade checks: stop, loss, reward:risk, daily loss, trades, window, pdt
+        net_loss = None
         max_loss = risk_ps = stop_risk_ps = gap_buffer_ps = rr = stop = target = None
         if kind == "entry" and side in ("buy", "sell"):
             long = side == "buy"
@@ -856,8 +865,19 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
+                    cost_model = _cost_model()
+                    if cost_model and q and float(q) == int(q) and int(q) > 0:
+                        exit_px = (ref - risk_ps) if long else (ref + risk_ps)
+                        est = market_costs.round_trip(ref, exit_px, int(q), cost_model,
+                                                      "buy" if long else "sell")["total"]
+                        net_loss = round(max_loss + est, 2)
                     cap = _f(configured_amount(c, "max_loss_per_trade_usd"))
-                    if cap and max_loss > cap + CENT:
+                    if cap and net_loss is not None and net_loss > cap + CENT:
+                        later.append("loss: %s shares x %s risk a share = %s at the stop, plus about %s estimated "
+                                     "round-trip costs = %s, over your %s max loss per trade"
+                                     % (_num(shares), _p(risk_ps), money(max_loss), money(net_loss - max_loss),
+                                        money(net_loss), money(cap)))
+                    elif cap and max_loss > cap + CENT:
                         later.append("loss: %s shares x %s risk a share = %s at the stop, over your %s max loss "
                                      "per trade" % (_num(shares), _p(risk_ps), money(max_loss), money(cap)))
                     min_rr = _f(c.get("min_reward_risk"))
@@ -903,8 +923,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                             % (_p(ref), REF_WORDS.get(ref_from, ref_from), _p(stop),
                        _p(target) if target else "none", _p(risk_ps),
                        " including configured gap-risk allowance" if c["gap_risk_atr_multiple"] > 0 else ""))
-                info.append("max loss %s%s, reward:risk %s%s"
-                            % (money(max_loss), (" (limit %s)" % money(configured_amount(
+                info.append("max loss %s%s%s, reward:risk %s%s"
+                            % (money(max_loss),
+                               (" (about %s with estimated costs)" % money(net_loss)) if net_loss is not None else "",
+                               (" (limit %s)" % money(configured_amount(
                                 c, "max_loss_per_trade_usd")))
                                if _f(configured_amount(c, "max_loss_per_trade_usd")) else "",
                                ("%.2f" % rr) if rr is not None else "n/a",
@@ -973,7 +995,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             "entry_ref": round(ref, 2) if ref else None, "entry_ref_from": ref_from,
             "stop": stop, "target": target, "risk_per_share": risk_ps,
             "stop_risk_per_share": stop_risk_ps, "gap_buffer_per_share": gap_buffer_ps,
-            "max_loss": max_loss,
+            "max_loss": max_loss, "max_loss_net": net_loss,
             "reward_risk": rr, "fingerprint": fingerprint(o), "verdict": verdict,
             "reasons": reasons, "warnings": warns, "info": info,
         })
