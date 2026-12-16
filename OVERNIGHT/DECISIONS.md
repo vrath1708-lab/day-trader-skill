@@ -21,3 +21,11 @@ Each entry: the choice, the safer alternative considered, and why.
 6. **Only the two identical fetch loops were merged.** Folding the scanner, Time Machine and alerts loops into one
    would change retry timing and user-facing messages that tests pin down, which the task rules forbid ("behaviour
    must not change except for the added warnings"). They stay separate; all already share market_cache.
+
+7. **Default slippage left at 0 bps.** Raising it would be more realistic and more conservative, but it changes every
+   cost figure, the risk check's net loss and the Time Machine's net R, and the task said "report only". The report
+   recommends setting `slippage_bps` to 5 or 10 in your config.
+8. **Exchange transaction rate left at 0.00307%.** I believe NSE's current rate is a little lower, but I could not
+   verify it offline, and guessing is not allowed. Flagged in the report.
+9. **Scanner cost filter now uses trader-budget's position caps.** A correctness fix, and it can only make the filter
+   stricter (a higher cost share), never looser.

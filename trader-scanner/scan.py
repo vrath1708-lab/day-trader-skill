@@ -840,8 +840,34 @@ def _qty_for_net_loss(max_loss, entry, stop, model):
     return max(1, low)
 
 
-def cost_check(hit, model, max_loss):
-    """-> (cost_check dict, None) or (None, why it was skipped). Entry = the hit's close, stop = or-mid."""
+def position_cap(cfg):
+    """The smallest rupee cap trader-budget applies to one position: budget x max_position_pct,
+    max_order and the budget itself. None when none is configured."""
+    caps = []
+    try:
+        budget = float(cfg.get("budget") or 0)
+    except (TypeError, ValueError):
+        budget = 0
+    pct = cfg.get("max_position_pct")
+    if budget > 0:
+        caps.append(budget)
+        if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct > 0:
+            caps.append(budget * pct / 100.0)
+    try:
+        order = float(_configured_amount(cfg, "max_order_usd", cfg.get("market", "US")) or 0)
+    except (TypeError, ValueError):
+        order = 0
+    if order > 0:
+        caps.append(order)
+    return min(caps) if caps else None
+
+
+def cost_check(hit, model, max_loss, cap=None):
+    """-> (cost_check dict, None) or (None, why it was skipped). Entry = the hit's close, stop = or-mid.
+
+    Shares are sized like trader-budget: inside the max loss including costs AND inside the
+    position cap (cap, in rupees), so the INR 20 brokerage cap is never applied to a position
+    the account could not hold."""
     if not model:
         return None, "no cost model is configured"
     entry = float(hit["price"])
@@ -850,12 +876,17 @@ def cost_check(hit, model, max_loss):
     if risk <= 0:
         return None, "the risk at the opening-range-midpoint stop %s is not above 0" % _p(stop)
     qty = _qty_for_net_loss(max_loss, entry, stop, model) if max_loss else 1
+    capped = False
+    if cap:
+        by_cap = int(math.floor(cap / entry + 1e-9))
+        if 1 <= by_cap < qty:
+            qty, capped = by_cap, True
     try:
         est = market_costs.round_trip(entry, stop, qty, model, "buy")["total"]
     except market_costs.CostModelError as e:
         return None, "the cost model refused it: %s" % e
     return {"stop": stop, "risk_per_share": risk, "qty": qty, "est_costs": est,
-            "cost_share": round(est / (risk * qty), 4)}, None
+            "cost_share": round(est / (risk * qty), 4), "bound_by_position_cap": capped}, None
 
 
 def apply_cost_filter(hits, limit, cfg):
@@ -869,14 +900,16 @@ def apply_cost_filter(hits, limit, cfg):
         max_loss = None
     if max_loss is not None and (not math.isfinite(max_loss) or max_loss <= 0):
         max_loss = None
+    cap = position_cap(cfg)
     info = {"max_cost_share": limit, "stop_rule": "or-mid", "enabled": bool(limit > 0 and model),
-            "cost_model": model.get("name") if model else None, "max_loss_per_trade": max_loss}
+            "cost_model": model.get("name") if model else None, "max_loss_per_trade": max_loss,
+            "position_cap": round(cap, 2) if cap else None}
     kept, left_out, skipped = [], [], []
     if not model:
         info["skipped"] = "no cost model is configured (cost_model name is none): nothing was checked"
         return list(hits), left_out, skipped, info
     for h in hits:
-        check, why = cost_check(h, model, max_loss)
+        check, why = cost_check(h, model, max_loss, cap)
         if check is None:
             skipped.append((h["symbol"], why))
             h["cost_check_skipped"] = why

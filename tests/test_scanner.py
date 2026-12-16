@@ -894,6 +894,30 @@ class Cli(unittest.TestCase):
         self.assertEqual(out["note"], "A scan is a list of charts that match a rule, not a list of stocks to buy.")
 
 
+class CostCheckPositionCap(unittest.TestCase):
+    """Regression: the cost check sized shares by max loss alone, so a tight stop implied a position
+    larger than the account, where the INR 20 brokerage cap made costs look smaller than they are."""
+
+    def setUp(self):
+        self.model = scan.market_costs.DEFAULT_INDIA_COST_MODEL
+        self.hit = {"symbol": "TIGHT", "price": 401.0, "or_high": 400.5, "or_low": 399.5}   # stop 400, risk 1
+
+    def test_uncapped_and_capped(self):
+        loose, _ = scan.cost_check(dict(self.hit), self.model, 500)
+        capped, _ = scan.cost_check(dict(self.hit), self.model, 500, cap=37500)
+        self.assertGreater(loose["qty"] * 401.0, 50000, "max loss alone implies more than the account")
+        self.assertEqual(capped["qty"], 93)               # floor(37,500 / 401)
+        self.assertTrue(capped["bound_by_position_cap"])
+        self.assertFalse(loose["bound_by_position_cap"])
+        self.assertGreater(capped["cost_share"], loose["cost_share"])
+
+    def test_position_cap_from_config(self):
+        self.assertEqual(scan.position_cap({"market": "IN", "budget": 50000, "max_position_pct": 75}), 37500)
+        self.assertEqual(scan.position_cap({"market": "IN", "budget": 50000, "max_order_inr": 20000}), 20000)
+        self.assertIsNone(scan.position_cap({"market": "IN"}))
+        self.assertIsNone(scan.position_cap({"market": "IN", "budget": "lots"}))
+
+
 class IndiaOrbCostFilter(unittest.TestCase):
     """India orb hits whose round-trip costs are a big share of the or-mid risk are left out."""
 

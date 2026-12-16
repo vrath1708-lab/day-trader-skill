@@ -42,3 +42,14 @@ Times are IST. Newest entries at the bottom.
   INFY fixture: 85 null closes, 09:15 zero volume on all 60 days. Swing already handled zero volume; the Time
   Machine does not use volume.
 - 14 tests added. Suite 571 green, smoke passed. Next: Task 5 (cost model audit).
+
+## Task 5 done (about 55 min)
+- Audit: the model's structure matches the Indian intraday charges; exchange rate 0.00307% needs checking against
+  the current NSE circular (not changed); IPFT not modelled (paise); **default slippage is 0** (understates costs).
+  Full table: OVERNIGHT/COST_REALISM.md.
+- Finding: below the INR 20 brokerage cap all charges are a percentage of value, so the cost share depends on stop
+  width, not account size. INR 50 and INR 500 max loss give the same 1.10% floor; 2.05% with 5 bps slippage, 3.05%
+  with 10 bps. This corrects my earlier claim that the small max loss caused the 9-of-10 ORB exclusions.
+- Bug fixed: the scanner cost filter ignored the position caps trader-budget applies (regression test added).
+- New report script `scripts/cost_floor.py` (report only). 11 tests added. Suite 582 green.
+- Next: Task 6 (Groww hardening, no-order static test).
