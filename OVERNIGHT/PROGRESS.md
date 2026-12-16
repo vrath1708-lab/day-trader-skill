@@ -53,3 +53,14 @@ Times are IST. Newest entries at the bottom.
 - Bug fixed: the scanner cost filter ignored the position caps trader-budget applies (regression test added).
 - New report script `scripts/cost_floor.py` (report only). 11 tests added. Suite 582 green.
 - Next: Task 6 (Groww hardening, no-order static test).
+
+## Task 6 done (about 35 min)
+- Groww provider already had 20 mocked tests (endpoint, GET, headers, token never echoed, 401/403/429, range
+  splitting, timestamp labels). No live credentials used.
+- Found and fixed: a Groww candle dated after the request time was accepted (look-ahead risk), and an intraday candle
+  before the 09:15 open passed unchecked. Both are now refused with a plain error. 2 tests.
+- New `tests/test_no_order_path.py` (9 tests): every network host in the code must be on a reviewed read-only list,
+  Groww only `/v1/historical/candles`, no order-looking URL, no request with a body or a non-GET method, no broker
+  SDK import, no order-placing call, the connector tool named only as text in the three order-path files, and a
+  self-check that the patterns fire.
+- Suite 593 green. Next: Task 7 (evidence tooling).

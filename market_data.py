@@ -349,9 +349,17 @@ class GrowwProvider:
         else:
             utc = parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             local = market_config.to_local(utc, self.config)
+        now = self._now_utc or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        if utc > now:
+            raise ProviderError("Groww candle for %s is dated %s, after the request time: refusing data from "
+                                "the future" % (groww_name, local.isoformat(sep=" ")))
         bar_seconds = GROWW_INTERVALS[self.interval][1]
         if bar_seconds:
             bounds = market_config.session(local.date(), self.config)
+            if bounds is not None and local.time() < bounds[0]:
+                raise ProviderError("Groww candle for %s is labelled %s, before the %s session open; refusing "
+                                    "to guess what it covers" % (groww_name, local.isoformat(sep=" "),
+                                                                 bounds[0].strftime("%H:%M")))
             if bounds is not None and local.time() >= bounds[1]:
                 raise ProviderError(
                     "Groww candle for %s is labelled %s, at or after the %s session close; "

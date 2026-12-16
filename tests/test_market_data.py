@@ -262,6 +262,17 @@ class GrowwProvider(unittest.TestCase):
         with self.assertRaisesRegex(market_data.ProviderError, "start or end"):
             self.provider(opener, interval="5m", days=5).fetch("INFY")
 
+    def test_a_candle_from_the_future_is_refused(self):
+        late = (NOW_UTC + datetime.timedelta(days=1)).strftime("%Y-%m-%dT09:15:00")
+        opener = FakeOpener(groww_body([[late, 1500, 1510, 1495, 1505, 1000, None]]))
+        with self.assertRaisesRegex(market_data.ProviderError, "from the future"):
+            self.provider(opener).fetch("INFY")
+
+    def test_a_candle_before_the_open_is_refused(self):
+        opener = FakeOpener(groww_body([["2026-12-14T09:00:00", 1500, 1510, 1495, 1505, 1000, None]]))
+        with self.assertRaisesRegex(market_data.ProviderError, "before the 09:15 session open"):
+            self.provider(opener).fetch("INFY")
+
     def test_offset_timestamps_match_exchange_local_ones(self):
         local = FakeOpener(groww_body([["2026-12-14T09:15:00", 1, 1, 1, 1, 1, None]]))
         offset = FakeOpener(groww_body([["2026-12-14T09:15:00+05:30", 1, 1, 1, 1, 1, None]]))
