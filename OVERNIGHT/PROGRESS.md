@@ -96,3 +96,6 @@ Times are IST. Newest entries at the bottom.
 - Docs: new `docs/DAILY_ROUTINE.md` (pre-market, scan, ticket, paper log, journal, with "no proven edge; paper trade
   2 to 4 weeks first"), README section linking it and the new evidence tools, SKILL.md updates in earlier tasks.
 - Suite 607 green, smoke passed. Next: morning report.
+
+## Wrap-up
+- Morning report written (OVERNIGHT/MORNING_REPORT.md). Final full suite and smoke run before the last commit.
