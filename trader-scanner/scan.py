@@ -254,6 +254,10 @@ def to_yahoo(sym):
     return market_config.yahoo_symbol(sym)
 
 
+def _requests(n):
+    return "%d spark request%s" % (n, "" if n == 1 else "s")
+
+
 def _widths(hits):
     """Column widths for the symbol and price columns, so long NSE names line up."""
     sw = max([6] + [len(h["symbol"]) for h in hits])
@@ -704,7 +708,7 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
     Returns (hits, counts, failed {sym: why})."""
     n_range = or_minutes // BAR_MIN
     counts = {"requested": len(symbols), "fetched": 0, "unusable": 0, "illiquid": 0, "scanned": 0,
-              "candidates": 0, "confirmed": 0, "unconfirmed": 0}
+              "candidates": 0, "confirmed": 0, "unconfirmed": 0, "unusable_symbols": []}
     hits, failed, cands = [], {}, []
     for sym in symbols:
         s = stage1.get(sym)
@@ -714,6 +718,7 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         bars = session_bars(s, day, cutoff)
         if not usable(bars, day, cutoff, n_range):
             counts["unusable"] += 1
+            counts["unusable_symbols"].append(sym)
             continue
         vol = sum(b["v"] for b in bars) if s.get("v") else (s.get("meta") or {}).get("regularMarketVolume") or 0
         if bars[-1]["c"] < min_price or vol < min_volume:
@@ -1069,8 +1074,8 @@ def cmd_daily(a):
                  % "{:,}".format(len(symbols)))
         data, failed = fetch_groww(symbols, "1d", market_data.period_days("3mo"), a)
     elif not a.offline:
-        progress(a, "Fetching daily closes for %s symbols (%d spark requests)..."
-                 % ("{:,}".format(len(symbols)), (len(symbols) + SPARK_MAX - 1) // SPARK_MAX))
+        progress(a, "Fetching daily closes for %s symbols (%s)..."
+                 % ("{:,}".format(len(symbols)), _requests((len(symbols) + SPARK_MAX - 1) // SPARK_MAX)))
         data, failed = fetch_spark(symbols, "3mo", "1d", a.pause, a)
     context, context_summary = load_context(a, symbols, now)
     hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume, context)
@@ -1167,8 +1172,8 @@ def cmd_orb(a):
         if (today - day).days > 6:
             raise ScanError("Yahoo's free 5-minute history is short: replay %s with --offline" % day.isoformat())
         rng = "1d" if day == today else "5d"
-        progress(a, "Stage 1: 5-minute closes for %s symbols (%d spark requests)..."
-                 % ("{:,}".format(len(symbols)), (len(symbols) + SPARK_MAX - 1) // SPARK_MAX))
+        progress(a, "Stage 1: 5-minute closes for %s symbols (%s)..."
+                 % ("{:,}".format(len(symbols)), _requests((len(symbols) + SPARK_MAX - 1) // SPARK_MAX)))
         data, failed = fetch_spark(symbols, rng, "%dm" % BAR_MIN, a.pause, a)
         done = []
 
@@ -1216,6 +1221,10 @@ def cmd_orb(a):
              "{:,}".format(counts["scanned"]),
              (" (%s under the price / volume floor)" % "{:,}".format(counts["illiquid"])) if counts["illiquid"] else "",
              "{:,}".format(counts["candidates"]), "{:,}".format(counts["confirmed"])))
+    skipped = counts.get("unusable_symbols") or []
+    if skipped:
+        print("Left out for missing 5-minute bars (gaps are never filled): %s%s."
+              % (", ".join(skipped[:10]), " and %d more" % (len(skipped) - 10) if len(skipped) > 10 else ""))
     if counts["unconfirmed"]:
         print("PARTIAL: %s more candidates were not checked (only the %s most traded are; --max-confirm 0 "
               "checks all)." % ("{:,}".format(counts["unconfirmed"]), "{:,}".format(a.max_confirm)))

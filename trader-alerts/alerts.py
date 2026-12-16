@@ -176,6 +176,16 @@ def stooq_url(sym):
     return "https://stooq.com/q/l/?s=%s.us&f=sd2t2ohlcv&h&e=csv" % sym.lower().replace(".", "-")
 
 
+def _quote_time(value):
+    """'2026-12-16T10:09:11Z' -> '2026-12-16 15:39 IST' for display; anything else unchanged."""
+    try:
+        moment = datetime.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return value
+    local = market_config.to_local(moment)
+    return "%s %s" % (local.strftime("%Y-%m-%d %H:%M"), market_config.current()["timezone_label"])
+
+
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
     return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, market_config.yahoo_url_symbol(sym))
 
@@ -592,7 +602,7 @@ def cmd_quote(a):
                         100.0 * (q["price"] / q["prev_close"] - 1),
                         market_config.format_money(q["prev_close"]))
                 print("%-6s %s%s  %s  [%s]" % (s, market_config.format_money(q["price"]), chg,
-                                                q.get("time", ""), q["source"]))
+                                                _quote_time(q.get("time", "")), q["source"]))
         for e in errors:
             print("error: " + e)
         if a.write and quotes:

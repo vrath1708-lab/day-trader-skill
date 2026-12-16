@@ -406,6 +406,7 @@ class Orb(unittest.TestCase):
         self.assertEqual(len(hits), 42)
         self.assertEqual(self.errors, {"SQ": "no data for SQ: No data found, symbol may be delisted"})
         self.assertEqual(counts["unusable"], 2)            # WBD (no bars), PARA (missing bars)
+        self.assertEqual(sorted(counts["unusable_symbols"]), ["PARA", "WBD"])
         tsla = [h for h in hits if h["symbol"] == "TSLA"][0]
         self.assertEqual({key: tsla[key] for key in ("symbol", "setups", "price", "at", "bar_start",
                                                      "bar_index", "or_high", "or_low", "pct_over")},
