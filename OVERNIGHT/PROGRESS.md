@@ -76,3 +76,14 @@ Times are IST. Newest entries at the bottom.
 - Real TSLA reel: 33 trades, -0.062R, range -0.32R to +0.21R: INCONCLUSIVE. 98% of random-entry runs did as well or
   better, and buy-and-hold beat it. No parameters were changed to move this.
 - 9 tests added. Suite 602 green, smoke passed. Next: Task 8 (real-data replay regressions).
+
+## Task 8 done (about 25 min)
+- Checked the earlier real-data bugs: all three already have regression tests from their fix commits:
+  wrong INFY listing in exit (`test_exit.py`, asks for `INFY.NS` and refuses a TCS chart), NSE feed blocking
+  (`test_news.py::test_nse_host_gets_the_plain_user_agent`, plus timeout and dropped-connection tests), and
+  market-research press releases tagged as earnings (`test_news.py::LiveIndiaFindings`).
+- Added `tests/test_replay_eternal.py` with the real 16 Dec ETERNAL 5-minute bars as a fixture
+  (`tests/fixtures/trader-paper/ETERNAL-2026-12-16-5m.csv`): the plan stops out on the 09:50-09:55 bar for
+  -26.55 gross, 3.92 costs, -30.47 net; a wide stop closes at the 15:15 flat-by bar (406.85); costs are 14.8% of the
+  risk; the 10:15 entry gets the LATE warning. 5 tests. Fully offline.
+- Suite 607 green. Next: Task 9 (code health, docs, daily routine).
