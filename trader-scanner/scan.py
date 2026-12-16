@@ -191,9 +191,8 @@ def session(d):
 
 
 def clock_label(t):
-    """datetime or time -> '10:15 AM'."""
-    h = t.hour % 12 or 12
-    return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
+    """datetime or time -> '10:15 AM' (US) or '10:15' (India)."""
+    return market_config.clock(t.hour, t.minute)
 
 
 def day_label(d):
@@ -255,13 +254,20 @@ def to_yahoo(sym):
     return market_config.yahoo_symbol(sym)
 
 
+def _widths(hits):
+    """Column widths for the symbol and price columns, so long NSE names line up."""
+    sw = max([6] + [len(h["symbol"]) for h in hits])
+    pw = max([10] + [len(money(h["price"])) for h in hits])
+    return sw, pw
+
+
 def spark_path(symbols, rng, interval):
     return "/v7/finance/spark?symbols=%s&range=%s&interval=%s" % (
-        ",".join(to_yahoo(s) for s in symbols), rng, interval)
+        ",".join(market_config.yahoo_url_symbol(s) for s in symbols), rng, interval)
 
 
 def chart_path(sym, rng, interval):
-    return "/v8/finance/chart/%s?range=%s&interval=%s" % (to_yahoo(sym), rng, interval)
+    return "/v8/finance/chart/%s?range=%s&interval=%s" % (market_config.yahoo_url_symbol(sym), rng, interval)
 
 
 # ---------------------------------------------------------------- parsing
@@ -803,7 +809,7 @@ def load_context(a, symbols, now_utc):
     try:
         if a.sectors:
             sectors = market_context.load_sectors(a.sectors, to_eastern(now_utc).date(), settings)
-            path = a.universe or profile.get("universe_file")
+            path = market_config.bundled_path(a.universe or profile.get("universe_file"))
             industries = market_context.industry_map(path, profile, symbols)
             summary["sectors"] = {key: sectors[key] for key in ("file", "observation_end", "age_days", "stale")}
             summary["sectors"]["industry_source"] = os.path.basename(path) if industries else "unavailable"
@@ -889,8 +895,8 @@ def read_symbols(a, offline_syms=None):
     elif offline_syms is not None and not a.universe:
         syms = sorted(offline_syms)  # offline: every chart in the file, unless a list was given
     else:
-        path = (a.universe or market_config.current().get("universe_file")
-                or DEFAULT_UNIVERSE)
+        path = market_config.bundled_path(a.universe or market_config.current().get("universe_file")
+                                          or DEFAULT_UNIVERSE)
         if not os.path.exists(path):
             raise ScanError("no universe file at %s; run `scan.py universe`, set universe_file in "
                             "trader/config.json or pass --symbols" % path)
@@ -971,7 +977,7 @@ def cmd_universe(a):
     t0 = time.time()
     cfg = market_config.current()
     if cfg["market"] == "IN" or a.input:
-        source = a.input or cfg.get("universe_file")
+        source = market_config.bundled_path(a.input or cfg.get("universe_file"))
         if not source:
             raise ScanError("no CSV universe_file is configured for %s" % cfg["market"])
         symbols = symbols_from_file(source)
@@ -1095,9 +1101,10 @@ def cmd_daily(a):
         print("No setups.")
     if context_summary:
         print(context_summary_line(context_summary))
+    sw, pw = _widths(hits[:a.show])
     for h in hits[:a.show]:
-        print("  %-6s %10s  RSI %5.1f  score %5.1f  %s" % (
-            h["symbol"], money(h["price"]), h["rsi"], h["score"],
+        print("  %-*s %*s  RSI %5.1f  score %5.1f  %s" % (
+            sw, h["symbol"], pw, money(h["price"]), h["rsi"], h["score"],
             ", ".join(LABEL[t] for t in h["setups"])))
         if context_note(h):
             print("         " + context_note(h))
@@ -1204,9 +1211,10 @@ def cmd_orb(a):
                  else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
         if context_summary:
             print(context_summary_line(context_summary))
+        sw, pw = _widths(hits[:a.show])
         for h in hits[:a.show]:
-            print("  %8s  %-6s %10s  range %s to %s  %+.2f%% over  score %.1f" % (
-                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]),
+            print("  %8s  %-*s %*s  range %s to %s  %+.2f%% over  score %.1f" % (
+                h["at"], sw, h["symbol"], pw, money(h["price"]), _p(h["or_low"]), _p(h["or_high"]),
                 h["pct_over"], h["score"]))
             if context_note(h):
                 print("            " + context_note(h))

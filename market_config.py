@@ -487,6 +487,18 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     return copy.deepcopy(profile)
 
 
+_REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def bundled_path(path: Optional[str]) -> Optional[str]:
+    """A relative path as given if it exists from the working folder, else the copy inside this
+    project if that exists (so the bundled NSE lists work from any folder), else unchanged."""
+    if not path or os.path.isabs(path) or os.path.exists(path):
+        return path
+    inside = os.path.join(_REPO_ROOT, path)
+    return inside if os.path.exists(inside) else path
+
+
 def load_config(path: Optional[str] = "trader/config.json") -> MarketProfile:
     """Load the shared runtime config, using US defaults when the file is absent."""
     values = {}
@@ -626,6 +638,23 @@ def yahoo_symbol(symbol: str, config: Optional[MarketProfile] = None) -> str:
     if suffix:
         return symbol if symbol.endswith(suffix) else symbol + suffix
     return symbol.replace(".", "-")
+
+
+def clock(hour: int, minute: int, config: Optional[MarketProfile] = None) -> str:
+    """A wall-clock time in the market's usual style: 24-hour for India (15:00), 12-hour for the US."""
+    cfg = config or _ACTIVE
+    if cfg.get("market") == "IN":
+        return "%02d:%02d" % (hour, minute)
+    return "%d:%02d %s" % (hour % 12 or 12, minute, "AM" if hour < 12 else "PM")
+
+
+def yahoo_url_symbol(symbol: str, config: Optional[MarketProfile] = None) -> str:
+    """yahoo_symbol made safe for a URL: NSE names such as M&M carry characters that would
+    otherwise split the query string."""
+    import urllib.parse
+    text = str(symbol).upper()
+    # an index such as ^NSEI is already a Yahoo symbol and never takes an exchange suffix
+    return urllib.parse.quote(text if text.startswith("^") else yahoo_symbol(text, config), safe="^")
 
 
 def base_symbol(symbol: str, config: Optional[MarketProfile] = None) -> str:

@@ -158,7 +158,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(parsed["symbol"], "INFY")
         self.assertEqual(result["symbol"], "INFY")
         self.assertEqual((result["trigger"]["bar_start"], result["trigger"]["time"], result["trigger"]["price"]),
-                         ("11:25", "11:30 AM", 1185.0))
+                         ("11:25", "11:30", 1185.0))
 
     def test_indian_entry_range_and_trigger_use_0915_open(self):
         old = entry.market_config.current()
@@ -180,7 +180,7 @@ class Rules(unittest.TestCase):
                 now_utc, cfg={"market": "IN"})
             self.assertEqual(result["opens"], "09:15")
             self.assertEqual((result["opening_range"]["high"], result["opening_range"]["low"]), (103, 99))
-            self.assertEqual(result["trigger"]["time"], "9:35 AM")
+            self.assertEqual(result["trigger"]["time"], "09:35")
         finally:
             entry.market_config.configure(old)
 

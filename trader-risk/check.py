@@ -275,7 +275,7 @@ def configured_amount(cfg, key):
 
 def nse_symbols(profile):
     """Read the configured NSE universe used by the scanner."""
-    path = profile.get("universe_file")
+    path = market_config.bundled_path(profile.get("universe_file"))
     if not path:
         raise RiskError("market=IN needs a configured universe_file for NSE symbol validation")
     try:
@@ -290,7 +290,7 @@ def nse_symbols(profile):
 
 def nse_industries(profile):
     """Industry labels from the same editable universe used to validate NSE symbols."""
-    path = profile.get("universe_file")
+    path = market_config.bundled_path(profile.get("universe_file"))
     if not path:
         return {}
     try:

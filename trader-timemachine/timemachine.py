@@ -203,14 +203,17 @@ def parse_clock(text, what):
         h += 12
     elif ap == "a" and h == 12:
         h = 0
-    elif not ap and 1 <= h <= 8:
+    elif not ap and 1 <= h <= 8 and not m.group(1).startswith("0"):  # "08:30" is 24-hour, as written
         h += 12
     return h * 60 + mi
 
 
+REGIME_LABELS = {"insufficient_history": "too few prior sessions"}
+
+
 def clock12(minutes):
     h, m = divmod(minutes, 60)
-    return "%d:%02d %s" % (h % 12 or 12, m, "AM" if h < 12 else "PM")
+    return market_config.clock(h, m)
 
 
 def clock24(minutes):
@@ -1401,8 +1404,8 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         history["metrics"]["bootstrap"] = trade_bootstrap(
             [trade["R"] for trade in history["trades"]], seed)
     if cost_model:
-        warn.append("%s costs are estimates; confirm the brokerage schedule with your broker. "
-                    "Slippage is set to %.2f bps and is not empirically estimated."
+        warn.append("Costs are estimates (brokerage basis: %s); confirm the schedule with your broker. "
+                    "Slippage is set to %.2f bps and is not empirically estimated"
                     % (cost_model.get("brokerage_basis", "India intraday"),
                        cost_model["rates"]["slippage_bps"]))
         if not plan.get("qty"):
@@ -1530,9 +1533,10 @@ def report(doc):
                              % (regime_settings["lookback_sessions"],
                                 regime_settings["neutral_band_pct"]))
                 for regime, summary in regimes.items():
+                    label = REGIME_LABELS.get(regime, regime)
                     lines.append("  %s: %d triggered, average R %+.3f."
-                                 % (regime, summary["triggered"], summary["avg_R"]))
-                    lines.append("  " + _validation_line(regime, summary["validation"]))
+                                 % (label, summary["triggered"], summary["avg_R"]))
+                    lines.append("  " + _validation_line(label, summary["validation"]))
             lines.append(_validation_line("Full history", h["validation"]))
             lines.append("Wilson intervals assume independent decisive outcomes; serial dependence and costs are not adjusted.")
             if h.get("metrics"):
@@ -1559,7 +1563,7 @@ def report(doc):
         lines.append("History: " + h.get("note", "skipped."))
     lines += ["", doc["verdict"]] + list(doc.get("verdict_notes") or []) + [""]
     for w in doc.get("warnings") or []:
-        lines.append("Note: " + w + ".")
+        lines.append("Note: " + w.rstrip(".") + ".")
     if doc["data"]["short_sessions_left_out"]:
         lines.append("Left out %d short session(s) (half days or gaps): %s."
                      % (len(doc["data"]["short_sessions_left_out"]),

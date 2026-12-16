@@ -455,3 +455,24 @@ class Check(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetworkFailures(unittest.TestCase):
+    def test_read_timeout_becomes_a_news_error_not_a_crash(self):
+        from unittest import mock
+
+        def slow(*args, **kwargs):
+            raise TimeoutError("The read operation timed out")
+        with mock.patch.object(news.urllib.request, "urlopen", slow):
+            with self.assertRaises(news.NewsError) as cm:
+                news.Fetcher(pause=0).get("https://nsearchives.nseindia.in/x.xml", "x.xml")
+        self.assertIn("timed out", str(cm.exception))
+
+    def test_dropped_connection_becomes_a_news_error(self):
+        from unittest import mock
+
+        def dropped(*args, **kwargs):
+            raise news.http.client.RemoteDisconnected("Remote end closed connection")
+        with mock.patch.object(news.urllib.request, "urlopen", dropped):
+            with self.assertRaises(news.NewsError):
+                news.Fetcher(pause=0).get("https://www.bseindia.com/x.xml", "x.xml")

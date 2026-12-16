@@ -116,7 +116,7 @@ class MarketProfiles(unittest.TestCase):
             self.assertEqual((timemachine.OPEN_MIN, timemachine.CLOSE_MIN,
                               timemachine.HISTORY_CLOSE_MIN, timemachine.SESSION_BARS),
                              (555, 930, 930, 75))
-            self.assertEqual(timemachine._until12({}), "3:15 PM")
+            self.assertEqual(timemachine._until12({}), "15:15")
             self.assertEqual(timemachine.parse_now("2026-10-19 09:15"),
                              datetime.datetime(2026, 10, 19, 3, 45))
             self.assertEqual(timemachine.chart_url("reliance"),
@@ -180,7 +180,7 @@ class MarketProfiles(unittest.TestCase):
         self.assertEqual(market_config.format_money(123456.78, cfg, decimals=0), "INR 1,23,457")
         try:
             timemachine.configure_market(dict(cfg))
-            self.assertEqual(timemachine._until12({}), "3:20 PM")
+            self.assertEqual(timemachine._until12({}), "15:20")
         finally:
             timemachine.configure_market({"market": "US"})
 
@@ -217,3 +217,49 @@ class MarketProfiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BundledPath(unittest.TestCase):
+    def test_relative_bundled_file_resolves_from_another_folder(self):
+        import os
+        import tempfile
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as elsewhere:
+            os.chdir(elsewhere)
+            try:
+                found = market_config.bundled_path("trader-scanner/nse_nifty50.csv")
+                self.assertTrue(os.path.isabs(found) and os.path.isfile(found))
+                # a file present in the working folder wins over the bundled copy
+                os.makedirs("trader-scanner")
+                with open(os.path.join("trader-scanner", "nse_nifty50.csv"), "w") as fh:
+                    fh.write("Symbol\nTCS\n")
+                self.assertEqual(market_config.bundled_path("trader-scanner/nse_nifty50.csv"),
+                                 "trader-scanner/nse_nifty50.csv")
+                # unknown paths and empty values are returned unchanged
+                self.assertEqual(market_config.bundled_path("trader/missing.csv"), "trader/missing.csv")
+                self.assertIsNone(market_config.bundled_path(None))
+            finally:
+                os.chdir(here)
+
+
+class Clock(unittest.TestCase):
+    def test_india_uses_24_hour_and_us_keeps_am_pm(self):
+        old = market_config.current()
+        try:
+            market_config.configure({"market": "IN"})
+            self.assertEqual(market_config.clock(9, 35), "09:35")
+            self.assertEqual(market_config.clock(15, 0), "15:00")
+            market_config.configure({"market": "US"})
+            self.assertEqual(market_config.clock(9, 35), "9:35 AM")
+            self.assertEqual(market_config.clock(15, 0), "3:00 PM")
+            self.assertEqual(market_config.clock(12, 5), "12:05 PM")
+        finally:
+            market_config.configure(old)
+
+    def test_time_machine_reads_both_styles_back(self):
+        tm = load("trader-timemachine", "timemachine")
+        self.assertEqual(tm.parse_clock("09:35", "entry"), 9 * 60 + 35)
+        self.assertEqual(tm.parse_clock("9:35 AM", "entry"), 9 * 60 + 35)
+        self.assertEqual(tm.parse_clock("13:35", "entry"), 13 * 60 + 35)
+        self.assertEqual(tm.parse_clock("3:55", "entry"), 15 * 60 + 55)   # bare 1-8 o'clock still means p.m.
+        self.assertEqual(tm.parse_clock("08:30", "entry"), 8 * 60 + 30)   # but a zero-padded hour is literal

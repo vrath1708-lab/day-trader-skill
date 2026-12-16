@@ -168,8 +168,7 @@ def short(t):
 
 
 def ampm(t):
-    h = t.hour % 12 or 12
-    return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
+    return market_config.clock(t.hour, t.minute)
 
 
 def trading_day(d):
@@ -196,7 +195,7 @@ def yahoo_symbol(sym):
 
 
 def chart_path(sym, rng, interval):
-    return "/v8/finance/chart/%s?range=%s&interval=%s" % (yahoo_symbol(sym), rng, interval)
+    return "/v8/finance/chart/%s?range=%s&interval=%s" % (market_config.yahoo_url_symbol(sym), rng, interval)
 
 
 def chart_range(day, today, interval):
@@ -895,19 +894,22 @@ def cmd_watchlist(a):
     if a.json:
         print(json.dumps([{"symbol": s, "result": public(r) if r else None, "error": e} for s, r, e in rows], indent=2))
     else:
-        print("%-6s  %-9s  %-8s  %-8s  %-9s  %-9s  %s" % ("SYMBOL", "STATUS", "TIME", "PRICE", "LEVEL", "LAST", "VS LEVEL"))
+        sw = max([6] + [len(s) for s, _, _ in rows])
+        pw, lw = (8, 9) if market_config.current()["market"] == "US" else (12, 12)
+        print("%-*s  %-9s  %-8s  %-*s  %-*s  %-*s  %s" % (sw, "SYMBOL", "STATUS", "TIME", pw, "PRICE", lw, "LEVEL",
+                                                          lw, "LAST", "VS LEVEL"))
         for s, r, e in rows:
             if e:
-                print("%-6s  error: %s" % (s, e))
+                print("%-*s  error: %s" % (sw, s, e))
                 continue
             t = r.get("trigger") or {}
             last = r.get("last") or {}
             status = SHORT.get(r["phase"], r["status"]) if r["status"] != "triggered" else "triggered"
-            print("%-6s  %-9s  %-8s  %-8s  %-9s  %-9s  %s" % (
-                s, status[:9], t.get("time") or "-",
-                market_config.format_money(t["price"]) if t else "-",
-                market_config.format_money(r["level"]) if r.get("level") is not None else "-",
-                market_config.format_money(last["close"]) if last else "-",
+            print("%-*s  %-9s  %-8s  %-*s  %-*s  %-*s  %s" % (
+                sw, s, status[:9], t.get("time") or "-",
+                pw, market_config.format_money(t["price"]) if t else "-",
+                lw, market_config.format_money(r["level"]) if r.get("level") is not None else "-",
+                lw, market_config.format_money(last["close"]) if last else "-",
                 ("%+.2f%%" % last["vs_level_pct"]) if last.get("vs_level_pct") is not None else "-"))
         n = sum(1 for _, r, _ in rows if r and r["status"] == "triggered")
         print("%d of %d triggered. Pick one, then: entry.py check <TICKER> --write, and /trader-exit." % (n, len(rows)))

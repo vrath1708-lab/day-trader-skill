@@ -150,3 +150,22 @@ class Repo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EveryScriptStartsStandalone(unittest.TestCase):
+    """Each tool must run as `python trader-x/x.py` from any folder, not only under the test loader."""
+
+    def test_help_runs_in_a_fresh_isolated_process(self):
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as cwd:
+            for skill in SKILLS:
+                folder = os.path.join(ROOT, skill)
+                scripts = [f for f in os.listdir(folder) if f.endswith(".py")]
+                self.assertEqual(len(scripts), 1, skill)
+                path = os.path.join(folder, scripts[0])
+                run = subprocess.run([sys.executable, "-I", path, "--help"], cwd=cwd,
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual(run.returncode, 0, "%s --help failed:\n%s" % (skill, run.stderr[-800:]))
+                self.assertIn("usage", run.stdout.lower(), skill)

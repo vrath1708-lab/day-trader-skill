@@ -54,6 +54,7 @@ import os
 import re
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.request
 
@@ -176,7 +177,7 @@ def stooq_url(sym):
 
 
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
-    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, market_config.yahoo_symbol(sym))
+    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, market_config.yahoo_url_symbol(sym))
 
 
 def parse_stooq(text, sym):
@@ -248,6 +249,8 @@ def _get(url, timeout=20):
         return code, body
     except urllib.error.URLError as e:
         raise AlertError("could not reach %s: %s" % (url.split("/")[2], e.reason))
+    except (OSError, http.client.HTTPException) as e:  # read timeouts, dropped connections
+        raise AlertError("could not read from %s: %s" % (url.split("/")[2], e or type(e).__name__))
 
 
 def fetch(url, timeout=20):

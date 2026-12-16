@@ -157,8 +157,7 @@ def hm(t):
 
 
 def ampm(t):
-    h = t.hour % 12 or 12
-    return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
+    return market_config.clock(t.hour, t.minute)
 
 
 def session(d):
@@ -401,7 +400,7 @@ def load_chart(sym, interval, day, offline=None):
         if interval == "1m" and back > 6:
             raise PlanError("Yahoo keeps 1-minute bars for about a week")
         text = yahoo_get("/v8/finance/chart/%s?range=%s&interval=%s"
-                         % (market_config.yahoo_symbol(sym), rng, interval))
+                         % (market_config.yahoo_url_symbol(sym), rng, interval))
     try:
         data = json.loads(text)
         res = data["chart"]["result"]

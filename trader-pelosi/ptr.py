@@ -40,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import http.client
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -95,6 +96,8 @@ def download(url, timeout=60):
         raise PtrError("HTTP %s for %s" % (exc.code, url))
     except urllib.error.URLError as exc:
         raise PtrError("could not reach %s: %s" % (url, exc.reason))
+    except (OSError, http.client.HTTPException) as exc:  # read timeouts, dropped connections
+        raise PtrError("could not read %s: %s" % (url, exc or type(exc).__name__))
 
 
 def read_index_bytes(data):

@@ -51,6 +51,7 @@ import os
 import re
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -215,6 +216,8 @@ class Fetcher(object):
             raise NewsError("HTTP %s for %s" % (exc.code, url))
         except urllib.error.URLError as exc:
             raise NewsError("could not reach %s: %s" % (url, exc.reason))
+        except (OSError, http.client.HTTPException) as exc:  # read timeouts, dropped connections
+            raise NewsError("could not read %s: %s" % (url, exc or type(exc).__name__))
 
 
 def yahoo_symbol(ticker):
@@ -396,7 +399,7 @@ def nse_company_names(watch, errors=None):
     """Resolve watched NSE symbols to names using the configured universe CSV."""
     errors = [] if errors is None else errors
     names = {ticker: str(name) for ticker, name in watch.items() if name}
-    path = market_config.current().get("universe_file")
+    path = market_config.bundled_path(market_config.current().get("universe_file"))
     if not path:
         errors.append("NSE/BSE announcements need a configured universe_file with company names.")
         return names
@@ -574,11 +577,11 @@ def collect_moves(fetcher, watch, errors=None):
         name = "chart-%s.json" % t
         try:
             try:
-                data = fetcher.get(CHART % ("query2", yahoo_symbol(t)), name)
+                data = fetcher.get(CHART % ("query2", market_config.yahoo_url_symbol(t)), name)
             except NewsError as exc:
                 if fetcher.offline or not re.search(r"HTTP (429|5\d\d)", str(exc)):
                     raise
-                data = fetcher.get(CHART % ("query1", yahoo_symbol(t)), name)
+                data = fetcher.get(CHART % ("query1", market_config.yahoo_url_symbol(t)), name)
             out.append(parse_chart(data, t))
         except NewsError as exc:
             if not (fetcher.offline and "no file" in str(exc)):
@@ -872,6 +875,7 @@ def _json_ready(items):
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("symbols", nargs="*", metavar="TICKER", help="same as --tickers")
     ap.add_argument("--tickers", nargs="*", help="default: watchlist + plan + portfolio")
     ap.add_argument("--portfolio", default="trader/portfolio.json")
     ap.add_argument("--watchlist", default="trader/watchlist.json")
@@ -896,8 +900,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except market_config.MarketConfigError as exc:
         print("news: %s" % exc, file=sys.stderr)
         return 2
-    if args.tickers:
-        watch = {t.upper(): None for t in args.tickers}
+    tickers = list(args.symbols or []) + list(args.tickers or [])
+    if tickers:
+        watch = {t.upper(): None for t in tickers}
         known = watch_from_files(args.portfolio, args.watchlist, args.plan)
         watch.update({t: known[t] for t in watch if known.get(t)})
     else:

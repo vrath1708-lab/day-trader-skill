@@ -485,7 +485,7 @@ class IndiaCosts(unittest.TestCase):
             self.assertIn("History P&L for 2 shares", report)
             self.assertIn("net_pnl", doc["history"]["metrics"])
             self.assertIn("Net P&L metrics", report)
-            self.assertTrue(any("brokerage schedule" in warning for warning in doc["warnings"]))
+            self.assertTrue(any("confirm the schedule with your broker" in warning for warning in doc["warnings"]))
         finally:
             tm.configure_market(old)
 

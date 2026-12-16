@@ -521,8 +521,8 @@ def _read_symbols(value, config):
     if value:
         symbols = [item.strip().upper() for item in value.replace(",", " ").split() if item.strip()]
     else:
-        path = (config.get("universe_file") or
-                (_SCANNER.DEFAULT_UNIVERSE if config["market"] == "US" else None))
+        path = market_config.bundled_path(config.get("universe_file") or
+                                          (_SCANNER.DEFAULT_UNIVERSE if config["market"] == "US" else None))
         if not path:
             raise SwingError("no universe_file is configured; pass --symbols or set it in trader/config.json")
         try:
@@ -604,7 +604,7 @@ def _sector_rotation(data, symbols, config, settings, as_of_utc, as_of_local, ti
         else:
             daily_data, equity_failures = _fetch_symbols(
                 symbols, settings, "daily", config, pause)
-    industries = _industry_map(config.get("universe_file"), config, symbols)
+    industries = _industry_map(market_config.bundled_path(config.get("universe_file")), config, symbols)
     equity_bars = {}
     for symbol in symbols:
         series = daily_data.get(symbol)

@@ -47,6 +47,7 @@ import os
 import re
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.request
 
@@ -126,6 +127,8 @@ class Fetcher(object):
             raise FactsError("HTTP %s for %s" % (exc.code, url))
         except urllib.error.URLError as exc:
             raise FactsError("could not reach %s: %s" % (url, exc.reason))
+        except (OSError, http.client.HTTPException) as exc:  # read timeouts, dropped connections
+            raise FactsError("could not read %s: %s" % (url, exc or type(exc).__name__))
         return json.loads(data.decode("utf-8"))
 
 

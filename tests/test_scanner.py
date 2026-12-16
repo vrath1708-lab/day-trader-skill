@@ -197,6 +197,17 @@ class Spark(unittest.TestCase):
                          "/v7/finance/spark?symbols=BRK-B,TSLA&range=3mo&interval=1d")
         self.assertEqual(scan.chart_path("TSLA", "1d", "5m"), "/v8/finance/chart/TSLA?range=1d&interval=5m")
 
+    def test_india_symbols_with_ampersands_are_encoded(self):
+        old = scan.market_config.current()
+        scan.market_config.configure({"market": "IN"})
+        try:
+            path = scan.spark_path(["M&M", "INFY"], "3mo", "1d")
+            self.assertEqual(path, "/v7/finance/spark?symbols=M%26M.NS,INFY.NS&range=3mo&interval=1d")
+            self.assertEqual(scan.chart_path("M&M", "1d", "5m"), "/v8/finance/chart/M%26M.NS?range=1d&interval=5m")
+            self.assertEqual(scan.market_config.yahoo_url_symbol("^NSEI"), "^NSEI")
+        finally:
+            scan.market_config.configure(old)
+
 
 class Network(unittest.TestCase):
     """429s and 5xx without the network."""
@@ -366,7 +377,7 @@ class Orb(unittest.TestCase):
             self.assertEqual([bar["start"].strftime("%H:%M") for bar in bars],
                              ["09:15", "09:20", "09:25", "09:30"])
             self.assertEqual((hit["or_high"], hit["or_low"], hit["bar_index"], hit["at"]),
-                             (103, 99, 3, "9:35 AM"))
+                             (103, 99, 3, "09:35"))
         finally:
             scan.market_config.configure(old)
 
@@ -386,7 +397,7 @@ class Orb(unittest.TestCase):
         self.assertEqual(counts["scanned"], 1)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["symbol"], "INFY")
-        self.assertEqual(hits[0]["at"], "11:30 AM")
+        self.assertEqual(hits[0]["at"], "11:30")
 
     def test_the_reel_scan_at_1015(self):
         hits, counts, failed = self.scan_at("2026-10-19 10:15")
