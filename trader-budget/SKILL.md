@@ -194,7 +194,9 @@ Use bare NSE symbols in plans; Yahoo quotes add `.NS`. See
 
 - Cost and slippage values are estimates, not a broker quote; verify them
   before using a proposed size.
-- The default NSE holiday calendar falls back to weekdays only.
+- NSE and BSE holidays are bundled and verified for 2026 only. For other years
+  the session checks refuse to run rather than assume a trading day; add
+  later years from the official NSE/BSE holiday circulars.
 
 ## Safety
 

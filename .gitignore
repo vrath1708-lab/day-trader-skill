@@ -1,2 +1,5 @@
 /trader/paper/state.json
 /trader/paper/.paper-state-*.tmp
+
+# your config, plans, watchlists and paper ledger from running the skills here
+/trader/

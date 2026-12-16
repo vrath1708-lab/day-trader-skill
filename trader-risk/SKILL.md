@@ -215,8 +215,9 @@ apply only in the US. See
 
 ## Known limitations
 
-- The India holiday calendar is unavailable by default, so risk checks use
-  weekdays only and report this fallback.
+- NSE and BSE holidays are bundled and verified for 2026 only. For other years
+  the session checks refuse to run rather than assume a trading day; add
+  later years from the official NSE/BSE holiday circulars.
 - Legacy `_usd` limit values are interpreted as INR in India when an `_inr`
   override is absent; update the config to avoid ambiguity.
 

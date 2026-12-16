@@ -135,7 +135,9 @@ and limits.
 ## Known limitations
 
 - This is a plan, not an order; a stop can fill beyond its stated price.
-- India holiday checks use weekdays only unless you provide a calendar.
+- NSE and BSE holidays are bundled and verified for 2026 only. For other years
+  the session checks refuse to run rather than assume a trading day; add
+  later years from the official NSE/BSE holiday circulars.
 
 ## Safety
 

@@ -247,8 +247,9 @@ and limits.
 
 - Yahoo data can be delayed, missing or rate-limited; a partial scan is not a
   complete-market scan.
-- The default India holiday calendar is unavailable and falls back to
-  weekdays only. Verify holidays and special sessions separately.
+- NSE and BSE holidays are bundled and verified for 2026 only. For other years
+  the session checks refuse to run rather than assume a trading day; add
+  later years from the official NSE/BSE holiday circulars.
 - The India universe is a CSV snapshot that you must keep current; BSE is not
   included.
 
