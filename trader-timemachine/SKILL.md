@@ -171,6 +171,30 @@ NSE transaction charges, GST, SEBI fees, stamp duty, and configured slippage
 are included. These estimates are not a quote: verify brokerage with your
 broker and configure realistic slippage in `trader/config.json`.
 
+## Evidence verdict
+
+After the history, the tool prints an evidence block for the real past trades of the same rule:
+
+- trade count and expectancy in R, net of estimated costs when a cost model is configured;
+- a seeded bootstrap range for that expectancy, at 90% confidence divided across the variants you
+  have tried (`--variants-tried N`, Bonferroni), with a note on why trying many variants makes a lucky
+  result likely;
+- two gross-R benchmarks on the same sessions with the same risk: random entries after the opening
+  range (200 seeded runs) and buy-and-hold from the end of the opening range to the `--until` close.
+
+The verdict is one of:
+
+| verdict | when |
+|---|---|
+| INCONCLUSIVE | under 30 trades, or the range spans 0R |
+| REJECTED | 30+ trades and even the top of the range is below 0R |
+| PROMISING (needs paper evidence) | 30+ trades and the whole range is above 0R, but PROVEN's conditions are not all met |
+| PROVEN | 100+ trades, the whole range above 0R after costs, both benchmarks beaten, and `--holdout-once` (you declare this is the only look at this variant's holdout; the tool cannot verify that) |
+
+With 60 days of 5-minute data a single symbol rarely reaches 30 triggers and cannot reach 100, so
+INCONCLUSIVE is the expected answer. That is a truthful result, not a fault. Never tune the stop,
+target or time to move the verdict: every such try is another variant.
+
 ## Steps
 
 1. Make sure `trader/plan.json` is today's plan from `/trader-exit`. If there

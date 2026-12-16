@@ -64,3 +64,15 @@ Times are IST. Newest entries at the bottom.
   SDK import, no order-placing call, the connector tool named only as text in the three order-path files, and a
   self-check that the patterns fire.
 - Suite 593 green. Next: Task 7 (evidence tooling).
+
+## Task 7 done (about 60 min)
+- Time Machine: new evidence block over the real past trades of the rule: trade count, expectancy in R (net of
+  costs when a cost model is set), seeded bootstrap range at 90% split across `--variants-tried N` (Bonferroni),
+  a multiple-testing note, and two gross-R benchmarks on the same sessions and risk (200 seeded random-entry runs,
+  buy-and-hold from the end of the opening range).
+- Verdicts: INCONCLUSIVE / REJECTED / PROMISING (needs paper evidence) / PROVEN. PROVEN needs 100+ trades, the whole
+  range above 0R after costs, both benchmarks beaten and `--holdout-once` (declared by the user; the tool says it
+  cannot verify it). The older one-line Monte Carlo verdict is unchanged.
+- Real TSLA reel: 33 trades, -0.062R, range -0.32R to +0.21R: INCONCLUSIVE. 98% of random-entry runs did as well or
+  better, and buy-and-hold beat it. No parameters were changed to move this.
+- 9 tests added. Suite 602 green, smoke passed. Next: Task 8 (real-data replay regressions).

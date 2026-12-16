@@ -1021,6 +1021,137 @@ def _regime_summary(trades, target_r, confidence_level):
     }
 
 
+EVIDENCE_MIN_TRADES = 30       # below this the evidence verdict is always INCONCLUSIVE
+PROVEN_MIN_TRADES = 100        # PROVEN also needs a declared one-time holdout and both benchmarks beaten
+EVIDENCE_CONFIDENCE = 0.90     # before the multiple-testing adjustment
+EVIDENCE_RESAMPLES = 2000
+BENCHMARK_RUNS = 200
+
+
+def _exit_r(D, k, e, s, t, last, long):
+    """R of a long/short entered at bar k's close e, stop s, target t, stop checked first, else the close."""
+    risk = (e - s) if long else (s - e)
+    for b in D[k + 1:last + 1]:
+        if (b["l"] <= s) if long else (b["h"] >= s):
+            return -1.0
+        if (b["h"] >= t) if long else (b["l"] <= t):
+            return ((t - e) if long else (e - t)) / risk
+    cl = D[last]["c"]
+    return ((cl - e) if long else (e - cl)) / risk
+
+
+def benchmarks(sessions, rule, last, trades, side="buy", seed=19, runs=BENCHMARK_RUNS):
+    """Gross-R benchmarks on the sessions where the rule fired, with the same risk per share.
+
+    random entry: a random bar after the opening range (seeded), same stop distance and target R.
+    buy and hold: in at the close of the last opening-range bar, out at the --until close.
+    Both are gross, so they are compared with the rule's gross R."""
+    long = side == "buy"
+    n = rule["or_minutes"] // 5
+    by_day = dict(sessions)
+    rows = []
+    for tr in trades:
+        D = by_day.get(tr["date"])
+        risk = abs(tr["entry"] - tr["stop"])
+        if D is None or risk <= 0 or last <= n:
+            continue
+        rows.append((D, risk, tr["R"]))
+    if not rows:
+        return {"available": False, "reason": "no trades to compare"}
+    rng = random.Random(seed)
+    rule_mean = statistics.mean(r for _, _, r in rows)
+    run_means = []
+    for _ in range(runs):
+        rs = []
+        for D, risk, _ in rows:
+            k = rng.randrange(n, last)
+            e = D[k]["c"]
+            s = e - risk if long else e + risk
+            t = e + rule["target_r"] * risk if long else e - rule["target_r"] * risk
+            rs.append(_exit_r(D, k, e, s, t, last, long))
+        run_means.append(statistics.mean(rs))
+    run_means.sort()
+    bh = [((D[last]["c"] - D[n - 1]["c"]) if long else (D[n - 1]["c"] - D[last]["c"])) / risk
+          for D, risk, _ in rows]
+    diffs = [r - b for (_, _, r), b in zip(rows, bh)]
+    diff_lo = _mean_interval(diffs, seed, EVIDENCE_CONFIDENCE)[0] if len(diffs) >= 2 else None
+    share_ge = sum(1 for m in run_means if m >= rule_mean) / float(runs)
+    return {
+        "available": True, "trades": len(rows), "basis": "gross R",
+        "rule_mean_r": round(rule_mean, 3),
+        "random_entry": {"runs": runs, "seed": seed, "median_mean_r": round(_percentile(run_means, 0.5), 3),
+                         "p95_mean_r": round(_percentile(run_means, 0.95), 3),
+                         "share_of_runs_at_or_above_rule": round(share_ge, 4),
+                         "beaten": share_ge <= 1.0 - EVIDENCE_CONFIDENCE},
+        "buy_and_hold": {"mean_r": round(statistics.mean(bh), 3),
+                         "rule_minus_hold_lower_bound": round(diff_lo, 3) if diff_lo is not None else None,
+                         "beaten": diff_lo is not None and diff_lo > 0},
+    }
+
+
+def _mean_interval(values, seed, confidence, resamples=EVIDENCE_RESAMPLES):
+    """Seeded i.i.d. bootstrap interval of the mean -> (low, high)."""
+    rng = random.Random(seed)
+    count = len(values)
+    means = sorted(sum(values[rng.randrange(count)] for _ in range(count)) / float(count)
+                   for _ in range(resamples))
+    tail = (1.0 - confidence) / 2.0
+    return _percentile(means, tail), _percentile(means, 1.0 - tail)
+
+
+def evidence(history, bench=None, variants_tried=1, holdout_once=False, seed=19):
+    """The evidence block for the real past trades -> dict with a verdict.
+
+    Verdicts: INCONCLUSIVE, REJECTED, PROMISING (needs paper evidence) and PROVEN, which also needs
+    at least 100 trades, a holdout the user declares was looked at once, and both benchmarks beaten."""
+    trades = history.get("trades") or []
+    n = len(trades)
+    variants = max(1, int(variants_tried or 1))
+    confidence = 1.0 - (1.0 - EVIDENCE_CONFIDENCE) / variants    # Bonferroni
+    net = n and all("net_R" in t for t in trades)
+    rs = [float(t["net_R"] if net else t["R"]) for t in trades]
+    out = {"trades": n, "basis": "net of estimated costs" if net else "gross (no cost model)",
+           "variants_tried": variants, "confidence": round(confidence, 4),
+           "multiple_testing_note": (
+               "%d variant%s tried. Each extra stop, target, symbol or time tried makes a lucky result more "
+               "likely: at %.0f%% confidence about 1 in %d variants looks good by chance alone, so the range "
+               "uses %.1f%% confidence (Bonferroni). Pass --variants-tried N honestly."
+               % (variants, "" if variants == 1 else "s", EVIDENCE_CONFIDENCE * 100,
+                  int(round(1 / (1 - EVIDENCE_CONFIDENCE))), confidence * 100)),
+           "benchmarks": bench or {"available": False, "reason": "not computed"}}
+    if n:
+        out["expectancy_r"] = round(statistics.mean(rs), 3)
+    if n >= 2:
+        lo, hi = _mean_interval(rs, seed, confidence)
+        out["expectancy_range"] = [round(lo, 3), round(hi, 3)]
+    if n < EVIDENCE_MIN_TRADES:
+        verdict_, why = "INCONCLUSIVE", "%d trades is under %d: noise" % (n, EVIDENCE_MIN_TRADES)
+    elif out["expectancy_range"][1] < 0:
+        verdict_, why = "REJECTED", "even the top of the range is below 0R"
+    elif out["expectancy_range"][0] > 0:
+        b = bench or {}
+        beat_all = bool(b.get("available") and b["random_entry"]["beaten"] and b["buy_and_hold"]["beaten"])
+        if n >= PROVEN_MIN_TRADES and holdout_once and beat_all and net:
+            verdict_, why = "PROVEN", ("%d trades, the whole range above 0R after costs, both benchmarks beaten, "
+                                       "holdout declared looked at once (not verifiable by this tool)" % n)
+        else:
+            missing = []
+            if n < PROVEN_MIN_TRADES:
+                missing.append("%d trades (needs %d)" % (n, PROVEN_MIN_TRADES))
+            if not holdout_once:
+                missing.append("no one-time holdout declared")
+            if not beat_all:
+                missing.append("benchmarks not both beaten")
+            if not net:
+                missing.append("no costs")
+            verdict_, why = "PROMISING", "range above 0R, but not proven: %s; needs paper evidence" % "; ".join(missing)
+    else:
+        verdict_, why = "INCONCLUSIVE", "the range spans 0R"
+    out["verdict"] = verdict_
+    out["why"] = why
+    return out
+
+
 def history_replay(sessions, rule, last, side="buy", cost_model=None, quantity=1):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close beyond it (up to the --until bar), then stop first, then
@@ -1331,7 +1462,7 @@ def verdict_notes(mc, history=None):
 
 
 def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
-                 provider_metadata=None):
+                 provider_metadata=None, variants_tried=1, holdout_once=False):
     """Chart JSON text + a normalized plan -> the timemachine.json document."""
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
@@ -1427,6 +1558,10 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if history.get("metrics") is not None:
         history["metrics"]["bootstrap"] = trade_bootstrap(
             [trade["R"] for trade in history["trades"]], seed)
+    if rule:
+        bench = benchmarks(sessions, rule, last, history["trades"], plan["side"], seed) \
+            if history["trades"] else None
+        history["evidence"] = evidence(history, bench, variants_tried, holdout_once, seed)
     if cost_model:
         warn.append("Costs are estimates (brokerage basis: %s); confirm the schedule with your broker. "
                     "Slippage is set to %.2f bps and is not empirically estimated"
@@ -1568,6 +1703,7 @@ def report(doc):
                 lines.append("  " + _metrics_line("Full history", h["metrics"]))
                 lines.append("  " + _metrics_line("Later holdout", validation["holdout"]["metrics"]))
                 lines.append("  " + _bootstrap_line(h["metrics"].get("bootstrap")))
+                lines.extend(evidence_lines(h.get("evidence")))
                 net = h["metrics"].get("net_pnl")
                 if net:
                     lines.append("  Net P&L metrics (estimated costs): total %s, max drawdown %s, "
@@ -1613,6 +1749,29 @@ def _metrics_line(label, metrics):
                _fmt(metrics["profit_factor_r"], "%.2f"), drawdown,
                _fmt(metrics["sharpe_per_trade"], "%.2f"), _fmt(metrics["sortino_per_trade"], "%.2f"),
                metrics["longest_losing_streak"]))
+
+
+def evidence_lines(ev):
+    """Printed lines for the evidence block (always with the verdict and its reason)."""
+    if not ev:
+        return []
+    lines = ["Evidence (real past trades, %s): %d trade%s" % (ev["basis"], ev["trades"],
+                                                            "" if ev["trades"] == 1 else "s")
+             + (", expectancy %+.3fR" % ev["expectancy_r"] if ev.get("expectancy_r") is not None else "")
+             + (", %.1f%% bootstrap range %+.3fR to %+.3fR" % (ev["confidence"] * 100, ev["expectancy_range"][0],
+                                                               ev["expectancy_range"][1])
+                if ev.get("expectancy_range") else "") + "."]
+    b = ev.get("benchmarks") or {}
+    if b.get("available"):
+        r, h = b["random_entry"], b["buy_and_hold"]
+        lines.append("  Benchmarks (gross R, same risk): rule %+.3fR; random entry median %+.3fR (%.0f%% of %d "
+                     "random runs did as well or better: %s); buy and hold %+.3fR (%s)."
+                     % (b["rule_mean_r"], r["median_mean_r"], r["share_of_runs_at_or_above_rule"] * 100, r["runs"],
+                        "beaten" if r["beaten"] else "not beaten", h["mean_r"],
+                        "beaten" if h["beaten"] else "not beaten"))
+    lines.append("  " + ev["multiple_testing_note"])
+    lines.append("Evidence verdict: %s (%s)." % (ev["verdict"], ev["why"]))
+    return lines
 
 
 def _bootstrap_line(boot):
@@ -1726,6 +1885,8 @@ class YahooChartProvider:
 
 
 def compute(a):
+    if getattr(a, "variants_tried", 1) < 1:
+        raise TMError("--variants-tried must be at least 1 (this variant counts)")
     now = parse_now(a.now)
     plan = load_plan(a, now)
     if a.offline:
@@ -1756,7 +1917,8 @@ def compute(a):
             raise TMError(str(exc))
         metadata = result.metadata
         source = result.provider
-    return time_machine(result.text, plan, now, a.replays, a.seed, a.window, a.until, source, metadata)
+    return time_machine(result.text, plan, now, a.replays, a.seed, a.window, a.until, source, metadata,
+                        variants_tried=a.variants_tried, holdout_once=a.holdout_once)
 
 
 def cmd_run(a):
@@ -1811,6 +1973,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p.add_argument("--stop-rule", default="auto", choices=["auto", "or_mid", "or_low", "or_high", "pct"])
         p.add_argument("--replays", type=int, default=10000)
         p.add_argument("--seed", type=int, default=19)
+        p.add_argument("--variants-tried", type=int, default=1,
+                       help="how many stop/target/symbol/time variants you have tried, this one included "
+                            "(widens the evidence range; be honest)")
+        p.add_argument("--holdout-once", action="store_true",
+                       help="declare this is the first and only look at this variant's later holdout "
+                            "(needed, with 100+ trades and both benchmarks beaten, for PROVEN)")
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
         p.add_argument("--until", help="end each replay at this time (India defaults to configured flat_by)")
         p.add_argument("--offline", metavar="FILE", help="saved Yahoo chart JSON or validated OHLCV CSV, no network")

@@ -1078,5 +1078,84 @@ class CostAwareVerdict(unittest.TestCase):
         notes = tm.verdict_notes(dict(self.MC, avg_cost_R=0.02, avg_net_R=0.2))
         self.assertFalse(any("Costs take" in n for n in notes))
 
+class Evidence(unittest.TestCase):
+    @staticmethod
+    def hist(rs, net=True):
+        trades = [{"R": r, "net_R": r} if net else {"R": r} for r in rs]
+        return {"trades": trades}
+
+    @staticmethod
+    def bench(random_beaten=True, hold_beaten=True):
+        return {"available": True, "random_entry": {"beaten": random_beaten}, "buy_and_hold": {"beaten": hold_beaten}}
+
+    def test_under_30_trades_is_always_inconclusive(self):
+        ev = tm.evidence(self.hist([2.0] * 29), self.bench(), holdout_once=True)
+        self.assertEqual(ev["verdict"], "INCONCLUSIVE")
+        self.assertIn("noise", ev["why"])
+
+    def test_a_clear_loser_is_rejected(self):
+        ev = tm.evidence(self.hist([-1.0, -1.0, -0.8] * 12))
+        self.assertEqual(ev["verdict"], "REJECTED")
+
+    def test_a_positive_range_is_only_promising_without_the_proven_conditions(self):
+        ev = tm.evidence(self.hist([1.0, 0.5, 2.0, -1.0] * 10), self.bench())
+        self.assertEqual(ev["verdict"], "PROMISING")
+        self.assertIn("needs paper evidence", ev["why"])
+        self.assertIn("40 trades (needs 100)", ev["why"])
+        self.assertIn("no one-time holdout declared", ev["why"])
+
+    def test_proven_needs_everything(self):
+        rs = [1.0, 0.5, 2.0, -1.0] * 25
+        self.assertEqual(tm.evidence(self.hist(rs), self.bench(), holdout_once=True)["verdict"], "PROVEN")
+        self.assertEqual(tm.evidence(self.hist(rs), self.bench(hold_beaten=False), holdout_once=True)["verdict"],
+                         "PROMISING")
+        self.assertEqual(tm.evidence(self.hist(rs, net=False), self.bench(), holdout_once=True)["verdict"],
+                         "PROMISING", "gross-only results are never proven")
+        self.assertEqual(tm.evidence(self.hist(rs), self.bench())["verdict"], "PROMISING")
+
+    def test_more_variants_widen_the_range(self):
+        rs = [1.0, -1.0, 0.5, -0.5, 2.0, -1.0] * 6
+        one = tm.evidence(self.hist(rs), variants_tried=1)
+        many = tm.evidence(self.hist(rs), variants_tried=20)
+        self.assertLess(many["expectancy_range"][0], one["expectancy_range"][0])
+        self.assertGreater(many["expectancy_range"][1], one["expectancy_range"][1])
+        self.assertAlmostEqual(many["confidence"], 0.995)
+        self.assertIn("20 variants tried", many["multiple_testing_note"])
+
+    def test_seeded_and_repeatable(self):
+        rs = [1.0, -1.0, 0.3] * 11
+        self.assertEqual(tm.evidence(self.hist(rs), seed=5), tm.evidence(self.hist(rs), seed=5))
+
+    def test_benchmarks_on_a_synthetic_session(self):
+        # one session of 10 bars rising 1 a bar from 100; or_minutes 15 -> n = 3
+        D = [{"o": 100 + i, "h": 100.5 + i, "l": 99.5 + i, "c": 100 + i} for i in range(10)]
+        trades = [{"date": "2026-10-01", "entry": 103.0, "stop": 101.0, "R": 2.0}]
+        b = tm.benchmarks([("2026-10-01", D)], {"or_minutes": 15, "target_r": 2.0}, 9, trades, "buy", seed=3)
+        self.assertTrue(b["available"])
+        self.assertEqual(b["rule_mean_r"], 2.0)
+        self.assertEqual(b["buy_and_hold"]["mean_r"], 3.5)    # (109 - 102) / 2
+        self.assertLessEqual(b["random_entry"]["median_mean_r"], 3.5)
+
+    def test_the_reel_is_inconclusive_and_says_why(self):
+        code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
+                               "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
+                               "--offline", TSLA, "--now", NOW, "--json"])
+        self.assertEqual(code, 0, err)
+        ev = json.loads(text)["history"]["evidence"]
+        self.assertEqual((ev["trades"], ev["verdict"]), (33, "INCONCLUSIVE"))
+        self.assertTrue(ev["expectancy_range"][0] < 0 < ev["expectancy_range"][1])
+        self.assertFalse(ev["benchmarks"]["random_entry"]["beaten"])
+        code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
+                               "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
+                               "--offline", TSLA, "--now", NOW])
+        self.assertIn("Evidence verdict: INCONCLUSIVE (the range spans 0R).", text)
+
+    def test_variants_tried_must_be_positive(self):
+        code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
+                               "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
+                               "--offline", TSLA, "--now", NOW, "--variants-tried", "0"])
+        self.assertNotEqual(code, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

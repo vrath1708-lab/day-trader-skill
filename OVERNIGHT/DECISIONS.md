@@ -29,3 +29,8 @@ Each entry: the choice, the safer alternative considered, and why.
    verify it offline, and guessing is not allowed. Flagged in the report.
 9. **Scanner cost filter now uses trader-budget's position caps.** A correctness fix, and it can only make the filter
    stricter (a higher cost share), never looser.
+
+10. **"Holdout touched once" is a user declaration (`--holdout-once`), not something the tool can check.** The
+    output says so. Without the flag a positive result can at best be PROMISING.
+11. **Benchmarks are gross R; the evidence verdict uses net R.** Comparing the rule's gross R with gross benchmarks
+    keeps the comparison like for like; costs are already in the verdict's expectancy.
