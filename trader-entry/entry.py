@@ -68,6 +68,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_yahoo
 import market_data
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
@@ -226,45 +227,9 @@ def _sleep(seconds):
 
 def yahoo_get(path):
     """GET a Yahoo path: query2 first, query1 when query2 answers 429 or 5xx.
-    An HTTP 429 gets one retry on the same host after BACKOFF seconds."""
-    last = "no answer"
-    for host in HOSTS:
-        url = "https://%s.finance.yahoo.com%s" % (host, path)
-        for attempt in (0, 1):
-            try:
-                return market_cache.cached_get(url, lambda: _open_url(url), CACHE_DIR)
-            except market_cache.CacheError as e:
-                raise EntryError(str(e))
-            except urllib.error.HTTPError as e:
-                code, body = e.code, None
-                try:
-                    if code == 404:     # Yahoo says why in the body: an unknown ticker
-                        body = e.read().decode("utf-8", "replace")
-                except OSError as exc:
-                    raise EntryError("could not read Yahoo's HTTP 404 response: %s" % exc)
-                finally:
-                    try:
-                        e.close()
-                    except OSError as exc:
-                        raise EntryError("could not close Yahoo's HTTP %d response: %s" % (code, exc))
-                if code == 404:
-                    if body:
-                        return body
-                    raise EntryError("Yahoo has no chart at %s (HTTP 404)" % url.split("?")[0])
-                last = "HTTP %d" % code
-                if code == 429 and attempt == 0:
-                    _sleep(BACKOFF)
-                    continue
-                if code == 429 or code >= 500:
-                    break
-                raise EntryError("Yahoo answered HTTP %d for %s" % (code, url.split("?")[0]))
-            except urllib.error.URLError as e:
-                last = "could not connect: %s" % (e.reason,)
-                break
-            except OSError as e:
-                last = "network error: %s" % (e,)
-                break
-    raise EntryError("Yahoo did not answer (%s on query2 and query1): wait a minute and try again" % last)
+    An HTTP 429 gets one retry on the same host after BACKOFF seconds (shared: market_yahoo.get)."""
+    return market_yahoo.get(path, lambda url: _open_url(url), lambda s: _sleep(s), EntryError, CACHE_DIR, BACKOFF,
+                            HOSTS)
 
 
 def parse_chart(text, sym):

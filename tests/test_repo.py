@@ -66,7 +66,7 @@ class Repo(unittest.TestCase):
                       if not d.startswith(".git") and d != "__pycache__" and d not in skip)
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
                                        "market_calendar_data.py", "market_context.py", "market_costs.py", "market_data.py",
-                                       "market_indicators.py", "market_sectors.py", "trade_scoring.py", "trade_setup.py", "scripts",
+                                       "market_indicators.py", "market_sectors.py", "trade_scoring.py", "trade_setup.py", "market_yahoo.py", "scripts",
                                        "tests", "OVERNIGHT"] + SKILLS))
 
     def test_local_handoff_and_data_are_ignored(self):
