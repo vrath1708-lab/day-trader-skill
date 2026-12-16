@@ -36,7 +36,8 @@ python3 "${CLAUDE_SKILL_DIR}/scan.py" orb --watchlist trader/watchlist.json --js
 ```
 
 Flags: `--min-price 5` and `--min-volume` (daily 1,000,000, orb 0),
-`--or-minutes 15`, `--max-confirm 200` (orb stage 2),
+`--or-minutes 15`, `--max-confirm 200` (orb stage 2), `--max-cost-share 0.10`
+(India orb cost filter; 0 turns it off),
 `--now "2026-10-19 10:15"` (configured market-local time) to pin the clock, `--offline PATH`
 to read saved Yahoo files, `--no-write`, `--show N`, `--json`. Exit code 0
 when the scan found something, 1 when it found nothing or could not run (the
@@ -47,8 +48,8 @@ reason is one plain line).
 | file | what |
 | --- | --- |
 | `trader/universe.txt` | written by `universe`: one `SYMBOL\|Name` a line, read by `daily` and `orb` |
-| `trader/watchlist.json` | written by `daily` and `orb`: `mode`, `as_of`, `universe`, `scanned`, `failed`, `hits[]`. trader-news and trader-entry read `hits[].symbol` |
-| `trader/config.json` | read by `orb`: `no_entries_after` (default 15:30) |
+| `trader/watchlist.json` | written by `daily` and `orb`: `mode`, `as_of`, `universe`, `scanned`, `failed`, `hits[]`. trader-news and trader-entry read `hits[].symbol`. India orb adds `hits[].cost_check`, `cost_filter` and `left_out_for_costs[]` |
+| `trader/config.json` | read by `orb`: `no_entries_after` (default 15:30); India also `max_cost_share` (0.10), `max_loss_per_trade_inr`, `cost_model` |
 
 ## The universe
 
@@ -169,6 +170,42 @@ bar counts only once it is complete (start + 5 minutes). Before 9:50 AM, on a
 weekend or holiday, after the close, or after `no_entries_after` (an expired
 setup) it prints one plain line and writes nothing. The 1:00 PM early closes
 are in the calendar.
+
+### India: the cost filter
+
+On a tight range, India's round-trip charges (brokerage, STT, exchange, GST,
+SEBI, stamp) can eat a big share of the risk: ETERNAL broke out at 413.30
+with the or-mid stop at 410.35, and estimated costs were about 15% of the
+2.95 risk. So for `"market": "IN"` with a cost model, every orb hit gets a
+check that ASSUMES trader-exit's default stop, the opening-range midpoint
+rounded down to the paisa:
+
+- entry = the breakout bar's close (the hit price), stop = or-mid,
+  risk = entry - stop
+- qty = the most whole shares whose loss at the stop plus estimated costs
+  fits `max_loss_per_trade_inr` (as trader-budget sizes it), at least 1;
+  with no max loss configured it uses 1 share and says so
+- cost_share = `market_costs.round_trip(entry, stop, qty, model, "buy")["total"]`
+  / (risk x qty), written on the hit as
+  `cost_check: {stop, risk_per_share, qty, est_costs, cost_share}`
+
+A hit with cost_share at or above `max_cost_share` (default 0.10, top-level in
+`trader/config.json`; `--max-cost-share X` overrides it) is not dropped
+silently: it moves out of the hits to its own line and to
+`left_out_for_costs` in the watchlist, and the counts say so:
+
+```
+2 of 2 charts closed above their opening-range high by 09:40; 1 is left out for costs (below), 1 kept:
+     09:35  WIDE   INR 111.00  range 95.00 to 110.00  +0.91% over  score 100.0  costs 1.3% of risk
+Left out for costs (estimated costs >= 10% of the risk at the opening-range-midpoint stop): ETERNAL 14.8%.
+```
+
+`--max-cost-share 0` (or `"max_cost_share": 0`) turns the filter off. A
+hit whose risk at the or-mid stop is not above 0 is kept unchecked with a
+note; with no usable cost model nothing is checked and it says so. If you
+will use a wider stop (or-low, ATR), the real share is lower: rerun with
+`--max-cost-share 0` and size it in /trader-budget. The exit code is 0 only
+when at least one hit is kept. The US scan is unchanged.
 
 ## Data and limits
 

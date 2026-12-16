@@ -85,10 +85,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         scan = json_output(run_script(work, "trader-scanner/scan.py", [
             "orb", "--config", config_path, "--offline", CHART, "--now", TRADE_TIME,
             "--symbols", "INFY", "--min-price", "0", "--json",
-        ]), "trader-scanner")
-        if not any(hit.get("symbol") == "INFY" for hit in scan.get("hits", [])):
+        ], allowed_codes=(0, 1)), "trader-scanner")
+        left_out = [hit for hit in scan.get("left_out_for_costs", []) if hit.get("symbol") == "INFY"]
+        if not left_out and not any(hit.get("symbol") == "INFY" for hit in scan.get("hits", [])):
             raise RuntimeError("trader-scanner did not find the fixture's INFY opening-range breakout")
-        print("scanner: INFY matched the opening-range setup")
+        if left_out:
+            # The India cost filter: on this tight range costs are >= max_cost_share of the or-mid risk.
+            print("scanner: INFY matched the opening-range setup (left out for costs: %.1f%% of the or-mid "
+                  "risk; the chain goes on to show the warnings)" % (left_out[0]["cost_check"]["cost_share"] * 100))
+        else:
+            print("scanner: INFY matched the opening-range setup")
 
         offline_news = os.path.join(work, "news-fixtures")
         os.makedirs(offline_news)

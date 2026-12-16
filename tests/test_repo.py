@@ -8,10 +8,10 @@ from _load import ROOT
 # v2, the day-trading pack and its research/simulation skills
 SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trader-timemachine",
           "trader-risk", "trader-budget", "trader-broker", "trader-alerts", "trader-analyst",
-          "trader-pelosi", "trader-swing", "trader-paper"]
-ABOUT = ("13 Claude skills for day trading, swing research, and isolated paper simulation: scan charts, track breaking "
+          "trader-pelosi", "trader-swing", "trader-paper", "trader-journal"]
+ABOUT = ("14 Claude skills for day trading, swing research, and isolated paper simulation: scan charts, track breaking "
          "news, time entries and exits, and replay outcomes.")
-README_ABOUT = ("13 Claude skills for day trading, swing research and isolated paper simulation in US markets or "
+README_ABOUT = ("14 Claude skills for day trading, swing research and isolated paper simulation in US markets or "
                 "NSE-first Indian markets: scan charts, track news, time entries and exits, and replay outcomes "
                 "before you risk money.")
 # skills on the way to an order carry the safety block
@@ -36,7 +36,7 @@ def every_text_file():
 
 
 class Repo(unittest.TestCase):
-    def test_thirteen_skill_folders_at_the_root(self):
+    def test_fourteen_skill_folders_at_the_root(self):
         found = sorted(d for d in os.listdir(ROOT)
                        if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
         self.assertEqual(found, sorted(SKILLS))

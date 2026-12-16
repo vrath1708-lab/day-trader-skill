@@ -894,5 +894,151 @@ class Cli(unittest.TestCase):
         self.assertEqual(out["note"], "A scan is a list of charts that match a rule, not a list of stocks to buy.")
 
 
+class IndiaOrbCostFilter(unittest.TestCase):
+    """India orb hits whose round-trip costs are a big share of the or-mid risk are left out."""
+
+    DAY = "2026-12-15"
+    NOW = "2026-12-15 09:40"
+
+    def setUp(self):
+        self.old = scan.market_config.current()
+        self.d = tempfile.mkdtemp()
+        self.wl = os.path.join(self.d, "watchlist.json")
+        self.cfg = os.path.join(self.d, "config.json")
+        scan.market_config.configure({"market": "IN"})
+        # ETERNAL: tight range 407.70-413.00, or-mid stop 410.35, breakout close 413.30 (risk 2.95)
+        eternal = bars_series(self.DAY, [411.0, 411.5, 411.0, 413.30, 413.4],
+                              highs=[413.0, 412.5, 412.0, 413.5, 413.6],
+                              lows=[407.7, 409.0, 410.0, 412.0, 412.5], start="09:15")
+        # WIDE: range 95-110, or-mid stop 102.50, breakout close 111 (risk 8.50)
+        wide = bars_series(self.DAY, [100.0, 105.0, 104.0, 111.0, 111.5],
+                           highs=[110.0, 106.0, 105.0, 111.2, 111.8],
+                           lows=[95.0, 99.0, 103.0, 108.0, 110.5], start="09:15")
+        self.bundle = os.path.join(self.d, "bundle.json")
+        with open(self.bundle, "w", encoding="utf-8") as fh:
+            json.dump({"ETERNAL": self.chart(eternal), "WIDE": self.chart(wide)}, fh)
+        self.config({"market": "IN", "max_loss_per_trade_inr": 500})
+
+    def tearDown(self):
+        scan.market_config.configure(self.old)
+        shutil.rmtree(self.d)
+
+    @staticmethod
+    def chart(series):
+        return {"chart": {"result": [{"meta": {}, "timestamp": series["t"], "indicators": {"quote": [{
+            "open": series["c"], "high": series["h"], "low": series["l"], "close": series["c"],
+            "volume": series["v"]}]}}], "error": None}}
+
+    def config(self, values):
+        with open(self.cfg, "w", encoding="utf-8") as fh:
+            json.dump(values, fh)
+
+    def orb(self, *extra):
+        code, text, err = run(["orb", "--offline", self.bundle, "--now", self.NOW, "--min-price", "0",
+                               "--config", self.cfg, "--out", self.wl] + list(extra))
+        with open(self.wl, encoding="utf-8") as fh:
+            return code, text, err, json.load(fh)
+
+    def test_tight_india_hit_is_left_out_with_the_right_share(self):
+        code, text, err, doc = self.orb()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([h["symbol"] for h in doc["hits"]], ["WIDE"])
+        self.assertEqual([h["symbol"] for h in doc["left_out_for_costs"]], ["ETERNAL"])
+        check = doc["left_out_for_costs"][0]["cost_check"]
+        self.assertEqual((check["stop"], check["risk_per_share"]), (410.35, 2.95))
+        model = scan.market_config.current()["cost_model"]
+        # qty: the most whole shares whose 2.95 risk plus costs fits 500 (gross alone allows 169)
+        qty = check["qty"]
+        self.assertLess(qty, 170)
+        loss = lambda q: q * 2.95 + scan.market_costs.round_trip(413.30, 410.35, q, model, "buy")["total"]
+        self.assertLessEqual(round(loss(qty), 2), 500)
+        self.assertGreater(round(loss(qty + 1), 2), 500)
+        est = scan.market_costs.round_trip(413.30, 410.35, qty, model, "buy")["total"]
+        self.assertEqual(check["est_costs"], est)
+        self.assertAlmostEqual(check["cost_share"], est / (2.95 * qty), places=4)
+        self.assertTrue(0.14 < check["cost_share"] < 0.16)       # about 15%, as in the live review
+        self.assertEqual(doc["cost_filter"]["max_cost_share"], 0.10)
+        self.assertEqual(doc["cost_filter"]["stop_rule"], "or-mid")
+
+    def test_wide_range_hit_is_kept_with_its_cost_check(self):
+        _, text, _, doc = self.orb()
+        wide = doc["hits"][0]
+        self.assertEqual(wide["cost_check"]["stop"], 102.5)
+        self.assertEqual(wide["cost_check"]["risk_per_share"], 8.5)
+        self.assertLess(wide["cost_check"]["cost_share"], 0.10)
+        self.assertIn("costs %.1f%% of risk" % (wide["cost_check"]["cost_share"] * 100), text)
+
+    def test_output_text_lists_the_left_out_symbol(self):
+        _, text, _, doc = self.orb()
+        share = doc["left_out_for_costs"][0]["cost_check"]["cost_share"]
+        self.assertIn("2 of 2 charts closed above their opening-range high by 09:40; 1 is left out for "
+                      "costs (below), 1 kept:", text)
+        self.assertIn("Left out for costs (estimated costs >= 10%% of the risk at the opening-range-midpoint "
+                      "stop): ETERNAL %.1f%%." % (share * 100), text)
+        self.assertIn("1 hit, 1 left out for costs", text)
+
+    def test_all_left_out_is_exit_1_and_said(self):
+        code, text, _, doc = self.orb("--max-cost-share", "0.01", "--symbols", "ETERNAL")
+        self.assertEqual(code, 1)
+        self.assertEqual(doc["hits"], [])
+        self.assertIn("1 of 1 charts closed above their opening-range high by 09:40, but it is left out for "
+                      "costs (below).", text)
+        self.assertNotIn("No chart closed above", text)
+
+    def test_max_cost_share_zero_disables(self):
+        code, text, _, doc = self.orb("--max-cost-share", "0")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(h["symbol"] for h in doc["hits"]), ["ETERNAL", "WIDE"])
+        self.assertEqual(doc["left_out_for_costs"], [])
+        self.assertNotIn("Left out for costs", text)
+        self.assertNotIn("cost_check", doc["hits"][0])
+
+    def test_config_max_cost_share_and_cli_override(self):
+        self.config({"market": "IN", "max_loss_per_trade_inr": 500, "max_cost_share": 0.2})
+        _, _, _, doc = self.orb()
+        self.assertEqual(len(doc["hits"]), 2)
+        _, _, _, doc = self.orb("--max-cost-share", "0.1")
+        self.assertEqual([h["symbol"] for h in doc["left_out_for_costs"]], ["ETERNAL"])
+        code, _, err = run(["orb", "--offline", self.bundle, "--now", self.NOW, "--config", self.cfg,
+                            "--no-write", "--max-cost-share", "-1"])
+        self.assertEqual(code, 1)
+        self.assertIn("max_cost_share wants a number from 0 to 1", err)
+
+    def test_no_cost_model_or_no_risk_skips_with_a_note(self):
+        saved = scan._cost_model
+        scan._cost_model = lambda: None          # India with no usable cost model: never guess
+        try:
+            code, text, _, doc = self.orb()
+        finally:
+            scan._cost_model = saved
+        self.assertEqual(code, 0)
+        self.assertEqual(len(doc["hits"]), 2)
+        self.assertEqual(doc["left_out_for_costs"], [])
+        self.assertIn("Cost check skipped: no cost model is configured", text)
+        self.assertFalse(any("cost_check" in h for h in doc["hits"]))
+        model = scan.market_config.PROFILES["IN"]["cost_model"]
+        check, why = scan.cost_check({"price": 100.0, "or_high": 100.0, "or_low": 100.0}, model, 500)
+        self.assertIsNone(check)
+        self.assertIn("not above 0", why)
+        check, why = scan.cost_check({"price": 413.3, "or_high": 413.0, "or_low": 407.7}, None, 500)
+        self.assertEqual((check, why), (None, "no cost model is configured"))
+
+    def test_us_scan_is_untouched(self):
+        scan.market_config.configure({"market": "US"})
+        code, text, _ = run(["orb", "--offline", WALL, "--now", "2026-10-19 10:15", "--min-price", "0",
+                             "--out", self.wl, "--config", os.path.join(self.d, "missing.json"),
+                             "--max-cost-share", "0.0001"])
+        self.assertEqual(code, 0)
+        self.assertIn("42 of 231 charts closed above their opening-range high by 10:15 AM:", text)
+        self.assertNotIn("Left out for costs", text)
+        self.assertNotIn("of risk", text)
+        with open(self.wl, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual(len(doc["hits"]), 42)
+        for key in ("cost_filter", "left_out_for_costs", "cost_check_skipped"):
+            self.assertNotIn(key, doc)
+        self.assertFalse(any("cost_check" in h for h in doc["hits"]))
+
+
 if __name__ == "__main__":
     unittest.main()

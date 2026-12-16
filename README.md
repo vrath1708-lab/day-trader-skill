@@ -1,6 +1,6 @@
 # The Day Trader skill
 
-13 Claude skills for day trading, swing research and isolated paper simulation in US markets or
+14 Claude skills for day trading, swing research and isolated paper simulation in US markets or
 NSE-first Indian markets: scan charts, track news, time entries and exits, and
 replay outcomes before you risk money.
 
@@ -250,7 +250,13 @@ realized/unrealized results. It makes no network or broker requests. Its
 manual entry fill and conservative stop-first candle handling are assumptions,
 not actual executions.
 
-## The thirteen
+The `/trader-journal` skill reviews trades that are already closed. It reads
+only `trader/paper/state.json` and the fills logged in
+`trader/state/broker.json`, reports win rate, costs, R, expectancy, drawdown
+and streaks with breakdowns, and marks anything a record lacks (a stop, broker
+costs, a setup) as unavailable. It writes nothing and cannot place an order.
+
+## The fourteen
 
 | command | job | what it does |
 | --- | --- | --- |
@@ -267,6 +273,7 @@ not actual executions.
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
 | `/trader-swing` | Swing Research | Ranks weekly, daily, 4-hour or hourly charts against the configured benchmark; optional fundamentals are user-supplied and sourced. |
 | `/trader-paper` | Paper Trader | Simulates long entries, stop/target exits, costs, virtual cash and daily performance in an isolated local ledger. |
+| `/trader-journal` | Trade Journal | Reviews completed paper and logged broker trades: win rate, costs, R, expectancy, drawdown, streaks and breakdowns. Read-only. |
 
 ## How to use it
 
@@ -325,6 +332,7 @@ polite about it.
 python3 trader-scanner/scan.py universe                                # ~5,900 US stocks, Nasdaq Trader
 python3 trader-scanner/scan.py daily                                   # pre-market setups, whole universe
 python3 trader-scanner/scan.py orb --at 10:15                          # opening-range breakouts so far
+python3 trader-scanner/scan.py orb --max-cost-share 0.10              # India: leave out hits whose costs >= 10% of the or-mid risk (0 = off)
 python3 trader-news/news.py --tickers TSLA --hours 12                  # headlines, 8-Ks, today's move
 python3 trader-entry/entry.py check TSLA --setup orb                   # waiting / triggered / expired
 python3 trader-entry/entry.py watch TSLA --every 30                    # bar by bar until it triggers
@@ -341,6 +349,7 @@ python3 trader-swing/swing.py --json                                   # non-exe
 python3 trader-swing/swing.py --timeframe 1h --symbols INFY,RELIANCE
 python3 trader-swing/swing.py --sector-rotation --json                 # NSE sector and industry breadth
 python3 trader-paper/paper.py report                                   # isolated local paper P&L
+python3 trader-journal/journal.py --days 7                             # read-only review of closed trades
 ```
 
 ```bash
@@ -516,6 +525,7 @@ trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
 trader-paper/       SKILL.md, paper.py (isolated simulator; state is local and ignored)
+trader-journal/     SKILL.md, journal.py (read-only review of completed trades)
 trade_scoring.py    shared transparent research scoring
 market_context.py   optional scanner context (industry breadth, news/event risk)
 market_calendar_data.py official-source calendar fixtures and provenance

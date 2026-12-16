@@ -67,6 +67,14 @@ CSV; daily and orb take a folder of
 <T>.json v8 chart files or spark responses, or one file that is a spark
 response, a v8 chart, or a bundle {"TSLA": <v8 json>, ...}. .json.gz is fine.
 
+India cost filter (orb only; the US is untouched): each hit is checked at
+trader-exit's default stop, the opening-range midpoint rounded down to the
+paisa. risk = close - stop; qty = whole shares sized to max_loss_per_trade_inr
+net of costs (at least 1); cost_share = round-trip costs (market_costs) /
+(risk x qty). A hit with cost_share >= --max-cost-share (config
+max_cost_share, 0.10; 0 = off) is left out of the hits, printed on its own
+line and written under left_out_for_costs. No cost model = no check.
+
 A scan is a list of charts that match a rule, not a list of stocks to buy.
 Exit code 0 when the scan found something, 1 when it did not or could not run.
 """
@@ -74,9 +82,11 @@ Exit code 0 when the scan found something, 1 when it did not or could not run.
 import argparse
 import csv
 import datetime
+import decimal
 import gzip
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -92,6 +102,7 @@ from typing import Optional, Sequence
 import market_config
 import market_cache
 import market_context
+import market_costs
 import market_data
 import market_indicators
 import trade_scoring
@@ -109,6 +120,7 @@ MAX_CONFIRM = 200   # stage-2 v8 charts per orb scan, most traded first
 MIN_DAILY_BARS = 30
 DEFAULT_UNIVERSE = "trader/universe.txt"
 CACHE_DIR = market_cache.CACHE_DIR
+MAX_COST_SHARE = 0.10  # India orb: estimated round-trip costs at or above this share of the risk are left out
 NOTE = "A scan is a list of charts that match a rule, not a list of stocks to buy."
 
 NYSE_HOLIDAYS = market_config.US_HOLIDAYS
@@ -773,6 +785,115 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
     return hits, counts, failed
 
 
+# ---------------------------------------------------------------- India cost filter (orb)
+
+def _cost_model():
+    """India's configured cost model, or None when costs are not modelled (US, or name "none").
+    Same rule as trader-risk/check.py."""
+    profile = market_config.current()
+    model = profile.get("cost_model") if profile["market"] == "IN" else None
+    return model if model and model.get("name") != "none" else None
+
+
+def _configured_amount(cfg, key, market):
+    """trader-budget/size.py's rule: an India config may give the _inr twin of a _usd key."""
+    if market == "IN" and key.endswith("_usd"):
+        inr_key = key[:-4] + "_inr"
+        if inr_key in cfg:
+            return cfg[inr_key]
+    return cfg.get(key)
+
+
+def max_cost_share(cfg, cli_value=None):
+    """--max-cost-share, else the config's max_cost_share, else 0.10. 0 turns the filter off."""
+    raw = cli_value if cli_value is not None else cfg.get("max_cost_share", MAX_COST_SHARE)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ScanError("max_cost_share wants a number from 0 to 1 (0.10 = 10%%; 0 turns it off), got %r" % (raw,))
+    if isinstance(raw, bool) or not math.isfinite(value) or value < 0 or value > 1:
+        raise ScanError("max_cost_share wants a number from 0 to 1 (0.10 = 10%%; 0 turns it off), got %r" % (raw,))
+    return value
+
+
+def or_mid_stop(or_high, or_low):
+    """trader-exit's default stop: the opening-range midpoint, rounded DOWN to the paisa / cent."""
+    cent = decimal.Decimal("0.01")
+    oh = decimal.Decimal(str(or_high)).quantize(cent, rounding=decimal.ROUND_HALF_UP)
+    ol = decimal.Decimal(str(or_low)).quantize(cent, rounding=decimal.ROUND_HALF_UP)
+    return float(((oh + ol) / 2).quantize(cent, rounding=decimal.ROUND_FLOOR))
+
+
+def _qty_for_net_loss(max_loss, entry, stop, model):
+    """trader-budget/size.py shares_for_net_loss: the most whole shares whose loss at the stop plus
+    estimated round-trip costs fits max_loss. At least 1."""
+    risk_p = int(round((entry - stop) * 100))
+    high = int(round(max_loss * 100)) // risk_p if risk_p > 0 else 0
+    low = 0
+    while low < high:
+        mid = (low + high + 1) // 2
+        charges = market_costs.round_trip(entry, stop, mid, model)["total"]
+        if round(mid * risk_p / 100.0 + charges, 2) <= max_loss + 1e-9:
+            low = mid
+        else:
+            high = mid - 1
+    return max(1, low)
+
+
+def cost_check(hit, model, max_loss):
+    """-> (cost_check dict, None) or (None, why it was skipped). Entry = the hit's close, stop = or-mid."""
+    if not model:
+        return None, "no cost model is configured"
+    entry = float(hit["price"])
+    stop = or_mid_stop(hit["or_high"], hit["or_low"])
+    risk = round(entry - stop, 2)
+    if risk <= 0:
+        return None, "the risk at the opening-range-midpoint stop %s is not above 0" % _p(stop)
+    qty = _qty_for_net_loss(max_loss, entry, stop, model) if max_loss else 1
+    try:
+        est = market_costs.round_trip(entry, stop, qty, model, "buy")["total"]
+    except market_costs.CostModelError as e:
+        return None, "the cost model refused it: %s" % e
+    return {"stop": stop, "risk_per_share": risk, "qty": qty, "est_costs": est,
+            "cost_share": round(est / (risk * qty), 4)}, None
+
+
+def apply_cost_filter(hits, limit, cfg):
+    """India only. Adds cost_check to each hit it can check; moves hits whose cost_share >= limit
+    (limit > 0) out of the list. -> (kept, left_out, skipped [(sym, why)], info dict)."""
+    model = _cost_model()
+    raw_loss = _configured_amount(cfg, "max_loss_per_trade_usd", cfg["market"])
+    try:
+        max_loss = float(raw_loss) if raw_loss is not None else None
+    except (TypeError, ValueError):
+        max_loss = None
+    if max_loss is not None and (not math.isfinite(max_loss) or max_loss <= 0):
+        max_loss = None
+    info = {"max_cost_share": limit, "stop_rule": "or-mid", "enabled": bool(limit > 0 and model),
+            "cost_model": model.get("name") if model else None, "max_loss_per_trade": max_loss}
+    kept, left_out, skipped = [], [], []
+    if not model:
+        info["skipped"] = "no cost model is configured (cost_model name is none): nothing was checked"
+        return list(hits), left_out, skipped, info
+    for h in hits:
+        check, why = cost_check(h, model, max_loss)
+        if check is None:
+            skipped.append((h["symbol"], why))
+            h["cost_check_skipped"] = why
+            kept.append(h)
+            continue
+        h["cost_check"] = check
+        if limit > 0 and check["cost_share"] >= limit - 1e-12:
+            left_out.append(h)
+        else:
+            kept.append(h)
+    return kept, left_out, skipped, info
+
+
+def _pct(share):
+    return "%.1f%%" % (share * 100.0)
+
+
 # ---------------------------------------------------------------- fetching
 
 def progress(a, msg):
@@ -1196,6 +1317,17 @@ def cmd_orb(a):
     failed.update(failed2)
     nfailed = len([s for s in symbols if s in failed])
     cfg = market_config.current()
+    india = cfg["market"] == "IN"
+    left_out, cost_skipped, cost_info = [], [], None
+    if india:
+        limit = max_cost_share(cfg, a.max_cost_share)
+        if limit > 0:
+            hits, left_out, cost_skipped, cost_info = apply_cost_filter(hits, limit, cfg)
+        else:
+            cost_info = {"max_cost_share": 0.0, "stop_rule": "or-mid", "enabled": False}
+        counts["hits"] = len(hits)
+        counts["left_out_for_costs"] = len(left_out)
+    breakouts = len(hits) + len(left_out)
     as_of = "%s %s %s" % (day.isoformat(), cutoff.strftime("%H:%M"), cfg["timezone_label"])
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "orb",
            "as_of": as_of, "universe": len(symbols), "scanned": counts["scanned"], "failed": nfailed,
@@ -1203,6 +1335,11 @@ def cmd_orb(a):
            "or_minutes": a.or_minutes,
            "interval": "%dm" % BAR_MIN,
            "filters": {"min_price": a.min_price, "min_volume": a.min_volume}, "note": NOTE, "hits": hits}
+    if india:
+        doc["cost_filter"] = cost_info
+        doc["left_out_for_costs"] = left_out
+        if cost_skipped:
+            doc["cost_check_skipped"] = [{"symbol": sym, "why": why} for sym, why in cost_skipped]
     if context_summary:
         doc["context"] = context_summary
     if a.offline:
@@ -1233,25 +1370,50 @@ def cmd_orb(a):
     if counts["unconfirmed"]:
         print("PARTIAL: %s more candidates were not checked (only the %s most traded are; --max-confirm 0 "
               "checks all)." % ("{:,}".format(counts["unconfirmed"]), "{:,}".format(a.max_confirm)))
+    of_what = (("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
+               else "{:,}".format(counts["scanned"]))
+    if hits and left_out:
+        print("%d of %s charts closed above their opening-range high by %s; %d %s left out for costs (below), "
+              "%d kept:" % (breakouts, of_what, clock_label(cutoff), len(left_out),
+                            "is" if len(left_out) == 1 else "are", len(hits)))
+    elif left_out:
+        print("%d of %s charts closed above their opening-range high by %s, but %s left out for costs (below)."
+              % (breakouts, of_what, clock_label(cutoff),
+                 "it is" if len(left_out) == 1 else "all %d are" % len(left_out)))
     if hits:
-        print("%d of %s charts closed above their opening-range high by %s:"
-              % (len(hits), ("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
-                 else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
+        if not left_out:
+            print("%d of %s charts closed above their opening-range high by %s:"
+                  % (len(hits), of_what, clock_label(cutoff)))
         if context_summary:
             print(context_summary_line(context_summary))
         sw, pw = _widths(hits[:a.show])
         for h in hits[:a.show]:
             print("  %8s  %-*s %*s  range %s to %s  %+.2f%% over  score %.1f" % (
                 h["at"], sw, h["symbol"], pw, money(h["price"]), _p(h["or_low"]), _p(h["or_high"]),
-                h["pct_over"], h["score"]))
+                h["pct_over"], h["score"]) + (
+                "  costs %s of risk" % _pct(h["cost_check"]["cost_share"]) if "cost_check" in h else ""))
             if context_note(h):
                 print("            " + context_note(h))
         if len(hits) > a.show:
             print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
-    else:
+    elif not left_out:
         print("No chart closed above its opening-range high by %s." % clock_label(cutoff))
+    if left_out:
+        print("Left out for costs (estimated costs >= %s of the risk at the opening-range-midpoint stop): %s."
+              % (_pct(cost_info["max_cost_share"]).replace(".0%", "%"),
+                 ", ".join("%s %s" % (h["symbol"], _pct(h["cost_check"]["cost_share"])) for h in left_out)))
+        print("  (round trip at the or-mid stop, sized to your max loss per trade; --max-cost-share 0 turns "
+              "this off; they are in the watchlist under left_out_for_costs)")
+    if india and cost_info and cost_info.get("enabled") and not cost_info.get("max_loss_per_trade"):
+        print("Cost check sized at 1 share each: no max_loss_per_trade_inr in the config.")
+    if india and cost_info and cost_info.get("skipped"):
+        print("Cost check skipped: %s." % cost_info["skipped"])
+    if cost_skipped:
+        print("Cost check skipped (kept, not checked): %s."
+              % "; ".join("%s: %s" % (sym, why) for sym, why in cost_skipped[:10]))
     if not a.no_write:
-        print("Wrote %s (mode orb, %d hit%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s"))
+        print("Wrote %s (mode orb, %d hit%s%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s",
+                                                   ", %d left out for costs" % len(left_out) if left_out else ""))
     print(NOTE + " Next: pick one chart, then /trader-news TICKER and /trader-entry TICKER.")
     return 0 if hits else 1
 
@@ -1303,6 +1465,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                    help="v8 charts to fetch in stage 2, most traded first (%d; 0 = all)" % MAX_CONFIRM)
     p.add_argument("--at", help="cut the clock at this market-local time, HH:MM")
     p.add_argument("--until", help="no new entries after HH:MM (default: config no_entries_after, 15:30)")
+    p.add_argument("--max-cost-share", type=float, default=None, metavar="X",
+                   help="India: leave out hits whose estimated round-trip costs are >= X of the risk at the "
+                        "opening-range-midpoint stop (default: config max_cost_share, 0.10; 0 = off)")
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
