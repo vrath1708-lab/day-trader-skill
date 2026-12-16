@@ -146,6 +146,30 @@ class IndiaSession(unittest.TestCase):
             exitp.market_config.configure(old)
 
 
+    def test_live_india_chart_requests_the_nse_symbol_not_the_us_adr(self):
+        old, old_get = exitp.market_config.current(), exitp.yahoo_get
+        seen = []
+        chart = {"chart": {"result": [{"meta": {"symbol": "INFY.NS"}, "timestamp": [1765770300],
+                                       "indicators": {"quote": [{"high": [1501.0], "low": [1499.0],
+                                                                 "close": [1500.0]}]}}],
+                           "error": None}}
+
+        def fake(path):
+            seen.append(path)
+            return json.dumps(chart)
+        try:
+            exitp.market_config.configure({"market": "IN"})
+            exitp.yahoo_get = fake
+            result = exitp.load_chart("INFY", "5m", datetime.date(2026, 12, 15))
+            self.assertTrue(seen[0].startswith("/v8/finance/chart/INFY.NS?"), seen)
+            self.assertEqual(result["bars"][0]["c"], 1500.0)
+            chart["chart"]["result"][0]["meta"]["symbol"] = "TCS.NS"
+            with self.assertRaisesRegex(exitp.PlanError, "holds TCS.NS, not INFY"):
+                exitp.load_chart("INFY", "5m", datetime.date(2026, 12, 15))
+        finally:
+            exitp.yahoo_get = old_get
+            exitp.market_config.configure(old)
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
