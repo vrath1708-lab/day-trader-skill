@@ -128,17 +128,42 @@ SECTOR_ROTATION_DEFAULTS = {
 }
 
 TRADE_SCORING_DEFAULTS = {
+    # industry_breadth and event_risk count only when the scanner is given a
+    # --sectors or --news file; otherwise they are left out and the remaining
+    # weights are rescaled, so scores match the base components.
     "daily_weights": {
         "trend_alignment": 0.30,
         "market_structure": 0.40,
         "momentum": 0.30,
+        "industry_breadth": 0.15,
+        "event_risk": 0.15,
     },
     "orb_weights": {
         "market_structure": 0.50,
         "momentum": 0.30,
         "data_quality": 0.20,
+        "industry_breadth": 0.15,
+        "event_risk": 0.15,
     },
     "orb_breakout_scale_pct": 0.5,
+    "context": {
+        "sector_max_age_days": 5,
+        "min_industry_observed": 3,
+        "news_max_age_hours": 24,
+        "event_window_hours": 48,
+        # 0-100 per news tag or exchange-announcement category; the lowest match
+        # wins and untagged or unlisted news scores 100. Heuristic, user-tunable.
+        "event_risk_scores": {
+            "halt": 0,
+            "risk": 0,
+            "legal": 30,
+            "earnings": 50,
+            "results": 50,
+            "board_meeting": 60,
+            "merger_acquisition": 60,
+            "fundraising": 60,
+        },
+    },
 }
 
 RISK_PROFILE_FIELDS = {
@@ -344,7 +369,7 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
                 profile["sector_rotation"][key] = value
     if scoring_overrides is not None:
         for key, value in scoring_overrides.items():
-            if key in ("daily_weights", "orb_weights") and isinstance(value, dict):
+            if key in ("daily_weights", "orb_weights", "context") and isinstance(value, dict):
                 profile["trade_scoring"][key].update(value)
             else:
                 profile["trade_scoring"][key] = value
@@ -425,6 +450,24 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
     if (isinstance(scale, bool) or not isinstance(scale, (int, float))
             or not math.isfinite(scale) or scale <= 0):
         raise MarketConfigError("trade_scoring.orb_breakout_scale_pct must be a positive finite number")
+    context = scoring["context"]
+    if not isinstance(context, dict) or set(context) != set(TRADE_SCORING_DEFAULTS["context"]):
+        raise MarketConfigError("trade_scoring.context must define %s"
+                                % ", ".join(sorted(TRADE_SCORING_DEFAULTS["context"])))
+    for key in ("sector_max_age_days", "min_industry_observed", "news_max_age_hours",
+                "event_window_hours"):
+        value = context[key]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise MarketConfigError("trade_scoring.context.%s must be a positive finite number" % key)
+    event_scores = context["event_risk_scores"]
+    if not isinstance(event_scores, dict):
+        raise MarketConfigError("trade_scoring.context.event_risk_scores must be an object")
+    for label, value in event_scores.items():
+        if (not isinstance(label, str) or not label or isinstance(value, bool)
+                or not isinstance(value, (int, float)) or not 0 <= value <= 100):
+            raise MarketConfigError("trade_scoring.context.event_risk_scores.%s must be a number "
+                                    "from 0 to 100" % label)
     provider = profile.get("data_provider", "yahoo")
     if provider not in DATA_PROVIDERS:
         raise MarketConfigError("data_provider must be one of: %s" % ", ".join(DATA_PROVIDERS))

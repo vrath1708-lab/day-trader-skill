@@ -50,7 +50,7 @@ class Repo(unittest.TestCase):
     def test_root_matches_the_reel(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__")
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
-                                       "market_calendar_data.py", "market_costs.py", "market_data.py",
+                                       "market_calendar_data.py", "market_context.py", "market_costs.py", "market_data.py",
                                        "market_indicators.py", "market_sectors.py", "trade_scoring.py", "scripts",
                                        "tests"] + SKILLS))
 

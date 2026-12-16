@@ -642,6 +642,72 @@ class GrowwScan(unittest.TestCase):
         self.assertEqual(self.built, [("1d", 93), ("1d", 93)])
 
 
+class ScoringContext(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.uni = os.path.join(self.d, "u.csv")
+        with open(self.uni, "w", encoding="utf-8") as fh:
+            fh.write("Company Name,Industry,Symbol\nCoca-Cola,Beverages,KO\nTesla,Automobiles,TSLA\n")
+        self.sectors = os.path.join(self.d, "swing.json")
+        with open(self.sectors, "w", encoding="utf-8") as fh:
+            json.dump({"sector_rotation": {"observation_end": "2026-10-16", "industry_breadth": [
+                {"industry": "Beverages", "observed": 4, "above_ema_pct": 75.0,
+                 "members_in_selected_universe": 4, "above_ema_period": 20}]}}, fh)
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+        scan.market_config.configure({"market": "US"})
+
+    def news(self, checked="2026-10-19T12:00:00+00:00"):
+        path = os.path.join(self.d, "news.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"checked": checked, "tickers": ["KO", "TSLA"], "hours": 48, "include_seen": True,
+                       "items": [{"symbol": "KO", "touches": ["KO"], "tags": ["earnings"],
+                                  "title": "Coca-Cola to report results",
+                                  "published_at": "2026-10-18T20:00:00+00:00"}]}, fh)
+        return path
+
+    def daily(self, *extra):
+        code, text, err = run(["daily", "--offline", DAILY, "--symbols", "KO,TSLA", "--now", "2026-10-19 09:00",
+                               "--min-volume", "0", "--no-write", "--json"] + list(extra))
+        return code, text, err
+
+    def test_context_blends_into_the_score_and_is_explained(self):
+        code, text, err = self.daily()
+        self.assertEqual(code, 0, err)
+        base = json.loads(text)
+        ko = next(h for h in base["hits"] if h["symbol"] == "KO")
+        self.assertNotIn("context", base)
+        self.assertNotIn("context", ko)
+        self.assertIsNone(ko["score_breakdown"]["industry_breadth"])
+        self.assertNotIn("event_risk", ko["weights_used"])
+        code, text, err = self.daily("--universe", self.uni, "--sectors", self.sectors, "--news", self.news())
+        self.assertEqual(code, 0, err)
+        doc = json.loads(text)
+        ko2 = next(h for h in doc["hits"] if h["symbol"] == "KO")
+        self.assertEqual(ko2["score_breakdown"]["industry_breadth"], 75.0)
+        self.assertEqual(ko2["score_breakdown"]["event_risk"], 50.0)
+        self.assertEqual(ko2["context"]["event_risk"]["scored_labels"], {"earnings": 50})
+        self.assertEqual(ko2["context"]["industry_breadth"]["industry"], "Beverages")
+        components = {key: value for key, value in ko2["score_breakdown"].items() if value is not None}
+        expected = scan.trade_scoring.score(components, scan.market_config.current()["trade_scoring"]
+                                            ["daily_weights"])["score"]
+        self.assertAlmostEqual(ko2["score"], expected, places=0)
+        self.assertLess(ko2["score"], ko["score"])
+        self.assertEqual(doc["context"]["sectors"]["observation_end"], "2026-10-16")
+        self.assertTrue(doc["context"]["news"]["usable"])
+        code, text, err = run(["daily", "--offline", DAILY, "--symbols", "KO,TSLA", "--now", "2026-10-19 09:00",
+                               "--min-volume", "0", "--no-write", "--universe", self.uni,
+                               "--sectors", self.sectors, "--news", self.news()])
+        self.assertIn("Context: industry breadth from swing.json through 2026-10-16", text)
+        self.assertIn("Beverages 75% above EMA; news: earnings 50", text)
+
+    def test_news_checked_after_the_scan_time_is_refused(self):
+        code, _, err = self.daily("--news", self.news(checked="2026-10-19T15:00:00+00:00"))
+        self.assertEqual(code, 1)
+        self.assertIn("refusing to look ahead", err)
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

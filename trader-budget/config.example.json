@@ -111,13 +111,33 @@
     "daily_weights": {
       "trend_alignment": 0.3,
       "market_structure": 0.4,
-      "momentum": 0.3
+      "momentum": 0.3,
+      "industry_breadth": 0.15,
+      "event_risk": 0.15
     },
     "orb_weights": {
       "market_structure": 0.5,
       "momentum": 0.3,
-      "data_quality": 0.2
+      "data_quality": 0.2,
+      "industry_breadth": 0.15,
+      "event_risk": 0.15
     },
-    "orb_breakout_scale_pct": 0.5
+    "orb_breakout_scale_pct": 0.5,
+    "context": {
+      "sector_max_age_days": 5,
+      "min_industry_observed": 3,
+      "news_max_age_hours": 24,
+      "event_window_hours": 48,
+      "event_risk_scores": {
+        "halt": 0,
+        "risk": 0,
+        "legal": 30,
+        "earnings": 50,
+        "results": 50,
+        "board_meeting": 60,
+        "merger_acquisition": 60,
+        "fundraising": 60
+      }
+    }
   }
 }

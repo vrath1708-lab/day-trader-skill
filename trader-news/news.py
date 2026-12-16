@@ -929,7 +929,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.json:
         mv = [dict(m, time=m["time"].isoformat() if m.get("time") else None,
                    moving=abs(m["pct"]) >= args.move_pct) for m in moves]
-        print(json.dumps({"checked": now.isoformat(), "moves": mv, "items": _json_ready(shown),
+        print(json.dumps({"checked": now.isoformat(), "tickers": sorted(watch), "hours": args.hours,
+                          "include_seen": bool(args.all), "moves": mv, "items": _json_ready(shown),
                           "notes": errors}, indent=2))
     else:
         sys.stdout.write(render(shown, errors, now, moves, args.move_pct))

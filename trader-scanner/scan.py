@@ -91,6 +91,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_context
 import market_data
 import market_indicators
 import trade_scoring
@@ -517,7 +518,7 @@ def find_setups(closes):
                   "run_pct": run * 100, "range5_pct": rng5 * 100}
 
 
-def scan_daily(data, symbols, now_utc, min_price, min_volume):
+def scan_daily(data, symbols, now_utc, min_price, min_volume, context=None):
     """Pure. data = {SYM: series}. Returns (hits, counts, last_date)."""
     hits, dates = [], {}
     counts = {"requested": len(symbols), "fetched": 0, "illiquid": 0, "short": 0, "scanned": 0}
@@ -555,6 +556,8 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
                     setup in tags for setup in ("breakout_20d", "bull_flag", "reclaim_ma20")) else None,
                 "momentum": nums["rsi"],
             }
+            extra, detail = context(sym) if context else ({}, {})
+            components.update(extra)
             weights = market_config.current()["trade_scoring"]["daily_weights"]
             score = trade_scoring.score(components, weights)
             hits.append({
@@ -566,6 +569,8 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
                 "weights_used": score["weights_used"],
                 "score_interpretation": score["interpretation"],
             })
+            if detail:
+                hits[-1]["context"] = detail
     hits.sort(key=lambda h: (-(h["price"] * (h["volume"] or 0)), h["symbol"]))  # most dollars traded first
     last_date = max(dates, key=lambda d: (dates[d], d)) if dates else None
     counts["hits"] = len(hits)
@@ -686,7 +691,7 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
 
 
 def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume=0, confirm=None,
-             max_confirm=None):
+             max_confirm=None, context=None):
     """stage1 = {SYM: series} with closes (spark or v8). confirm(sym) -> series with highs/lows
     (None = use the stage-1 series). With confirm and max_confirm, only the max_confirm most
     traded candidates (price x volume so far) are confirmed; the rest are counted as unconfirmed.
@@ -738,6 +743,8 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
                                 profile["trade_scoring"]["orb_breakout_scale_pct"] * 100.0),
                 "data_quality": 100.0,
             }
+            extra, detail = context(sym) if context else ({}, {})
+            components.update(extra)
             score = trade_scoring.score(components, profile["trade_scoring"]["orb_weights"])
             h.update({
                 "score_strategy": "intraday_orb", "score": score["score"],
@@ -745,6 +752,8 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
                 "weights_used": score["weights_used"],
                 "score_interpretation": score["interpretation"],
             })
+            if detail:
+                h["context"] = detail
             hits.append(dict({"symbol": sym, "setups": ["orb"]}, **h))
     hits.sort(key=lambda x: (x["_t"], x["symbol"]))
     for h in hits:
@@ -782,6 +791,70 @@ def fetch_spark(symbols, rng, interval, pause, a=None):
         if a is not None and len(batches) > 25 and (k + 1) % 50 == 0:
             progress(a, "  spark %d of %d requests" % (k + 1, len(batches)))
     return data, failed
+
+
+def load_context(a, symbols, now_utc):
+    """Optional --sectors / --news inputs -> (per-symbol context function, output summary)."""
+    if not (getattr(a, "sectors", None) or getattr(a, "news", None)):
+        return None, None
+    profile = market_config.current()
+    settings = profile["trade_scoring"]["context"]
+    summary, sectors, news, industries = {}, None, None, {}
+    try:
+        if a.sectors:
+            sectors = market_context.load_sectors(a.sectors, to_eastern(now_utc).date(), settings)
+            path = a.universe or profile.get("universe_file")
+            industries = market_context.industry_map(path, profile, symbols)
+            summary["sectors"] = {key: sectors[key] for key in ("file", "observation_end", "age_days", "stale")}
+            summary["sectors"]["industry_source"] = os.path.basename(path) if industries else "unavailable"
+        if a.news:
+            news = market_context.load_news(a.news, now_utc, settings, profile)
+            summary["news"] = {key: news[key] for key in ("file", "checked", "age_hours", "usable", "reason")}
+    except market_context.ContextError as e:
+        raise ScanError(str(e))
+
+    def context(sym):
+        components, detail = {}, {}
+        value, info = market_context.industry_component(sym, industries, sectors, settings)
+        if info is not None:
+            components["industry_breadth"], detail["industry_breadth"] = value, info
+        value, info = market_context.event_component(sym, news, now_utc, settings)
+        if info is not None:
+            components["event_risk"], detail["event_risk"] = value, info
+        return components, detail
+    return context, summary
+
+
+def context_note(hit):
+    """One short line on a hit's context inputs, or None."""
+    detail = hit.get("context") or {}
+    parts = []
+    breadth = detail.get("industry_breadth")
+    if breadth:
+        parts.append("%s %.0f%% above EMA" % (breadth["industry"], breadth["above_ema_pct"])
+                     if breadth["status"] == "ok" else "industry breadth n/a (%s)" % breadth["reason"])
+    event = detail.get("event_risk")
+    if event:
+        if event["status"] != "ok":
+            parts.append("news n/a (%s)" % event["reason"])
+        elif event["scored_labels"]:
+            parts.append("news: " + ", ".join("%s %g" % item for item in event["scored_labels"].items()))
+        else:
+            parts.append("news: %d item%s, none scored" % (event["items"], "" if event["items"] == 1 else "s"))
+    return "; ".join(parts) or None
+
+
+def context_summary_line(summary):
+    parts = []
+    if summary.get("sectors"):
+        sec = summary["sectors"]
+        parts.append("industry breadth from %s through %s%s" % (
+            sec["file"], sec["observation_end"], " (STALE: left out)" if sec["stale"] else ""))
+    if summary.get("news"):
+        new = summary["news"]
+        parts.append("news from %s checked %s%s" % (
+            new["file"], new["checked"], "" if new["usable"] else " (left out: %s)" % new["reason"]))
+    return "Context: " + "; ".join(parts) + "."
 
 
 def using_groww(a):
@@ -979,7 +1052,8 @@ def cmd_daily(a):
         progress(a, "Fetching daily closes for %s symbols (%d spark requests)..."
                  % ("{:,}".format(len(symbols)), (len(symbols) + SPARK_MAX - 1) // SPARK_MAX))
         data, failed = fetch_spark(symbols, "3mo", "1d", a.pause, a)
-    hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume)
+    context, context_summary = load_context(a, symbols, now)
+    hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume, context)
     nfailed = len(symbols) - counts["fetched"]
     as_of = ("%s close" % last_date.isoformat()) if last_date else None
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "daily",
@@ -987,6 +1061,8 @@ def cmd_daily(a):
            "source": "groww" if using_groww(a) else "yahoo",
            "filters": {"min_price": a.min_price, "min_volume": a.min_volume},
            "note": NOTE, "hits": hits}
+    if context_summary:
+        doc["context"] = context_summary
     if a.offline:
         doc["offline"] = os.path.basename(a.offline.rstrip("/"))
     if not a.no_write:
@@ -1017,10 +1093,14 @@ def cmd_daily(a):
         print("Most traded first (price x volume):")
     else:
         print("No setups.")
+    if context_summary:
+        print(context_summary_line(context_summary))
     for h in hits[:a.show]:
         print("  %-6s %10s  RSI %5.1f  score %5.1f  %s" % (
             h["symbol"], money(h["price"]), h["rsi"], h["score"],
             ", ".join(LABEL[t] for t in h["setups"])))
+        if context_note(h):
+            print("         " + context_note(h))
     if len(hits) > a.show:
         print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     if not a.no_write:
@@ -1078,8 +1158,9 @@ def cmd_orb(a):
             if len(done) % 50 == 0:
                 progress(a, "  stage 2: %d v8 charts so far" % len(done))
             return parse_chart(yahoo_get(chart_path(sym, rng, "%dm" % BAR_MIN)), sym)
+    context, context_summary = load_context(a, symbols, eastern_to_utc(cutoff))
     hits, counts, failed2 = scan_orb(data, symbols, day, cutoff, a.or_minutes, a.min_price, a.min_volume, confirm,
-                                     a.max_confirm)
+                                     a.max_confirm, context)
     failed = dict(failed or {})
     failed.update(failed2)
     nfailed = len([s for s in symbols if s in failed])
@@ -1091,6 +1172,8 @@ def cmd_orb(a):
            "or_minutes": a.or_minutes,
            "interval": "%dm" % BAR_MIN,
            "filters": {"min_price": a.min_price, "min_volume": a.min_volume}, "note": NOTE, "hits": hits}
+    if context_summary:
+        doc["context"] = context_summary
     if a.offline:
         doc["offline"] = os.path.basename(a.offline.rstrip("/"))
     if not a.no_write:
@@ -1119,10 +1202,14 @@ def cmd_orb(a):
         print("%d of %s charts closed above their opening-range high by %s:"
               % (len(hits), ("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
                  else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
+        if context_summary:
+            print(context_summary_line(context_summary))
         for h in hits[:a.show]:
             print("  %8s  %-6s %10s  range %s to %s  %+.2f%% over  score %.1f" % (
                 h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]),
                 h["pct_over"], h["score"]))
+            if context_note(h):
+                print("            " + context_note(h))
         if len(hits) > a.show:
             print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     else:
@@ -1166,6 +1253,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p.add_argument("--quiet", action="store_true")
         p.add_argument("--json", action="store_true")
         p.add_argument("--config", default="trader/config.json")
+        p.add_argument("--sectors", metavar="FILE",
+                       help="swing --sector-rotation JSON: adds industry breadth to the score")
+        p.add_argument("--news", metavar="FILE",
+                       help="news.py --json --all output: adds news/event risk to the score")
 
     p = sub.add_parser("daily", help="pre-market setups from daily closes")
     common(p, 5.0, 1000000)

@@ -289,6 +289,7 @@ class Check(unittest.TestCase):
         times = [i["time"] for i in data["items"]]
         self.assertEqual(times, sorted(times, reverse=True))
         self.assertEqual(len(data["items"]), 10)  # 6 Apple + 4 Coca-Cola headlines, filings are older
+        self.assertEqual((data["tickers"], data["hours"], data["include_seen"]), (["AAPL", "KO"], 24, False))
         code, out, _ = run(["--tickers", "AAPL", "KO", "--hours", "24"] + self.base)
         self.assertEqual(code, 1)
         self.assertIn("Nothing new.", out)

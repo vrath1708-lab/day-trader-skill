@@ -479,9 +479,13 @@ wash sales likely. Nothing here is tax advice.
   reshuffles trades in the sample and its block length is not fitted. Its 10,000
   bar-path simulations and historical sample are research diagnostics, not
   future success probabilities.
-- Intraday and ORB scores currently use a subset of possible dimensions.
-  Sector strength, risk/reward and news/event risk are not blended into those
-  scanner scores; the risk gate remains independent.
+- Intraday and ORB scores can blend industry breadth (from a swing
+  `--sector-rotation` file) and news/event risk (from `news.py --json --all`)
+  when those files are passed with `--sectors` and `--news`. Industry breadth
+  is measured within the selected universe, not as sector-index relative
+  strength, and event-risk label scores are user-tunable heuristics.
+  Risk/reward is not part of the scanner score; the risk gate remains
+  independent.
 - Risk profiles are user-defined overlays with no built-in presets. Verify
   every configured limit and account-currency value before use.
 
@@ -501,6 +505,7 @@ trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
 trader-paper/       SKILL.md, paper.py (isolated simulator; state is local and ignored)
 trade_scoring.py    shared transparent research scoring
+market_context.py   optional scanner context (industry breadth, news/event risk)
 market_calendar_data.py official-source calendar fixtures and provenance
 market_indicators.py shared causal indicators, volume tools and market structure
 trader-swing/       SKILL.md, swing.py (non-executing multi-timeframe research)

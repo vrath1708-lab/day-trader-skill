@@ -107,6 +107,37 @@ or trade authorization, and it does not reorder the liquidity-first
 watchlist. Missing components are omitted and the remaining weights are
 renormalized.
 
+### Optional context: industry breadth and news/event risk
+
+Two more score components can be added from files other skills write; the
+scanner makes no extra network requests for them. Without the flags, scores
+are exactly the base components.
+
+- `--sectors FILE`: the JSON from `swing.py --sector-rotation` (for example
+  `trader/swing-watchlist.json`). A hit's industry comes from the universe
+  CSV's `Industry` column (`--universe` or `universe_file`); the
+  `industry_breadth` component is the share of that industry's observed
+  members closing above their fast EMA. It is left out if the file's last
+  observation is more than `trade_scoring.context.sector_max_age_days` (5) old,
+  if fewer than `min_industry_observed` (3) members were observed, or if the
+  stock has no industry. This is industry breadth within the selected
+  universe, not sector-index relative strength: the sector indices have no
+  verified mapping to the CSV's industry names.
+- `--news FILE`: the output of `news.py --json --all` (`--all` so already-seen
+  items still count). The `event_risk` component is the lowest score in
+  `trade_scoring.context.event_risk_scores` among the news tags and exchange
+  announcement categories for that stock within `event_window_hours` (48)
+  before the scan time; news with no scored label counts as 100. Defaults:
+  halt 0, risk 0, legal 30, earnings 50, results 50, board_meeting 60,
+  merger_acquisition 60, fundraising 60. These are heuristics; tune them in
+  config. A stock the news run did not cover, a run older than
+  `news_max_age_hours` (24) or without `--all` leaves the component out.
+
+Both default to a weight of 0.15 in `daily_weights` and `orb_weights`. A file
+dated after the scan time is refused (no look-ahead). Each hit records the
+inputs it used under `context`, and the output records the files under
+`context`. The risk gate stays independent of these scores.
+
 ## The opening-range breakout scan (during the session)
 
 The opening range is the first `--or-minutes` (15) of the session: the 9:30,
