@@ -2,7 +2,7 @@
 
 import datetime
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 
 class IndicatorError(ValueError):

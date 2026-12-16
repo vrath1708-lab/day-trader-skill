@@ -323,6 +323,17 @@ The example below is the US reel: Tesla, Monday October 19 2026, real data.
 9. **`/trader-alerts`** rings on the stop, the target and at 3:55 PM to
    flatten whatever is still open.
 
+### Daily routine and evidence
+
+The step-by-step day for India is in [docs/DAILY_ROUTINE.md](docs/DAILY_ROUTINE.md). The short version: **no edge
+has been shown; paper trade for 2 to 4 weeks first.** Tools that help you judge that honestly:
+
+- the Time Machine's **evidence verdict** (INCONCLUSIVE, REJECTED, PROMISING or PROVEN) with net-of-cost
+  expectancy, a bootstrap range adjusted for `--variants-tried`, and random-entry and buy-and-hold benchmarks;
+- **setup tags** on paper trades (`paper.py open --from-plan`) and broker approvals, and the journal's
+  "Setups compared" view;
+- `scripts/cost_floor.py`, a report of the stop width at which costs stop dominating the risk.
+
 ## The tools
 
 All standard-library Python. The data tools read public endpoints and are

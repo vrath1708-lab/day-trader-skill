@@ -278,9 +278,6 @@ class StaleClose(unittest.TestCase):
         self.assertIsNone(market_config.last_completed_session(now))
         self.assertEqual(market_config.stale_close_note(datetime.date(2026, 12, 31), now), "")
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class BundledPath(unittest.TestCase):
     def test_relative_bundled_file_resolves_from_another_folder(self):
@@ -326,3 +323,7 @@ class Clock(unittest.TestCase):
         self.assertEqual(tm.parse_clock("13:35", "entry"), 13 * 60 + 35)
         self.assertEqual(tm.parse_clock("3:55", "entry"), 15 * 60 + 55)   # bare 1-8 o'clock still means p.m.
         self.assertEqual(tm.parse_clock("08:30", "entry"), 8 * 60 + 30)   # but a zero-padded hour is literal
+
+
+if __name__ == "__main__":
+    unittest.main()

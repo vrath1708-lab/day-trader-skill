@@ -181,9 +181,6 @@ class PaperBarReplay(unittest.TestCase):
         with self.assertRaises(paper.PaperError):
             paper.replay_bars("ETERNAL", self.csv, self.profile, project_root=self.root)
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class PaperText(unittest.TestCase):
     def setUp(self):
@@ -220,3 +217,7 @@ class PaperText(unittest.TestCase):
         self.assertIn("#2 AAPL 1 share at $200.00", text)
         self.assertIn("Closed trades: 1", text)
         self.assertIn("#1 TSLA 5 shares, $100.00 -> $104.00", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -181,11 +181,6 @@ def hhmm(value, key):
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
-def _shift(t, hours):
-    dt = datetime.datetime.combine(datetime.date(2000, 1, 1), t) - datetime.timedelta(hours=hours)
-    return dt.time()
-
-
 def window_check(now_et, c):
     """Reasons an entry cannot be placed now (market-local time)."""
     before = hhmm(c.get("no_entries_before"), "no_entries_before")

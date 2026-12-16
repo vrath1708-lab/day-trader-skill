@@ -456,10 +456,6 @@ class Check(unittest.TestCase):
         self.assertEqual(state["last_check"], now.isoformat())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NetworkFailures(unittest.TestCase):
     def test_read_timeout_becomes_a_news_error_not_a_crash(self):
         from unittest import mock
@@ -574,3 +570,7 @@ class LiveIndiaFindings(unittest.TestCase):
             fetcher.get(news.BSE_ANNOUNCEMENTS, "bse.xml")
         self.assertEqual(seen[news.NSE_ANNOUNCEMENTS], news.NSE_UA)
         self.assertEqual(seen[news.BSE_ANNOUNCEMENTS], news.BROWSER_UA)
+
+
+if __name__ == "__main__":
+    unittest.main()

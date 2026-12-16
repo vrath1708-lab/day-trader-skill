@@ -67,7 +67,7 @@ class Repo(unittest.TestCase):
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
                                        "market_calendar_data.py", "market_context.py", "market_costs.py", "market_data.py",
                                        "market_indicators.py", "market_sectors.py", "trade_scoring.py", "trade_setup.py", "market_yahoo.py", "scripts",
-                                       "tests", "OVERNIGHT"] + SKILLS))
+                                       "tests", "OVERNIGHT", "docs"] + SKILLS))
 
     def test_local_handoff_and_data_are_ignored(self):
         names = {"SESSION_HANDOFF.txt", "trader"}
@@ -170,10 +170,6 @@ class Repo(unittest.TestCase):
         self.assertIs(cfg.get("allow_options", False), False)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class EveryScriptStartsStandalone(unittest.TestCase):
     """Each tool must run as `python trader-x/x.py` from any folder, not only under the test loader."""
 
@@ -218,3 +214,7 @@ class EveryScriptStartsStandalone(unittest.TestCase):
                     os.rmdir(link)       # removes the junction only, never the target
                 else:
                     os.unlink(link)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -87,3 +87,12 @@ Times are IST. Newest entries at the bottom.
   -26.55 gross, 3.92 costs, -30.47 net; a wide stop closes at the 15:15 flat-by bar (406.85); costs are 14.8% of the
   risk; the 10:15 entry gets the LATE warning. 5 tests. Fully offline.
 - Suite 607 green. Next: Task 9 (code health, docs, daily routine).
+
+## Task 9 done (about 35 min)
+- Lint (standard-library AST check; no linter installed and none was installed): removed 2 unused imports, moved the
+  `unittest.main()` block to the end of 4 test files (classes after it were skipped when a file was run directly),
+  removed one dead helper (`_shift` in trader-risk, unused since the Indian sessions change). `compileall` clean.
+  No type checker available; skipped (logged).
+- Docs: new `docs/DAILY_ROUTINE.md` (pre-market, scan, ticket, paper log, journal, with "no proven edge; paper trade
+  2 to 4 weeks first"), README section linking it and the new evidence tools, SKILL.md updates in earlier tasks.
+- Suite 607 green, smoke passed. Next: morning report.
