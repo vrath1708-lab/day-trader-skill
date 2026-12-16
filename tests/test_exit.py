@@ -12,6 +12,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from decimal import Decimal
 
 from _load import load, FIX, ROOT
+import market_data
 
 exitp = load("trader-exit", "exit")
 entry = load("trader-entry", "entry")
@@ -169,6 +170,54 @@ class IndiaSession(unittest.TestCase):
         finally:
             exitp.yahoo_get = old_get
             exitp.market_config.configure(old)
+
+
+def groww_chart(symbol, starts_utc, step=300):
+    """A Yahoo-shaped chart like the Groww provider emits."""
+    stamps = [int((start - datetime.datetime(1970, 1, 1)).total_seconds()) for start in starts_utc]
+    prices = [1500.0 + index for index in range(len(stamps))]
+    return json.dumps({"chart": {"result": [{
+        "meta": {"symbol": symbol, "dataGranularity": "%dm" % (step // 60),
+                 "exchangeTimezoneName": "Asia/Kolkata"},
+        "timestamp": stamps,
+        "indicators": {"quote": [{"open": prices, "high": [p + 1 for p in prices],
+                                  "low": [p - 1 for p in prices], "close": prices,
+                                  "volume": [1000] * len(prices)}]},
+    }], "error": None}})
+
+
+def fake_groww(built, text):
+    class FakeGroww:
+        def __init__(self, interval, days, *args, **kwargs):
+            built.append((interval, days))
+
+        def fetch(self, symbol):
+            return market_data.ProviderResult("groww", text, {"provider": "groww"})
+    return FakeGroww
+
+
+class GrowwData(unittest.TestCase):
+    def test_chart_comes_from_groww_and_the_forming_bar_is_dropped(self):
+        old_config, old_provider = exitp.market_config.current(), market_data.GrowwProvider
+        old_get, old_now = exitp.yahoo_get, exitp.utc_now
+        built = []
+        day = datetime.date(2026, 12, 15)
+        starts = [datetime.datetime(2026, 12, 15, 3, 45) + datetime.timedelta(minutes=5 * n)
+                  for n in range(16)]                       # 09:15 ... 10:30 IST
+        try:
+            exitp.market_config.configure({"market": "IN", "data_provider": "groww"})
+            market_data.GrowwProvider = fake_groww(built, groww_chart("INFY.NS", starts))
+            exitp.yahoo_get = lambda _path: self.fail("Yahoo must not be called")
+            exitp.utc_now = lambda: datetime.datetime(2026, 12, 15, 5, 0)    # 10:30 IST
+            chart = exitp.load_chart("INFY", "5m", day)
+            self.assertEqual(built, [("5m", 1)])
+            bars = exitp.session_bars(chart, day, "5m")
+            self.assertEqual(len(bars), 15)                 # the 10:30 bar is still forming
+            self.assertEqual(bars[-1]["c"], 1514.0)
+        finally:
+            market_data.GrowwProvider, exitp.yahoo_get, exitp.utc_now = old_provider, old_get, old_now
+            exitp.market_config.configure(old_config)
+
 
 class Cli(unittest.TestCase):
     def setUp(self):

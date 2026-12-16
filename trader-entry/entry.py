@@ -68,6 +68,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_data
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5      # seconds between requests to the free endpoint
@@ -335,7 +336,14 @@ def get_chart(sym, interval, day=None, offline=None, today=None):
             raise EntryError("could not read %s: %s" % (f, e))
     else:
         today = today or to_eastern(utc_now()).date()
-        text = yahoo_get(chart_path(sym, chart_range(day or today, today, interval), interval))
+        if market_data.selected_provider() == "groww":
+            try:
+                text = market_data.GrowwProvider(
+                    interval, market_data.groww_days_back(day or today, today)).fetch(sym).text
+            except market_data.ProviderError as e:
+                raise EntryError(str(e))
+        else:
+            text = yahoo_get(chart_path(sym, chart_range(day or today, today, interval), interval))
     ch = parse_chart(text, sym)
     if yahoo_symbol(ch["symbol"]) != yahoo_symbol(sym):
         raise EntryError("the chart file holds %s, not %s" % (ch["symbol"], sym))
@@ -575,13 +583,17 @@ def setup_name(res):
     return "close above %s" % money(res["level"]) if res["level"] is not None else "close above a level"
 
 
+def data_label():
+    return "Groww Trade API" if market_data.selected_provider() == "groww" else "Yahoo, free, can lag"
+
+
 def describe(res):
     """Plain lines for a person."""
     when = datetime.datetime.strptime(res["now"], "%Y-%m-%d %H:%M:%S")
     bars = "5-minute" if res["interval"] == "5m" else "1-minute"
-    head = "%s  %s %s %s  %s on %s bars (Yahoo, free, can lag)" % (
+    head = "%s  %s %s %s  %s on %s bars (%s)" % (
         res["symbol"], when.strftime("%a %Y-%m-%d"), when.strftime("%H:%M"),
-        market_config.current()["timezone_label"], setup_name(res), bars)
+        market_config.current()["timezone_label"], setup_name(res), bars, data_label())
     if res.get("data_time") and res["data_time"] <= res["now"] and res["data_time"][:10] == res["date"]:
         head += ", data to %s" % res["data_time"][11:]
     out = [head]
@@ -899,7 +911,9 @@ def cmd_watchlist(a):
                 ("%+.2f%%" % last["vs_level_pct"]) if last.get("vs_level_pct") is not None else "-"))
         n = sum(1 for _, r, _ in rows if r and r["status"] == "triggered")
         print("%d of %d triggered. Pick one, then: entry.py check <TICKER> --write, and /trader-exit." % (n, len(rows)))
-        print("Free Yahoo bars, unofficial and can lag. Nothing was placed.")
+        print("%s. Nothing was placed." % ("Groww Trade API bars (read-only)"
+                                           if market_data.selected_provider() == "groww"
+                                           else "Free Yahoo bars, unofficial and can lag"))
     return 0 if any(r and r["status"] == "triggered" for _, r, _ in rows) else 1
 
 

@@ -57,6 +57,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_data
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 BACKOFF = 5.0
@@ -371,6 +372,7 @@ def read_text(path):
 
 def load_chart(sym, interval, day, offline=None):
     ysym = sym.upper().replace(".", "-")
+    fetched_at = None
     if offline:
         path = offline
         if os.path.isdir(offline):
@@ -383,6 +385,16 @@ def load_chart(sym, interval, day, offline=None):
             text = read_text(path)
         except (OSError, ValueError) as e:
             raise PlanError("could not read %s: %s" % (path, e))
+    elif market_data.selected_provider() == "groww":
+        now = utc_now()
+        today = to_eastern(now).date()
+        # Groww sends no last-trade time; the fetch time keeps a still-forming bar out.
+        fetched_at = int((now - datetime.datetime(1970, 1, 1)).total_seconds())
+        try:
+            text = market_data.GrowwProvider(
+                interval, market_data.groww_days_back(day or today, today)).fetch(sym).text
+        except market_data.ProviderError as e:
+            raise PlanError(str(e))
     else:
         back = (to_eastern(utc_now()).date() - day).days
         rng = "1d" if back <= 0 else "5d" if back <= 6 else "1mo" if back <= 28 else "60d"
@@ -416,7 +428,7 @@ def load_chart(sym, interval, day, offline=None):
         h, lo = at("high", i), at("low", i)
         bars.append({"t": int(t), "h": float(c if h is None else h), "l": float(c if lo is None else lo),
                      "c": float(c)})
-    return {"bars": bars, "data_time": meta.get("regularMarketTime")}
+    return {"bars": bars, "data_time": meta.get("regularMarketTime") or fetched_at}
 
 
 def session_bars(chart, day, interval, upto_slot=None, now_utc=None):

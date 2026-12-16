@@ -300,6 +300,15 @@ class GrowwProvider(unittest.TestCase):
             with self.assertRaises(market_data.ProviderError):
                 market_data.GrowwProvider(interval, days, self.config)
 
+    def test_one_minute_candles_and_lookback_to_a_day(self):
+        opener = FakeOpener(groww_body([["2026-12-14T09:15:00", 1, 1, 1, 1, 1, None]]))
+        self.provider(opener, interval="1m", days=4).fetch("INFY")
+        self.assertEqual(opener.params()["candle_interval"], "1minute")
+        today = datetime.date(2026, 12, 15)
+        self.assertEqual(market_data.groww_days_back(today, today), 1)
+        self.assertEqual(market_data.groww_days_back(datetime.date(2026, 12, 12), today), 4)
+        self.assertEqual(market_data.groww_days_back(datetime.date(2026, 12, 16), today), 1)
+
     def test_period_days(self):
         self.assertEqual([market_data.period_days(p) for p in ("60d", "6mo", "2y")], [60, 186, 732])
         for bad in ("", "0d", "6w", None):

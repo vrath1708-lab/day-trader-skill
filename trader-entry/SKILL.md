@@ -140,6 +140,10 @@ the tool requests `INFY.NS` and uses the configured 09:15 session open,
 timezone and entry limits. See
 [README](../README.md#market-selection-and-indian-setup) for setup steps.
 
+With `"data_provider": "groww"` (India only), 1- and 5-minute bars come from Groww's read-only
+candles endpoint instead of Yahoo; see the README's Groww section for the token
+and limits.
+
 ## Known limitations
 
 - Yahoo bars are unofficial and may lag, omit intervals or contain an

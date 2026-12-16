@@ -9,6 +9,7 @@ import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX, ROOT
+import market_data
 
 scan = load("trader-scanner", "scan")
 
@@ -555,6 +556,90 @@ class LiveFiveMinute(unittest.TestCase):
         self.assertEqual(len(hits_all), 42)
         for h in hits:
             self.assertIn(h, hits_all)
+
+
+class GrowwScan(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.old = scan.market_config.current()
+        self.old_provider, self.old_sleep, self.old_get = market_data.GrowwProvider, scan.SLEEP, scan.yahoo_get
+        self.sleeps, self.built = [], []
+        scan.SLEEP = self.sleeps.append
+
+        def no_yahoo(_path):
+            raise AssertionError("Yahoo must not be called when Groww is configured")
+        scan.yahoo_get = no_yahoo
+
+    def tearDown(self):
+        market_data.GrowwProvider, scan.SLEEP, scan.yahoo_get = self.old_provider, self.old_sleep, self.old_get
+        scan.market_config.configure(self.old)
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    @staticmethod
+    def daily_chart(symbol, days=70, volume=2000000):
+        stamps, closes = [], []
+        day, price = datetime.date(2026, 12, 15), 1500.0
+        while len(stamps) < days:
+            if day.weekday() < 5:
+                stamp = DT.combine(day, datetime.time(3, 45)) - DT(1970, 1, 1)
+                stamps.append(int(stamp.total_seconds()))
+            day -= datetime.timedelta(days=1)
+        stamps.reverse()
+        closes = [price + index for index in range(days)]
+        return json.dumps({"chart": {"result": [{
+            "meta": {"symbol": symbol, "dataGranularity": "1d"}, "timestamp": stamps,
+            "indicators": {"quote": [{"open": closes, "high": [c + 2 for c in closes],
+                                      "low": [c - 2 for c in closes], "close": closes,
+                                      "volume": [volume] * days}]}}], "error": None}})
+
+    def install(self, answers):
+        built = self.built
+
+        class FakeGroww:
+            def __init__(self, interval, days, *args, **kwargs):
+                built.append((interval, days))
+
+            def fetch(self, symbol):
+                answer = answers[symbol]
+                if isinstance(answer, Exception):
+                    raise answer
+                return market_data.ProviderResult("groww", answer, {"provider": "groww"})
+        market_data.GrowwProvider = FakeGroww
+
+    def test_fetches_one_chart_per_symbol_and_keeps_going_after_one_failure(self):
+        scan.market_config.configure({"market": "IN", "data_provider": "groww"})
+        self.install({"INFY": self.daily_chart("INFY.NS"),
+                      "NOPE": market_data.ProviderError("Groww returned FAILURE for NSE-NOPE: GA004"),
+                      "TCS": self.daily_chart("TCS.NS")})
+        data, failed = scan.fetch_groww(["INFY", "NOPE", "TCS"], "1d", 93)
+        self.assertEqual(sorted(data), ["INFY", "TCS"])
+        self.assertIn("GA004", failed["NOPE"])
+        self.assertEqual(self.built, [("1d", 93)] * 3)
+        self.assertEqual(self.sleeps, [market_data.GROWW_PAUSE] * 2)
+
+    def test_a_refused_account_stops_the_run_after_one_request(self):
+        scan.market_config.configure({"market": "IN", "data_provider": "groww"})
+        self.install({"INFY": market_data.ProviderError("Groww refused historical candles (HTTP 403)")})
+        data, failed = scan.fetch_groww(["INFY", "TCS", "SBIN"], "5m", 1)
+        self.assertEqual(data, {})
+        self.assertEqual(len(self.built), 1)
+        self.assertTrue(failed["TCS"].startswith("not requested: "))
+        self.assertIn("HTTP 403", failed["SBIN"])
+
+    def test_daily_scan_reads_groww_and_uses_candle_volume_for_the_floor(self):
+        config = os.path.join(self.d, "config.json")
+        with open(config, "w", encoding="utf-8") as fh:
+            json.dump({"market": "IN", "data_provider": "groww"}, fh)
+        self.install({"INFY": self.daily_chart("INFY.NS"),
+                      "THIN": self.daily_chart("THIN.NS", volume=1000)})
+        code, text, err = run(["daily", "--config", config, "--symbols", "INFY,THIN",
+                               "--now", "2026-12-15 17:00", "--json", "--no-write"])
+        self.assertIn(code, (0, 1), err)
+        doc = json.loads(text)
+        self.assertEqual(doc["source"], "groww")
+        self.assertEqual((doc["counts"]["fetched"], doc["counts"]["illiquid"], doc["counts"]["scanned"]),
+                         (2, 1, 1))
+        self.assertEqual(self.built, [("1d", 93), ("1d", 93)])
 
 
 class Cli(unittest.TestCase):

@@ -208,6 +208,10 @@ The scan sends `.NS` symbols to Yahoo and writes bare NSE symbols for the
 other skills. See [README](../README.md#market-selection-and-indian-setup)
 for the complete setup.
 
+With `"data_provider": "groww"` (India only), daily and ORB scans fetch one chart per symbol from Groww's read-only
+candles endpoint instead of Yahoo; see the README's Groww section for the token
+and limits.
+
 ## Known limitations
 
 - Yahoo data can be delayed, missing or rate-limited; a partial scan is not a

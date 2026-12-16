@@ -103,7 +103,8 @@ included in the Time Machine result.
 
 ### Optional Groww data (India)
 
-For India, swing and the Time Machine can read candles from Groww's Trade API
+For India, the scanner, entry timer, exit, swing and the Time Machine can read
+candles from Groww's Trade API
 instead of Yahoo. Set `"data_provider": "groww"` in `trader/config.json`
 (default `"yahoo"`; `"groww"` is accepted only with `"market": "IN"`) and put
 a Groww access token in the `GROWW_ACCESS_TOKEN` environment variable:
@@ -129,7 +130,14 @@ portfolio or account endpoint is used, and India stays ticket-only.
 
 - Swing requests Groww `1day` candles for daily and weekly mode and `1hour`
   candles for hourly and 4-hour mode. The Time Machine requests 60 days of
-  `5minute` candles. Long ranges are split at Groww's documented per-request
+  `5minute` candles. The scanner requests `1day` candles (daily scan) or
+  `5minute` candles (ORB) one symbol at a time, since Groww documents no
+  batch endpoint, and stops after the first HTTP 401/403 rather than repeating
+  it for every symbol; ORB needs no second confirmation fetch because Groww
+  candles carry real highs and lows. Without Yahoo's market-volume field, the
+  daily volume floor uses the latest daily candle's volume. The entry timer and
+  exit request `1minute` or `5minute` candles back to the plan's session; exit
+  uses the fetch time to drop a still-forming bar. Long ranges are split at Groww's documented per-request
   maximum (30 days for 5-minute, 180 days for hourly and daily), with a short
   pause between requests and one wait-and-retry on HTTP 429.
 - Groww's documentation does not state the candle timezone, whether a candle
@@ -145,7 +153,7 @@ portfolio or account endpoint is used, and India stays ticket-only.
   unavailable in `--sector-rotation`.
 - There is no automatic fall back to Yahoo when Groww fails; the Time Machine
   still honours an explicit `--fallback-csv`. `--offline` runs never call
-  Groww. The scanner, entry timer and exit tools still read Yahoo.
+  Groww. Alerts and news still read Yahoo for prices.
 
 The Time Machine also compares the fixed historical rule across earlier and
 later chronological periods (the later holdout is divided into sequential

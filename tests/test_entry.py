@@ -21,6 +21,7 @@ import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, FIX, ROOT
+import market_data
 
 entry = load("trader-entry", "entry")
 
@@ -525,6 +526,68 @@ class Watch(unittest.TestCase):
         code, _, lines, _, _ = self.loop(broken, "2026-10-19 10:00", every=30)
         self.assertEqual(code, 1)
         self.assertIn("Stopping after 5 failed reads", lines[-1])
+
+
+
+def groww_chart(symbol, starts_utc, step=300):
+    """A Yahoo-shaped chart like the Groww provider emits."""
+    stamps = [int((start - datetime.datetime(1970, 1, 1)).total_seconds()) for start in starts_utc]
+    prices = [1500.0 + index for index in range(len(stamps))]
+    return json.dumps({"chart": {"result": [{
+        "meta": {"symbol": symbol, "dataGranularity": "%dm" % (step // 60),
+                 "exchangeTimezoneName": "Asia/Kolkata"},
+        "timestamp": stamps,
+        "indicators": {"quote": [{"open": prices, "high": [p + 1 for p in prices],
+                                  "low": [p - 1 for p in prices], "close": prices,
+                                  "volume": [1000] * len(prices)}]},
+    }], "error": None}})
+
+
+def fake_groww(built, text):
+    class FakeGroww:
+        def __init__(self, interval, days, *args, **kwargs):
+            built.append((interval, days))
+
+        def fetch(self, symbol):
+            return market_data.ProviderResult("groww", text, {"provider": "groww"})
+    return FakeGroww
+
+
+class GrowwData(unittest.TestCase):
+    def setUp(self):
+        self.old_config = entry.market_config.current()
+        entry.market_config.configure({"market": "IN", "data_provider": "groww"})
+        self.old_provider, self.old_get = market_data.GrowwProvider, entry.yahoo_get
+
+        def no_yahoo(_path):
+            raise AssertionError("Yahoo must not be called when Groww is configured")
+        entry.yahoo_get = no_yahoo
+
+    def tearDown(self):
+        market_data.GrowwProvider, entry.yahoo_get = self.old_provider, self.old_get
+        entry.market_config.configure(self.old_config)
+
+    def test_chart_comes_from_groww_with_a_lookback_reaching_the_day(self):
+        built = []
+        starts = [datetime.datetime(2026, 12, 12, 3, 45) + datetime.timedelta(minutes=m) for m in range(5)]
+        market_data.GrowwProvider = fake_groww(built, groww_chart("INFY.NS", starts, step=60))
+        chart = entry.get_chart("INFY", "1m", day=datetime.date(2026, 12, 12),
+                                today=datetime.date(2026, 12, 15))
+        self.assertEqual(built, [("1m", 4)])
+        self.assertEqual(chart["symbol"], "INFY")
+        self.assertEqual(len(chart["bars"]), 5)
+        self.assertEqual(entry.data_label(), "Groww Trade API")
+
+    def test_groww_errors_become_entry_errors(self):
+        class Down:
+            def __init__(self, *_args):
+                pass
+
+            def fetch(self, _symbol):
+                raise market_data.ProviderError("Groww refused historical candles (HTTP 403)")
+        market_data.GrowwProvider = Down
+        with self.assertRaisesRegex(entry.EntryError, "HTTP 403"):
+            entry.get_chart("INFY", "5m", today=datetime.date(2026, 12, 15))
 
 
 class Cli(unittest.TestCase):

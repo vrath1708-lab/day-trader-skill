@@ -91,6 +91,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_data
 import market_indicators
 import trade_scoring
 
@@ -531,6 +532,11 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
         if price is None and bars:
             price = bars[-1][1]
         vol = meta.get("regularMarketVolume")
+        if vol is None and s.get("v"):
+            # Groww charts carry no market-volume metadata: use the latest daily
+            # candle's volume, which is what Yahoo's figure reports.
+            volumes = [v for v in s["v"] if v is not None]
+            vol = volumes[-1] if volumes else None
         if price is None or price < min_price or (min_volume > 0 and (vol is None or vol < min_volume)):
             counts["illiquid"] += 1
             continue
@@ -778,6 +784,30 @@ def fetch_spark(symbols, rng, interval, pause, a=None):
     return data, failed
 
 
+def using_groww(a):
+    return market_data.selected_provider() == "groww" and not a.offline
+
+
+def fetch_groww(symbols, interval, days, a=None):
+    """One Groww chart per symbol (Groww documents no batch endpoint). A refused
+    token or account (HTTP 401/403) stops the run instead of repeating it per symbol."""
+    data, failed = {}, {}
+    for k, s in enumerate(symbols):
+        if k:
+            SLEEP(market_data.GROWW_PAUSE)
+        try:
+            data[s] = parse_chart(market_data.GrowwProvider(interval, days).fetch(s).text, s)
+        except (market_data.ProviderError, ScanError) as e:
+            failed[s] = str(e)
+            if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                for rest in symbols[k + 1:]:
+                    failed[rest] = "not requested: " + str(e)
+                break
+        if a is not None and (k + 1) % 50 == 0:
+            progress(a, "  Groww: %d of %d charts" % (k + 1, len(symbols)))
+    return data, failed
+
+
 def read_symbols(a, offline_syms=None):
     if a.symbols:
         syms = [s for s in re.split(r"[,\s]+", a.symbols.upper()) if s]
@@ -941,7 +971,11 @@ def cmd_daily(a):
         data, failed = load_offline(a.offline)
         offline_syms = sorted(set(data) | set(failed))
     symbols = read_symbols(a, offline_syms)
-    if not a.offline:
+    if using_groww(a):
+        progress(a, "Fetching daily candles for %s symbols from Groww (one request each)..."
+                 % "{:,}".format(len(symbols)))
+        data, failed = fetch_groww(symbols, "1d", market_data.period_days("3mo"), a)
+    elif not a.offline:
         progress(a, "Fetching daily closes for %s symbols (%d spark requests)..."
                  % ("{:,}".format(len(symbols)), (len(symbols) + SPARK_MAX - 1) // SPARK_MAX))
         data, failed = fetch_spark(symbols, "3mo", "1d", a.pause, a)
@@ -950,7 +984,8 @@ def cmd_daily(a):
     as_of = ("%s close" % last_date.isoformat()) if last_date else None
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "daily",
            "as_of": as_of, "universe": len(symbols), "scanned": counts["scanned"], "failed": nfailed,
-           "source": "yahoo", "filters": {"min_price": a.min_price, "min_volume": a.min_volume},
+           "source": "groww" if using_groww(a) else "yahoo",
+           "filters": {"min_price": a.min_price, "min_volume": a.min_volume},
            "note": NOTE, "hits": hits}
     if a.offline:
         doc["offline"] = os.path.basename(a.offline.rstrip("/"))
@@ -961,9 +996,10 @@ def cmd_daily(a):
         return 0 if hits else 1
     local = to_eastern(now)
     cfg = market_config.current()
-    print("Daily scan, %s %s, closes through %s (Yahoo spark, daily closes only)." % (
+    print("Daily scan, %s %s, closes through %s (%s, daily closes only)." % (
         local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
-        last_date.isoformat() if last_date else "nothing"))
+        last_date.isoformat() if last_date else "nothing",
+        "Groww Trade API" if using_groww(a) else "Yahoo spark"))
     print("Fetched %s of %s charts%s. %s passed the liquidity filter (%s+ and %s+ shares)%s; "
           "%s scanned." % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
                            (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",
@@ -1019,7 +1055,13 @@ def cmd_orb(a):
     day, cutoff = orb_window(now, at, a.or_minutes, until, explicit_day)
     symbols = read_symbols(a, offline_syms)
     confirm = None
-    if not a.offline:
+    if using_groww(a):
+        today = to_eastern(parse_now(None)).date()
+        progress(a, "5-minute candles for %s symbols from Groww (one request each)..."
+                 % "{:,}".format(len(symbols)))
+        # Groww candles already carry real highs and lows, so stage 2 needs no second fetch.
+        data, failed = fetch_groww(symbols, "%dm" % BAR_MIN, market_data.groww_days_back(day, today), a)
+    elif not a.offline:
         today = to_eastern(parse_now(None)).date()
         if (today - day).days > 6:
             raise ScanError("Yahoo's free 5-minute history is short: replay %s with --offline" % day.isoformat())
@@ -1045,7 +1087,8 @@ def cmd_orb(a):
     as_of = "%s %s %s" % (day.isoformat(), cutoff.strftime("%H:%M"), cfg["timezone_label"])
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "orb",
            "as_of": as_of, "universe": len(symbols), "scanned": counts["scanned"], "failed": nfailed,
-           "unconfirmed": counts["unconfirmed"], "source": "yahoo", "or_minutes": a.or_minutes,
+           "unconfirmed": counts["unconfirmed"], "source": "groww" if using_groww(a) else "yahoo",
+           "or_minutes": a.or_minutes,
            "interval": "%dm" % BAR_MIN,
            "filters": {"min_price": a.min_price, "min_volume": a.min_volume}, "note": NOTE, "hits": hits}
     if a.offline:
@@ -1056,9 +1099,10 @@ def cmd_orb(a):
         print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
         return 0 if hits else 1
     opening = session(day)[0]
-    print("Opening-range breakout scan, %s %s %s: %d-minute range (%s to %s), 5-minute bars, Yahoo."
+    print("Opening-range breakout scan, %s %s %s: %d-minute range (%s to %s), 5-minute bars, %s."
           % (day_label(day), clock_label(cutoff), cfg["timezone_label"], a.or_minutes,
-             clock_label(opening), clock_label(slot(day, a.or_minutes // BAR_MIN))))
+             clock_label(opening), clock_label(slot(day, a.or_minutes // BAR_MIN)),
+             "Groww Trade API" if using_groww(a) else "Yahoo"))
     note = market_config.calendar_note(day, cfg)
     if note:
         print("Calendar note: " + note)

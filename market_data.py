@@ -179,6 +179,7 @@ GROWW_BACKOFF = 5.0       # seconds to wait once after an HTTP 429
 # Yahoo-style interval -> (Groww candle_interval, bar seconds or None for daily,
 # Groww's documented maximum days per request).
 GROWW_INTERVALS = {
+    "1m": ("1minute", 60, 30),
     "5m": ("5minute", 300, 30),
     "60m": ("1hour", 3600, 180),
     "1d": ("1day", None, 180),
@@ -200,6 +201,11 @@ def period_days(period):
         raise ProviderError("cannot convert period %r to a date range (use e.g. 60d, 6mo, 2y)" % period)
     count, unit = int(match.group(1)), match.group(2)
     return count * {"d": 1, "mo": 31, "y": 366}[unit]
+
+
+def groww_days_back(day, today):
+    """Lookback (calendar days, at least 1) that reaches back to the session of `day`."""
+    return max(1, (today - day).days + 1)
 
 
 def groww_symbol(symbol, config=None):

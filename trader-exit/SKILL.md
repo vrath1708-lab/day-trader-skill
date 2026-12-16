@@ -128,6 +128,10 @@ flatten time; an India plan uses INR and defaults to flattening 15 minutes
 before the NSE close. See
 [README](../README.md#market-selection-and-indian-setup) for setup steps.
 
+With `"data_provider": "groww"` (India only), session bars come from Groww's read-only
+candles endpoint instead of Yahoo; see the README's Groww section for the token
+and limits.
+
 ## Known limitations
 
 - This is a plan, not an order; a stop can fill beyond its stated price.
