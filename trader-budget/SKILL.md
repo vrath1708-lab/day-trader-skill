@@ -170,6 +170,10 @@ a separate config (`--config`) for a long-term split.
 
 ## Rules
 
+- India: when estimated round-trip costs are 10 % of the gross risk or more, the
+  report says so. Every trade starts that far behind, and a wider stop with
+  fewer shares risks the same money for less in costs per R.
+
 - Proposals only. This skill never calls a broker tool.
 - Never size money the user has not said is for this. Ask for the budget and the max loss.
 - Every number comes from the config, the plan or the prices. Nothing is guessed.

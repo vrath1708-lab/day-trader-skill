@@ -133,6 +133,54 @@ class PaperTrading(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.root, paper.STATE_RELATIVE_PATH)))
 
 
+class PaperBarReplay(unittest.TestCase):
+    """Real NSE bars from 16 Dec 2026: ETERNAL's opening-range breakout hit its stop at 09:50."""
+
+    BARS = ("time,open,high,low,close\n"
+            "2026-12-16T09:35,411.00,413.30,410.70,413.30\n"      # the trigger bar: skipped (not after entry)
+            "2026-12-16T09:40,413.25,413.30,412.05,412.30\n"
+            "2026-12-16T09:45,412.80,413.65,412.10,412.70\n"
+            "2026-12-16T09:50,412.50,412.60,410.20,410.60\n"
+            "2026-12-16T09:55,410.60,411.00,409.80,410.10\n")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = self.temp.name
+        self.profile = market_config.configure({"market": "IN"})
+        paper.initialize(5000, self.profile, "2026-12-16T09:30:00", project_root=self.root)
+        self.csv = os.path.join(self.root, "bars.csv")
+        with open(self.csv, "w", encoding="utf-8") as fh:
+            fh.write(self.BARS)
+
+    def tearDown(self):
+        market_config.configure({"market": "US"})
+        self.temp.cleanup()
+
+    def test_replay_stops_at_the_first_bar_that_hits_the_stop(self):
+        paper.open_trade("ETERNAL", 9, 413.30, 410.35, 419.20, "market", self.profile,
+                         "2026-12-16T09:35:00", project_root=self.root)
+        res = paper.replay_bars("ETERNAL", self.csv, self.profile, project_root=self.root)
+        self.assertEqual(res["bars_processed"], 3)
+        self.assertEqual(res["results"][0]["reason"], "stop")
+        self.assertEqual(res["results"][0]["exit"], 410.35)
+        self.assertEqual(res["results"][0]["gross_pnl"], -26.55)
+
+    def test_flat_by_closes_at_the_bar_close(self):
+        paper.open_trade("ETERNAL", 5, 413.30, 400.00, 440.00, "market", self.profile,
+                         "2026-12-16T09:35:00", project_root=self.root)
+        res = paper.replay_bars("ETERNAL", self.csv, self.profile, flat_by="09:45", project_root=self.root)
+        self.assertEqual(res["bars_processed"], 2)
+        self.assertEqual(res["trades"][0]["exit_price"], 412.70)
+        self.assertEqual(res["trades"][0]["exit_reason"], "flat_by")
+
+    def test_bad_file_is_refused(self):
+        paper.open_trade("ETERNAL", 1, 413.30, 410.35, 419.20, "market", self.profile,
+                         "2026-12-16T09:35:00", project_root=self.root)
+        with open(self.csv, "w", encoding="utf-8") as fh:
+            fh.write("when,o,h,l,c\n")
+        with self.assertRaises(paper.PaperError):
+            paper.replay_bars("ETERNAL", self.csv, self.profile, project_root=self.root)
+
 if __name__ == "__main__":
     unittest.main()
 

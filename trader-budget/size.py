@@ -294,6 +294,9 @@ def configured_amount(cfg, key, market):
     return cfg.get(key)
 
 
+COSTLY_SHARE = 0.10   # estimated costs at or above this share of the gross risk get a note
+
+
 def shares_for_net_loss(max_loss, risk_per_share, entry, stop, cost_model, cost_exit=None):
     """Largest whole-share size whose gross stop loss plus estimated charges fits the cap."""
     high = shares_for(max_loss, risk_per_share)
@@ -582,6 +585,10 @@ def plan_report(s, order, notes=()):
                                         money(s["max_loss_net"])))
         lines.append("Estimated entry charges: %s; estimated cash debit: %s."
                      % (money(s["estimated_entry_cost"]), money(s["cash_debit"])))
+        if s["gross_max_loss"] > 0 and s["estimated_cost_at_stop"] >= COSTLY_SHARE * s["gross_max_loss"]:
+            lines.append("Costs are %.0f%% of the risk on this trade: every trade starts that far behind. "
+                         "A wider stop with fewer shares risks the same money and pays less in costs per R."
+                         % (100.0 * s["estimated_cost_at_stop"] / s["gross_max_loss"]))
     else:
         lines.append("Size: %s of %s = %s at %s. Max loss at the stop: %d x %s = %s."
                      % (_shares(s["qty"]), s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],

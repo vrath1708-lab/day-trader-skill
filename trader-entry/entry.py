@@ -548,6 +548,17 @@ def public(res):
     return {k: v for k, v in res.items() if not k.startswith("_")}
 
 
+def _vs_level(last, level):
+    """The last close against the level; a close a hair below never prints as +0.00%."""
+    pct = last.get("vs_level_pct")
+    if pct is None:
+        return "-"
+    text = "%+.2f%%" % pct
+    if text in ("+0.00%", "-0.00%") and last.get("close") is not None and level is not None:
+        text = "-0.00%" if last["close"] < level else "+0.00%" if last["close"] > level else "at level"
+    return text
+
+
 def entry_doc(res, now_utc):
     """trader/entry.json, the contract shape (plus a plain-words reason)."""
     t = res.get("trigger") or {}
@@ -915,7 +926,7 @@ def cmd_watchlist(a):
                 pw, market_config.format_money(t["price"]) if t else "-",
                 lw, market_config.format_money(r["level"]) if r.get("level") is not None else "-",
                 lw, market_config.format_money(last["close"]) if last else "-",
-                (("%+.2f%%" % last["vs_level_pct"]) if last.get("vs_level_pct") is not None else "-")
+                _vs_level(last, r.get("level"))
                 + ("  back below the level" if t and (last.get("vs_level_pct") or 0) < 0 else "")))
         n = sum(1 for _, r, _ in rows if r and r["status"] == "triggered")
         print("%d of %d triggered. Pick one, then: entry.py check <TICKER> --write, and /trader-exit." % (n, len(rows)))

@@ -327,6 +327,16 @@ class PlanRules(unittest.TestCase):
         self.assertIn("Gross loss at the stop:", report)
         self.assertIn("INR ", report)
 
+    def test_costly_tight_stop_gets_a_cost_share_note(self):
+        india = cfg(market="IN", budget=10000, cash_buffer_pct=0, max_position_pct=100,
+                    max_order_inr=10000, min_order_inr=1, max_loss_per_trade_inr=50,
+                    min_reward_risk=0)
+        tight = size.size_trade(plan(symbol="ETERNAL", entry=413.30, stop=410.35, target=419.20), india,
+                                today=TODAY)
+        self.assertIn("Costs are", size.plan_report(tight, size.bracket_order(tight)))
+        wide = size.size_trade(plan(symbol="RELIANCE", entry=1000, stop=950, target=1100), india, today=TODAY)
+        self.assertNotIn("Costs are", size.plan_report(wide, size.bracket_order(wide)))
+
     def test_indian_entry_charges_fit_inside_the_cash_cap(self):
         india = cfg(market="IN", budget=10000, cash_buffer_pct=0, max_position_pct=100,
                     max_order_inr=10000, min_order_inr=1, max_loss_per_trade_inr=0,

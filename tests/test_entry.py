@@ -706,5 +706,13 @@ class SkillDoc(unittest.TestCase):
             self.assertNotIn(never, low)
 
 
+class VsLevelText(unittest.TestCase):
+    def test_a_close_a_hair_below_the_level_never_reads_plus(self):
+        self.assertEqual(entry._vs_level({"close": 2036.30, "vs_level_pct": 0.0}, 2036.40), "-0.00%")
+        self.assertEqual(entry._vs_level({"close": 2036.50, "vs_level_pct": 0.0}, 2036.40), "+0.00%")
+        self.assertEqual(entry._vs_level({"close": 2036.40, "vs_level_pct": 0.0}, 2036.40), "at level")
+        self.assertEqual(entry._vs_level({"close": 410.65, "vs_level_pct": -0.44}, 412.45), "-0.44%")
+        self.assertEqual(entry._vs_level({}, 1.0), "-")
+
 if __name__ == "__main__":
     unittest.main()

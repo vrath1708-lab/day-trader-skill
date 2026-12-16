@@ -2,6 +2,7 @@
 """Local-only paper trading ledger. It never imports or contacts a broker."""
 
 import argparse
+import csv
 import datetime
 import json
 import math
@@ -404,6 +405,75 @@ def close_trade(symbol, price, profile, now, reason="manual", project_root=None)
             "safety": "PAPER SIMULATION ONLY - NOT SENT TO A BROKER"}
 
 
+REASON_WORDS = {
+    "stop": "stop",
+    "stop_gap": "opened through the stop; filled at the open",
+    "stop_and_target_same_bar_stop_first": "stop and target in one bar; stop assumed first",
+    "target": "target",
+    "target_gap_conservative_fill": "opened past the target; filled at the target",
+    "flat_by": "flat-by time; closed at the bar's close",
+    "manual": "manual",
+}
+
+
+def replay_bars(symbol, csv_path, profile, flat_by=None, project_root=None):
+    """Feed a user-supplied CSV of bars (time,open,high,low,close) until the position closes.
+
+    time is when the bar CLOSED, market-local ISO (2026-12-16T09:40). Bars at or before the
+    entry are skipped. With flat_by (HH:MM), a position still open on the first bar that closes
+    at or after that time is closed at that bar's close. No network: the file is the only data.
+    """
+    path, state = _read_state(profile, project_root)
+    symbol = _symbol(symbol, profile)
+    position = next((pos for pos in state["positions"] if pos["symbol"] == symbol), None)
+    if position is None:
+        raise PaperError("no open paper position for %s" % symbol)
+    opened = _timestamp(position["opened_at"], "entry time")
+    cutoff = None
+    if flat_by:
+        try:
+            cutoff = datetime.datetime.strptime(flat_by, "%H:%M").time()
+        except ValueError:
+            raise PaperError("--flat-by wants HH:MM")
+    try:
+        with open(csv_path, newline="", encoding="utf-8-sig") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError as exc:
+        raise PaperError("cannot read %s: %s" % (csv_path, exc))
+    need = {"time", "open", "high", "low", "close"}
+    if not rows or not need.issubset({(k or "").strip().lower() for k in rows[0]}):
+        raise PaperError("%s needs a header row with time,open,high,low,close" % csv_path)
+    processed, last = 0, None
+    for raw in rows:
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
+        try:
+            when = datetime.datetime.fromisoformat(row["time"].replace(" ", "T"))
+        except ValueError:
+            raise PaperError("bar time %r is not a market-local ISO timestamp" % row["time"])
+        if when.tzinfo is not None:
+            raise PaperError("bar times must be market-local, without an offset")
+        if when <= opened:
+            continue
+        if last is not None and when <= last:
+            raise PaperError("bar times must increase: %s after %s" % (when.isoformat(), last.isoformat()))
+        stamp = when.replace(microsecond=0).isoformat()
+        result = update_bar(symbol, row["open"], row["high"], row["low"], row["close"], profile, stamp,
+                            project_root)
+        processed += 1
+        last = when
+        item = result["results"][0]
+        if item["status"] == "closed":
+            return dict(result, bars_processed=processed)
+        if cutoff and when.time() >= cutoff:
+            closed = close_trade(symbol, float(row["close"]), profile,
+                                 (when + datetime.timedelta(seconds=1)).isoformat(),
+                                 reason="flat_by", project_root=project_root)
+            return dict(closed, bars_processed=processed)
+    return dict(result, bars_processed=processed) if processed else {
+        "status": "no_bars", "symbol": symbol, "bars_processed": 0,
+        "safety": "PAPER SIMULATION ONLY - NO BROKER OR MARKET-DATA REQUEST"}
+
+
 def _open_metrics(position, profile):
     price = position["mark_price"]
     exit_cost = _cost(profile, price, position["quantity"], "sell")["total"]
@@ -477,24 +547,37 @@ def _emit(value, as_json):
         print(value["safety"])
         for item in value["results"]:
             if item["status"] == "closed":
-                print("%s %s closed at %s (%s); net P&L %s." %
+                print("Closed %s (trade %s) at %s (%s); gross P&L %s, costs %s, net P&L %s." %
                       (item["symbol"], item["trade_id"], market_config.format_money(item["exit"]),
-                       item["reason"], market_config.format_money(item["net_pnl"])))
+                       REASON_WORDS.get(item["reason"], item["reason"]),
+                       market_config.format_money(item["gross_pnl"]), market_config.format_money(item["costs"]),
+                       market_config.format_money(item["net_pnl"])))
             else:
-                print("%s %s remains open at %s; estimated net unrealized P&L %s." %
+                print("%s (trade %s) remains open at %s; estimated net unrealized P&L %s." %
                       (item["symbol"], item["trade_id"], market_config.format_money(item["mark"]),
                        market_config.format_money(item["unrealized_net_pnl"])))
+        if "bars_processed" in value:
+            print("Processed %d bar%s from the file." % (value["bars_processed"],
+                                                         "" if value["bars_processed"] == 1 else "s"))
     elif value.get("status") == "closed" and "trades" in value:
         print(value["safety"])
         for trade in value["trades"]:
             qty = trade.get("quantity")
-            print("Closed %s (trade %s%s) at %s; gross P&L %s, costs %s, net P&L %s." %
+            reason = trade.get("exit_reason") or trade.get("reason")
+            print("Closed %s (trade %s%s) at %s%s; gross P&L %s, costs %s, net P&L %s." %
                   (trade["symbol"], trade["trade_id"],
                    (", " + _shares_text(qty)) if qty is not None else "",
                    market_config.format_money(trade["exit_price"]),
+                   (" (%s)" % REASON_WORDS.get(reason, reason)) if reason and reason != "manual" else "",
                    market_config.format_money(trade["gross_pnl"]),
                    market_config.format_money(trade["total_costs"]),
                    market_config.format_money(trade["net_pnl"])))
+        if "bars_processed" in value:
+            print("Processed %d bar%s from the file." % (value["bars_processed"],
+                                                         "" if value["bars_processed"] == 1 else "s"))
+    elif value.get("status") == "no_bars":
+        print(value["safety"])
+        print("No bars after the %s entry in the file; nothing changed." % value["symbol"])
     elif "total_pnl" in value:
         print("Paper performance for %s (%s %s): cash %s, equity %s, total P&L %s." %
               (value["date"], value["market"], value["exchange"],
@@ -528,7 +611,7 @@ def _print_history(value):
         print("  #%s %s %s, %s -> %s (%s to %s, %s); net P&L %s after costs %s."
               % (t["trade_id"], t["symbol"], _shares_text(t["quantity"]), money(t["entry_price"]),
                  money(t["exit_price"]), str(t["opened_at"]).replace("T", " ")[:16],
-                 str(t["closed_at"]).replace("T", " ")[11:16], t.get("exit_reason") or "exit",
+                 str(t["closed_at"]).replace("T", " ")[11:16], REASON_WORDS.get(t.get("exit_reason"), t.get("exit_reason") or "exit"),
                  money(t["net_pnl"]), money(t["total_costs"])))
     if rows:
         print("Total net P&L on closed trades: %s." % money(round(sum(t["net_pnl"] for t in rows), 2)))
@@ -569,6 +652,13 @@ def _parser():
     p.add_argument("--low", required=True, type=float)
     p.add_argument("--close", required=True, type=float)
 
+    p = sub.add_parser("bars", help="replay a user-supplied CSV of bars (time,open,high,low,close) "
+                                    "until the position closes")
+    common(p)
+    p.add_argument("--symbol", required=True)
+    p.add_argument("--file", required=True, help="CSV; time = when each bar closed, market-local ISO")
+    p.add_argument("--flat-by", help="HH:MM: close a still-open position at the first bar closing then or later")
+
     p = sub.add_parser("close", help="simulate a manual exit at a supplied price")
     common(p)
     p.add_argument("--symbol", required=True)
@@ -597,6 +687,8 @@ def main(argv=None):
                                 args.order_type, profile, now)
         elif args.command == "bar":
             result = update_bar(args.symbol, args.open, args.high, args.low, args.close, profile, now)
+        elif args.command == "bars":
+            result = replay_bars(args.symbol, args.file, profile, args.flat_by)
         elif args.command == "close":
             result = close_trade(args.symbol, args.price, profile, now)
         elif args.command == "report":

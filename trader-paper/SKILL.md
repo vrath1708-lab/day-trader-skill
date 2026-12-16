@@ -26,10 +26,18 @@ Run commands from the project root:
 python3 trader-paper/paper.py init --capital 100000
 python3 trader-paper/paper.py open --symbol INFY --qty 10 --entry 1500 --stop 1470 --target 1560
 python3 trader-paper/paper.py bar --symbol INFY --open 1502 --high 1510 --low 1498 --close 1508
+python3 trader-paper/paper.py bars --symbol INFY --file bars.csv --flat-by 15:15
 python3 trader-paper/paper.py close --symbol INFY --price 1512
 python3 trader-paper/paper.py report
 python3 trader-paper/paper.py history
 ```
+
+`bars` replays a CSV you supply (header `time,open,high,low,close`; `time` is
+when each bar closed, market-local, e.g. `2026-12-16T09:40`) bar by bar until
+the stop or target fills. Bars at or before the entry are skipped. With
+`--flat-by HH:MM`, a position still open on the first bar that closes at or
+after that time is closed at that bar's close. The file is the only data: no
+network request is made.
 
 The shared `trader/config.json` selects US or India and therefore the
 currency, exchange label and cost model. India cost estimates use the
