@@ -3,3 +3,6 @@
 
 # your config, plans, watchlists and paper ledger from running the skills here
 /trader/
+
+# a personal session handoff note kept next to the code
+/SESSION_HANDOFF.txt

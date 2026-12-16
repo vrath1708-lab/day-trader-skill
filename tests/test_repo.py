@@ -27,9 +27,22 @@ def frontmatter(path):
     return (m.group(1) if m else ""), text
 
 
+def ignored_root_names():
+    """Root entries the project's .gitignore names with a leading slash (local, never committed)."""
+    import fnmatch
+    with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as fh:
+        pats = [ln.strip()[1:].rstrip("/") for ln in fh
+                if ln.strip().startswith("/") and "/" not in ln.strip()[1:].rstrip("/")]
+    return set(n for n in os.listdir(ROOT) if any(fnmatch.fnmatch(n, p) for p in pats))
+
+
 def every_text_file():
+    skip_root = ignored_root_names()
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")
+                   and not (base == ROOT and d in skip_root)]
+        if base == ROOT:
+            files = [f for f in files if f not in skip_root]
         for f in files:
             if f.endswith((".md", ".py", ".json", ".csv", ".txt", ".xml")) or f == "LICENSE":
                 yield os.path.join(base, f)
@@ -48,11 +61,20 @@ class Repo(unittest.TestCase):
         self.assertIn("/trader/paper/.paper-state-*.tmp", ignored)
 
     def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__")
+        skip = ignored_root_names()  # local files such as a session handoff or trader/ data
+        root = sorted(d for d in os.listdir(ROOT)
+                      if not d.startswith(".git") and d != "__pycache__" and d not in skip)
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
                                        "market_calendar_data.py", "market_context.py", "market_costs.py", "market_data.py",
                                        "market_indicators.py", "market_sectors.py", "trade_scoring.py", "scripts",
-                                       "tests"] + SKILLS))
+                                       "tests", "OVERNIGHT"] + SKILLS))
+
+    def test_local_handoff_and_data_are_ignored(self):
+        names = {"SESSION_HANDOFF.txt", "trader"}
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        for n in names:
+            self.assertTrue("/" + n in lines or "/" + n + "/" in lines, n)
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
