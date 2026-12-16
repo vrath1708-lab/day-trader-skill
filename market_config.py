@@ -537,10 +537,31 @@ def calendar_note(day: datetime.date, config: Optional[MarketProfile] = None) ->
         return ""
     cfg = config or _ACTIVE
     if cfg["market"] == "IN":
-        return ("%s trading calendar is unavailable for %s; refusing to assume a trading day."
-                % (cfg["exchange"], day.year))
+        return ("%s holiday calendar for %s is not verified in this tool, so it is refusing to assume a trading day "
+                "and India intraday tools are blocked; add the official %s NSE/BSE holiday list to "
+                "market_calendar_data.py" % (cfg["exchange"], day.year, day.year))
     return ("%s holiday calendar is unavailable for %s; using weekdays only."
             % (cfg["market"], day.year))
+
+
+CALENDAR_WARN_DAYS = 31
+
+
+def calendar_expiry_note(day: datetime.date, config: Optional[MarketProfile] = None,
+                         days: int = CALENDAR_WARN_DAYS) -> str:
+    """India only: a loud advance warning when the verified calendar ends within `days` days.
+
+    Returns "" when next year is verified, when the current year itself is unknown (calendar_note
+    already says so), or for US profiles (which fall back to weekdays rather than refusing)."""
+    cfg = config or _ACTIVE
+    if cfg["market"] != "IN" or not calendar_known(day, cfg):
+        return ""
+    nxt = datetime.date(day.year + 1, 1, 1)
+    if calendar_known(nxt, cfg) or (nxt - day).days > days:
+        return ""
+    return ("WARNING: the verified %s holiday calendar ends on 31 Dec %d. From 1 Jan %d India intraday tools "
+            "will refuse to run until the official %d NSE/BSE holiday list is added to market_calendar_data.py."
+            % (cfg["exchange"], day.year, nxt.year, nxt.year))
 
 
 def trading_day(day: datetime.date, config: Optional[MarketProfile] = None) -> Tuple[bool, str]:

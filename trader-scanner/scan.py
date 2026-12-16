@@ -1237,6 +1237,9 @@ def cmd_daily(a):
     note = market_config.calendar_note(local.date(), cfg)
     if note:
         print("Calendar note: " + note)
+    expiry = market_config.calendar_expiry_note(local.date(), cfg)
+    if expiry:
+        print(expiry)
     if hits:
         per = [(k, sum(1 for h in hits if k in h["setups"])) for k, _ in SETUPS]
         print("%d chart%s matched a setup: %s." % (len(hits), "" if len(hits) == 1 else "s",
@@ -1357,6 +1360,9 @@ def cmd_orb(a):
     note = market_config.calendar_note(day, cfg)
     if note:
         print("Calendar note: " + note)
+    expiry = market_config.calendar_expiry_note(day, cfg)
+    if expiry:
+        print(expiry)
     print("Fetched %s of %s charts%s; %s usable%s; %s candidates, %s confirmed with real highs and lows."
           % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
              (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",

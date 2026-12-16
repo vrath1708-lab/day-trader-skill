@@ -1,0 +1,60 @@
+............................................................................................................................................................................................................................................................................................................................................F..............................................................................................................................................................................................................
+======================================================================
+FAIL: test_root_matches_the_reel (test_repo.Repo.test_root_matches_the_reel)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\trader skill\day-trader-skill\tests\test_repo.py", line 52, in test_root_matches_the_reel
+    self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                   "market_calendar_data.py", "market_context.py", "market_costs.py", "market_data.py",
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                   "market_indicators.py", "market_sectors.py", "trade_scoring.py", "scripts",
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                   "tests"] + SKILLS))
+                                   ^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['.cl[21 chars]E', 'OVERNIGHT', 'README.md', 'SESSION_HANDOFF[447 chars]ine'] != ['.cl[21 chars]E', 'README.md', 'market_cache.py', 'market_ca[411 chars]ine']
+
+First differing element 2:
+'OVERNIGHT'
+'README.md'
+
+First list contains 2 additional elements.
+First extra element 28:
+'trader-swing'
+
+  ['.claude-plugin',
+   'LICENSE',
+-  'OVERNIGHT',
+   'README.md',
+-  'SESSION_HANDOFF.txt',
+   'market_cache.py',
+   'market_calendar_data.py',
+   'market_config.py',
+   'market_context.py',
+   'market_costs.py',
+   'market_data.py',
+   'market_indicators.py',
+   'market_sectors.py',
+   'scripts',
+   'tests',
+   'trade_scoring.py',
+   'trader-alerts',
+   'trader-analyst',
+   'trader-broker',
+   'trader-budget',
+   'trader-entry',
+   'trader-exit',
+   'trader-journal',
+   'trader-news',
+   'trader-paper',
+   'trader-pelosi',
+   'trader-risk',
+   'trader-scanner',
+   'trader-swing',
+   'trader-timemachine']
+
+----------------------------------------------------------------------
+Ran 539 tests in 22.029s
+
+FAILED (failures=1)
+exit=1

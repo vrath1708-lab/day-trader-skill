@@ -11,3 +11,11 @@ Times are IST. Newest entries at the bottom.
 - Fix: `/SESSION_HANDOFF.txt` added to .gitignore; the repo test skips git-ignored root entries and allows OVERNIGHT/.
   New test checks the handoff and `trader/` stay ignored. Suite: 540 tests, all green.
 - Next: Task 2 (2027 holidays / fail-closed check).
+
+## Task 2 done (about 30 min)
+- Found: all India intraday tools (scan orb/daily, entry, risk, alerts clock, Time Machine) already refuse 2027, but
+  the message read "market is closed", which hides the cause. Exit plan does not check the calendar; the risk check
+  still blocks the order, so no change there.
+- Changed: the refusal names the missing year and the file to edit. New `calendar_expiry_note` warns in the last
+  31 days of the verified year (it fires now: 17 Dec 2026). 4 tests added. Blocker B1 logged (no official 2027 data).
+- Suite 544 green, smoke passed. Next: Task 3 (setup tagging).

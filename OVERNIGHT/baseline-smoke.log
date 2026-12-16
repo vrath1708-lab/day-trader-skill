@@ -1,0 +1,10 @@
+scanner: INFY matched the opening-range setup (left out for costs: 12.0% of the or-mid risk; the chain goes on to show the warnings)
+news: matched the NSE announcement fixture; SEC was disabled
+entry: INFY triggered at 11:30
+exit: stop and target saved in INR
+timemachine: produced gross and net results for the India profile
+budget: sized 42 whole shares
+risk: exact order passed the configured INR checks
+broker: approved manual MIS ticket; no order was sent
+India smoke test passed (offline; no broker connection or order submission).
+exit=0

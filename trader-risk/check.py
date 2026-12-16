@@ -197,6 +197,9 @@ def window_check(now_et, c):
     note = market_config.calendar_note(d)
     if note:
         warns.append(note)
+    expiry = market_config.calendar_expiry_note(d)
+    if expiry:
+        warns.append(expiry)
     ok, why = trading_day(d)
     cfg = market_config.current()
     stamp = now_et.strftime("%a %Y-%m-%d %H:%M")

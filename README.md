@@ -467,6 +467,8 @@ wash sales likely. Nothing here is tax advice.
   mapped as Groww index symbols.
 - Indian exchange holidays are bundled for 2026 only. For unsupported years,
   session checks fail closed; add future dates from official NSE/BSE notices.
+  In the last 31 days of a verified year, the scanner, entry timer, risk check
+  and market clock print a WARNING line when next year is still missing.
 - The bundled US exchange holiday calendar is verified through 2028; later
   years report that the holiday list is unknown. Verify future dates against
   the exchange calendar.

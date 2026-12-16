@@ -412,7 +412,8 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
            "phase": "", "reason": "", "opening_range": None, "level": None, "trigger": None,
            "last": None, "forming": None, "min_volume_x": min_volume_x,
            "prev_close": chart.get("prev_close"), "calendar_known": market_config.calendar_known(day),
-           "calendar_note": market_config.calendar_note(day), "_bars": []}
+           "calendar_note": market_config.calendar_note(day),
+           "calendar_expiry": market_config.calendar_expiry_note(day), "_bars": []}
     dt = chart.get("data_time")
     res["data_time"] = to_eastern(utc_of(dt)).strftime("%Y-%m-%d %H:%M:%S") if dt else None
     ok, why = trading_day(day)
@@ -657,6 +658,8 @@ def describe(res):
             res["early_close"], res["no_entries_after"]))
     if res.get("calendar_note"):
         out.append("Calendar note: " + res["calendar_note"])
+    if res.get("calendar_expiry"):
+        out.append(res["calendar_expiry"])
     return out
 
 

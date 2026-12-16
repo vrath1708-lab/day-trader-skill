@@ -145,6 +145,7 @@ def market_status(now_utc):
     st = {"now_new_york": local.strftime("%Y-%m-%d %H:%M"), "date": d.isoformat(),
           "weekday": local.strftime("%A"), "calendar_known": market_config.calendar_known(d),
           "calendar_note": market_config.calendar_note(d), "open": False, "reason": reason,
+          "calendar_expiry": market_config.calendar_expiry_note(d),
           "early_close": market_config.early_close(d),
           "special_session": market_config.special_session(d)}
     s = session(d)
@@ -571,6 +572,8 @@ def cmd_clock(a):
             print("Next open: %s %s." % (st["next_open"], cfg["timezone_name"]))
         if st.get("calendar_note"):
             print("Calendar note: " + st["calendar_note"])
+        if st.get("calendar_expiry"):
+            print(st["calendar_expiry"])
         if st.get("special_session"):
             special = st["special_session"]
             print("Special session: %s (not regular hours)." % special["name"])

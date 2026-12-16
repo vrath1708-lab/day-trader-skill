@@ -82,6 +82,38 @@ class MarketProfiles(unittest.TestCase):
         self.assertFalse(status["open"])
         self.assertIn("refusing to assume a trading day", status["calendar_note"])
 
+    def test_unknown_year_refusal_names_the_fix(self):
+        cfg = market_config.configure({"market": "IN"})
+        note = market_config.calendar_note(datetime.date(2027, 1, 4), cfg)
+        self.assertIn("not verified", note)
+        self.assertIn("market_calendar_data.py", note)
+        self.assertFalse(note.endswith("."), "tools append their own punctuation")
+
+    def test_calendar_expiry_warns_in_the_last_month_only(self):
+        cfg = market_config.configure({"market": "IN"})
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 11, 20), cfg), "")
+        warn = market_config.calendar_expiry_note(datetime.date(2026, 12, 17), cfg)
+        self.assertTrue(warn.startswith("WARNING"))
+        self.assertIn("1 Jan 2027", warn)
+        # an unknown current year is already refused by calendar_note; no second message
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2027, 12, 20), cfg), "")
+        # US falls back to weekdays rather than refusing, so it gets no expiry warning
+        us = market_config.configure({"market": "US"})
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 12, 17), us), "")
+
+    def test_calendar_expiry_silent_when_next_year_is_verified(self):
+        cfg = market_config.configure({"market": "IN", "holidays": {"2026-12-25": "Christmas",
+                                                                    "2027-01-26": "Republic Day"}})
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 12, 17), cfg), "")
+
+    def test_india_intraday_tools_refuse_an_unverified_year(self):
+        cfg = market_config.configure({"market": "IN"})
+        status = alerts.market_status(market_config.to_utc(datetime.datetime(2027, 1, 4, 10, 0), cfg))
+        self.assertFalse(status["open"])
+        self.assertIn("not verified", status["reason"])
+        dec = alerts.market_status(market_config.to_utc(datetime.datetime(2026, 12, 17, 10, 0), cfg))
+        self.assertTrue(dec["calendar_expiry"].startswith("WARNING"))
+
     def test_switching_an_existing_us_example_config_uses_india_defaults(self):
         cfg = market_config.configure({
             "market": "IN",
