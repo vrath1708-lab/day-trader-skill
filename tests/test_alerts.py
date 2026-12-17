@@ -389,6 +389,19 @@ class Cli(unittest.TestCase):
         self.assertIn("set the stop-loss with your broker yourself", text)
         self.assertNotIn("bracket orders are what actually stop you out", text)
 
+    def test_a_quote_from_after_the_check_time_is_not_used(self):
+        # 18 Dec 2026: a 10:16 replay rang the stop on the 15:39 close. The TSLA fixture quote is
+        # stamped 10:52 ET, so a 10:00 check must not see it, and a 10:52 check must.
+        with open(self.rules, "w") as fh:
+            json.dump({"rules": [{"id": "tsla-up", "symbol": "TSLA", "type": "above", "price": 360.0}]}, fh)
+        code, text, _ = self.check("2026-10-19 10:00")
+        self.assertNotIn("ALERT", text)
+        self.assertIn("after the check time", text)
+        self.assertIn("was not used", text)
+        code, text, _ = self.check("2026-10-19 10:52")
+        self.assertIn("ALERT TSLA", text)
+        self.assertNotIn("after the check time", text)
+
     def test_the_reel_trade_from_the_plan(self):
         code, text, _ = run(["add", "--from-plan", "--plan", PLAN, "--rules", self.rules, "--state", self.state,
                              "--config", os.path.join(self.d, "none"), "--now", "2026-10-19 09:00"])

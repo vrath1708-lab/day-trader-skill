@@ -188,6 +188,28 @@ def _quote_time(value):
     return "%s %s" % (local.strftime("%Y-%m-%d %H:%M"), market_config.current()["timezone_label"])
 
 
+def drop_future_quotes(quotes, now_utc, slack_seconds=60):
+    """A quote stamped after the check's clock is left out: with --now in the past, the live quote
+    is from the check's future (seen on 18 Dec 2026: a 10:16 replay rang the stop on the 15:39
+    close). Only Yahoo's ...Z stamps are compared; other stamps are kept as they are.
+    -> (kept quotes, error lines)."""
+    kept, errors = {}, []
+    for sym, q in quotes.items():
+        try:
+            moment = datetime.datetime.strptime(str(q.get("time") or ""), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            kept[sym] = q
+            continue
+        if (moment - now_utc).total_seconds() > slack_seconds:
+            errors.append("%s: the quote is from %s, after the check time %s; a check at a past time cannot "
+                          "use a later quote, so it was not used" % (sym, _quote_time(q["time"]), "%s %s" % (
+                              market_config.to_local(now_utc).strftime("%Y-%m-%d %H:%M"),
+                              market_config.current()["timezone_label"])))
+            continue
+        kept[sym] = q
+    return kept, errors
+
+
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
     return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, market_config.yahoo_url_symbol(sym))
 
@@ -663,6 +685,8 @@ def cmd_check(a):
     watched = [r for r in rules if active(r, status["date"])]
     syms = _dedupe([str(r.get("symbol", "")).upper() for r in watched if r.get("type") not in NO_QUOTE])
     quotes, errors = (get_quotes(syms, a.source, a.offline) if syms else ({}, []))
+    quotes, future = drop_future_quotes(quotes, now)
+    errors = list(errors) + future
     state = _read(a.state, {})
     rings, state = evaluate(rules, quotes, status, state, now)
     if not a.no_write:
