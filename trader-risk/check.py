@@ -20,7 +20,9 @@ only; every other rule turns into a warning for it.
 
 What blocks an order (every order):
 
-  format        missing symbol or side, both or neither of qty / notional,
+  format        missing symbol or side, both or neither of qty / notional, a
+                number field (qty, prices, plan entry / stop / target) that is
+                not a finite positive number (NaN, inf, true, words),
                 notional on anything but a market day order (Alpaca's rule),
                 a limit order without a limit price, unknown type; a bracket
                 that is not whole shares, not day / gtc, or misses a leg
@@ -46,7 +48,10 @@ What blocks an entry (on top):
   reward:risk   (target - entry) / (entry - stop) under min_reward_risk
   daily loss    the max losses at the stops of today's entries plus this one
                 over max_daily_loss_usd (win or lose, each counts in full)
-  trades        max_trades_per_day entries already placed today
+  stale         the order's plan date (plan.date, else the date in the orders
+                file's source) is not today in the market timezone
+  trades        max_trades_per_day entries already placed today (India: an
+                approved ticket counts as placed; the user places it by hand)
   window        before no_entries_before or after no_entries_after (New York
                 time), or the market is closed (weekend, NYSE holiday, outside
                 9:30 to the close; on a 1:00 p.m. early close the window ends
@@ -95,6 +100,11 @@ ALPACA_FIELDS = ("symbol", "side", "qty", "notional", "type", "time_in_force", "
                  "stop_loss_limit_price", "advanced_instructions")
 PRICE_FIELDS = ("qty", "notional", "limit_price", "stop_price", "take_profit_limit_price",
                 "stop_loss_stop_price", "stop_loss_limit_price")
+NUMBER_FIELDS = PRICE_FIELDS + ("trail_price", "trail_percent")
+PLAN_NUMBER_FIELDS = ("entry", "stop", "target", "max_loss", "risk_per_share")
+# Plan fields that change the risk: part of the fingerprint, so editing any of
+# them after a PASS needs a new risk check. Same tuple in trader-broker/ticket.py.
+PLAN_FINGERPRINT_FIELDS = ("entry", "stop", "target", "max_loss", "qty", "symbol", "date")
 TYPES = {"market", "limit", "stop", "stop_limit", "trailing_stop"}
 TIFS = {"day", "gtc", "opg", "cls", "ioc", "fok"}
 OCC = re.compile(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$")
@@ -257,8 +267,13 @@ def _cost_model():
 
 
 def fingerprint(order):
-    """Same function in trader-broker/ticket.py: the exact order that was checked."""
+    """Same function in trader-broker/ticket.py: the exact order that was checked,
+    with the plan fields that change its risk (entry, stop, target, max loss, date)."""
     core = {k: order[k] for k in ALPACA_FIELDS if k in order and order[k] is not None}
+    plan = order.get("plan") if isinstance(order.get("plan"), dict) else {}
+    plan_core = {k: plan[k] for k in PLAN_FINGERPRINT_FIELDS if plan.get(k) is not None}
+    if plan_core:
+        core["plan"] = plan_core
     blob = json.dumps(core, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -268,6 +283,48 @@ def _f(x):
         return float(x)
     except (TypeError, ValueError):
         return None
+
+
+def _pos(x):
+    """A finite positive number, or None (rejects bools, NaN, inf, words, zero and below)."""
+    if x is None or isinstance(x, bool):
+        return None
+    v = _f(x)
+    if v is None or not math.isfinite(v) or v <= 0:
+        return None
+    return v
+
+
+def _bad_number(x):
+    """True when a present value is not a finite positive number."""
+    return x is not None and _pos(x) is None
+
+
+DATE_IN_SOURCE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\)\s*$")
+
+
+def plan_date_of(doc):
+    """The plan date trader-budget recorded in an orders file's source,
+    "trader/plan.json (TSLA orb 2026-10-19)", or None."""
+    if not isinstance(doc, dict):
+        return None
+    m = DATE_IN_SOURCE.search(str(doc.get("source") or ""))
+    return m.group(1) if m else None
+
+
+def market_closed(now_et):
+    """A reason when the market is closed right now (market-local time), else None."""
+    d = now_et.date()
+    ok, why = trading_day(d)
+    name = market_config.current()["timezone_name"]
+    stamp = now_et.strftime("%a %Y-%m-%d %H:%M")
+    if not ok:
+        return "the market is closed today (%s, %s %s)" % (why, stamp, name)
+    opening, close = market_config.session(d)
+    if now_et.time() < opening or now_et.time() >= close:
+        return ("the market is closed (%s %s; the session is %s to %s)"
+                % (stamp, name, opening.strftime("%H:%M"), close.strftime("%H:%M")))
+    return None
 
 
 def configured_amount(cfg, key):
@@ -366,9 +423,10 @@ def weekly_entries(state, today):
     """Placed or filled entries in the current market-local ISO week."""
     day = datetime.date.fromisoformat(today)
     start = day - datetime.timedelta(days=day.weekday())
-    return [rec for rec in (state or {}).get("orders", [])
-            if rec.get("status") in ("placed", "filled") and rec_is_entry(rec)
-            and start.isoformat() <= rec_day(rec) <= today]
+    recs = [rec for rec in (state or {}).get("orders", [])
+            if rec.get("status") in ("placed", "filled")] + _approved_tickets(state)
+    return [rec for rec in recs
+            if rec_is_entry(rec) and start.isoformat() <= rec_day(rec) <= today]
 
 
 def money(x):
@@ -427,12 +485,33 @@ def rec_is_entry(rec):
     return str(rec.get("side", "")).lower() == "buy"
 
 
+def _approved_tickets(state):
+    """India: approved tickets with no later decision for the same fingerprint
+    the same day. The tool is ticket-only and the user places them by hand, so an
+    approved ticket is assumed placed (a later "placed" record replaces it)."""
+    if market_config.current()["market"] != "IN":
+        return []
+    recs = (state or {}).get("orders", [])
+    out = []
+    for i, rec in enumerate(recs):
+        if rec.get("status") != "approved":
+            continue
+        fp, day = rec.get("fingerprint"), rec_day(rec)
+        later = any(r.get("fingerprint") == fp and rec_day(r) == day
+                    and r.get("status") in ("placed", "denied", "failed", "declined")
+                    for r in recs[i + 1:]) if fp else False
+        if not later:
+            out.append(rec)
+    return out
+
+
 def placed_today(state, today):
-    """Orders recorded as placed today by trader-broker."""
+    """Orders recorded as placed today by trader-broker (India: approved tickets too)."""
     out = []
     for rec in (state or {}).get("orders", []):
         if rec.get("status") == "placed" and rec_day(rec) == today:
             out.append(rec)
+    out.extend(rec for rec in _approved_tickets(state) if rec_day(rec) == today)
     return out
 
 
@@ -460,11 +539,12 @@ def day_trades(state, today):
 # ---------------------------------------------------------------- the check
 
 def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
-          price_history=None):
+          price_history=None, plan_date=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its New York date is "today"
-    price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh"""
+    price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh
+    plan_date    the orders file's plan date (plan_date_of); an order's own plan.date wins"""
     try:
         profile = market_config.configure(cfg or {})
     except market_config.MarketConfigError as e:
@@ -511,7 +591,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     allowed_nse_symbols = nse_symbols(profile) if profile["market"] == "IN" else None
     industry_by_symbol = (nse_industries(profile)
                           if profile["market"] == "IN" and c["max_sector_exposure_pct"] > 0 else {})
-    prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
+    prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _pos(v)}
     now_utc = now or parse_now(None)
     now_et = to_eastern(now_utc)
     today = today or now_et.date().isoformat()
@@ -570,6 +650,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     weekly_limit = _f(configured_amount(c, "max_weekly_loss_usd")) or 0
     placed_keys = {(str(r.get("symbol", "")).upper(), r.get("side")) for r in done_today}
     win_reasons, win_warns = window_check(now_et, c)
+    closed_now = market_closed(now_et)
     pdt_enabled = bool(c.get("pdt_guard")) and profile["market"] == "US"
     pdt_n, pdt_list = day_trades(state, today) if pdt_enabled else (0, [])
     seen = set()
@@ -617,14 +698,18 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             reasons.append("format: side must be buy or sell, got %r" % o.get("side"))
         if (qty is None) == (notional is None):
             reasons.append("format: give exactly one of qty or notional")
-        for k in PRICE_FIELDS:
+        for k in NUMBER_FIELDS:
             if o.get(k) is not None:
-                v = _f(o.get(k))
-                if v is None or v <= 0:
-                    reasons.append("format: %s must be a positive number, got %r" % (k, o.get(k)))
-                elif not isinstance(o.get(k), str):
+                if _bad_number(o.get(k)):
+                    reasons.append("format: %s must be a finite positive number, got %r" % (k, o.get(k)))
+                elif k in PRICE_FIELDS and not isinstance(o.get(k), str):
                     warns.append("send %s as a string (\"%s\"), the way place_stock_order types it"
                                  % (k, o.get(k)))
+        for k in PLAN_NUMBER_FIELDS:
+            if _bad_number(plan.get(k)):
+                reasons.append("format: plan.%s must be a finite positive number, got %r" % (k, plan.get(k)))
+        if not isinstance(o.get("plan"), (dict, type(None))):
+            reasons.append("format: plan must be an object, got %r" % o.get("plan"))
         if typ not in TYPES:
             reasons.append("format: unknown order type %r" % typ)
         if tif not in TIFS:
@@ -642,7 +727,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if bracket:
             if notional is not None:
                 reasons.append("format: a bracket order needs a whole-share qty, not a notional amount")
-            elif _f(qty) is not None and abs(_f(qty) - round(_f(qty))) > 1e-9:
+            elif _pos(qty) is not None and abs(_pos(qty) - round(_pos(qty))) > 1e-9:
                 reasons.append("format: a bracket order takes whole shares only, got qty %r" % qty)
             if tif not in ("day", "gtc"):
                 reasons.append("format: a bracket order needs time_in_force day or gtc, got %r" % tif)
@@ -667,7 +752,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             reasons.append("asset: %s does not look like a US stock or ETF ticker; "
                            "this pack trades stocks and ETFs only" % sym)
         if profile["market"] == "IN":
-            quantity = _f(qty)
+            quantity = _pos(qty)
             if notional is not None:
                 reasons.append("format: market=IN tickets require qty; notional orders are unsupported")
             elif (quantity is None or not math.isfinite(quantity) or quantity <= 0
@@ -675,13 +760,13 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 reasons.append("format: market=IN ticket qty must be a positive whole number of shares")
 
         # the reference price: what one share costs to get in
-        plan_entry = _f(plan.get("entry"))
+        plan_entry = _pos(plan.get("entry"))
         live = fresh(sym)
         ref, ref_from = None, None
         if typ in ("limit", "stop_limit"):
-            ref, ref_from = _f(o.get("limit_price")), "limit"
+            ref, ref_from = _pos(o.get("limit_price")), "limit"
         elif typ == "stop":
-            ref, ref_from = _f(o.get("stop_price")), "stop price"
+            ref, ref_from = _pos(o.get("stop_price")), "stop price"
         if ref is None:
             cands = [(p, w) for p, w in ((plan_entry, "plan"), (live, "price")) if p]
             if cands:
@@ -695,9 +780,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if plan_entry and live is None and sym in prices and price_times is not None and typ == "market":
             warns.append("the %s price in trader/prices.json is older than %d minutes: not used"
                          % (sym, FRESH_MINUTES))
-        q = _f(qty)
-        if notional is not None and _f(notional):
-            value = _f(notional)
+        q = _pos(qty)
+        if notional is not None and _pos(notional):
+            value = _pos(notional)
         elif q:
             if ref:
                 value = q * ref
@@ -824,9 +909,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         max_loss = risk_ps = stop_risk_ps = gap_buffer_ps = rr = stop = target = None
         if kind == "entry" and side in ("buy", "sell"):
             long = side == "buy"
-            leg_stop, plan_stop = _f(o.get("stop_loss_stop_price")), _f(plan.get("stop"))
+            leg_stop, plan_stop = _pos(o.get("stop_loss_stop_price")), _pos(plan.get("stop"))
             stop = leg_stop if leg_stop else plan_stop
-            target = _f(o.get("take_profit_limit_price")) or _f(plan.get("target"))
+            target = _pos(o.get("take_profit_limit_price")) or _pos(plan.get("target"))
             if leg_stop and plan_stop and abs(leg_stop - plan_stop) > CENT:
                 warns.append("the bracket stop %s differs from the plan's stop %s: the bracket's is the one "
                              "the broker uses" % (_p(leg_stop), _p(plan_stop)))
@@ -843,7 +928,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 if (long and stop >= ref - CENT) or (not long and stop <= ref + CENT):
                     later.append("stop: the stop %s must be %s the entry %s for a %s"
                                  % (_p(stop), "below" if long else "above", _p(ref), side))
-                else:
+                elif q is not None or value is not None:     # no valid size: nothing to measure
                     stop_risk_c = int(round(abs(ref - stop) * 100))
                     stop_risk_ps = stop_risk_c / 100.0
                     atr = _f(plan.get("atr"))
@@ -950,6 +1035,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                          "your limit is %d a day" % (count_today, passed_so_far, cap_n))
         seen.add(key)
 
+        order_plan_date = str(plan.get("date") or plan_date or "")
+        if order_plan_date and order_plan_date != today:
+            later.append("stale: this order comes from a plan for %s and today is %s in %s; make a new "
+                         "plan (trader-exit) and size it again (trader-budget)"
+                         % (order_plan_date, today, market_config.current()["timezone_name"]))
+        if kind == "exit" and closed_now:
+            warns.append("exit, not blocked: %s; nothing fills until the market opens again"
+                         % closed_now)
+
         if kind == "entry":
             reasons.extend(later)
         else:
@@ -1034,7 +1128,7 @@ def _num(x):
 def report(res):
     lines = []
     for w in res["warnings"]:
-        lines.append("WARNING: " + w)
+        lines.append(w if w.upper().startswith("WARNING:") else "WARNING: " + w)
     if res["warnings"]:
         lines.append("")
     for r in res["results"]:
@@ -1073,7 +1167,7 @@ def load_prices(pdoc):
     as_of = parse_utc(pdoc.get("as_of"))
     detail = pdoc.get("detail") or {}
     for s, p in prices.items():
-        if _f(p) is None:
+        if _pos(p) is None:
             continue
         s = str(s).upper()
         out[s] = float(p)
@@ -1113,7 +1207,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         state = read_json(a.state, "broker state", required=False)
         history_path = a.correlation_history or cfg.get("correlation_history_file") or ""
         price_history = load_price_history(history_path)
-        res = check(orders, cfg, portfolio, prices, state, a.today, now, times, price_history)
+        res = check(orders, cfg, portfolio, prices, state, a.today, now, times, price_history,
+                    plan_date_of(doc))
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

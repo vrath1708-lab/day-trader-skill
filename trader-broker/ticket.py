@@ -37,6 +37,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -60,7 +61,15 @@ TIF_WORDS = {"day": "good for today", "gtc": "good until canceled", "opg": "at t
 YES_WORDS = ("yes", "y")
 BATCH_WORDS = {"all", "every", "everything", "rest", "remaining", "them", "both", "batch", "each"}
 DOUBT_WORDS = {"no", "not", "dont", "don't", "wait", "cancel", "stop", "but", "maybe", "later",
-               "hold", "unless", "if"}
+               "hold", "unless", "if", "never", "nope", "nah", "skip", "abort", "instead", "actually",
+               "mind", "except", "rather", "change", "make"}
+# Words a plain yes for this one order may carry ("yes place it", "yes, buy it",
+# "yes $1,250 of AAPL", "yes max loss 46.88"). Anything else is not a plain yes.
+FILLER_WORDS = {"yes", "y", "place", "it", "this", "one", "order", "ticket", "please", "of", "share",
+                "shares", "at", "max", "loss", "target", "entry", "approve", "approved", "generate",
+                "the", "a", "for", "inr", "rs", "usd", "qty", "price"}
+REPLY_PUNCT = set(".,!:;$()-\u20b9'\"")
+PLAN_FINGERPRINT_FIELDS = ("entry", "stop", "target", "max_loss", "qty", "symbol", "date")
 
 
 class TicketError(Exception):
@@ -154,8 +163,13 @@ def rec_day(rec):
 # ---------------------------------------------------------------- the order
 
 def fingerprint(order):
-    """Same function as trader-risk/check.py: identifies the exact order."""
+    """Same function as trader-risk/check.py: identifies the exact order, with the
+    plan fields that change its risk, so editing the plan needs a new risk check."""
     core = {k: order[k] for k in ALPACA_FIELDS if k in order and order[k] is not None}
+    plan = order.get("plan") if isinstance(order.get("plan"), dict) else {}
+    plan_core = {k: plan[k] for k in PLAN_FINGERPRINT_FIELDS if plan.get(k) is not None}
+    if plan_core:
+        core["plan"] = plan_core
     blob = json.dumps(core, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -174,6 +188,14 @@ def _f(x):
         return float(x)
     except (TypeError, ValueError):
         return None
+
+
+def _pos(x):
+    """A finite positive number, or None."""
+    if x is None or isinstance(x, bool):
+        return None
+    v = _f(x)
+    return v if v is not None and math.isfinite(v) and v > 0 else None
 
 
 def tool_input(order):
@@ -201,26 +223,32 @@ def is_bracket(order):
     return oc == "bracket" or (not oc and legs)
 
 
-def max_loss(order):
-    """(dollars, stop) lost if the stop fills exactly at the stop, or (None, stop)."""
-    stop = _f(order.get("stop_loss_stop_price")) or _f((order.get("plan") or {}).get("stop"))
-    q = _f(order.get("qty"))
+def max_loss(order, rv=None):
+    """(money, stop) lost if the stop fills exactly at the stop, or (None, stop).
+
+    With trader-risk's verdict for this exact order (rv), it is the max loss the
+    risk check measured for this qty and entry price, net of estimated costs
+    where they are modelled. Without one, qty x (entry - stop) from the order."""
+    plan = order.get("plan") if isinstance(order.get("plan"), dict) else {}
+    stop = _pos(order.get("stop_loss_stop_price")) or _pos(plan.get("stop"))
+    if rv:
+        loss = rv.get("max_loss_net") if rv.get("max_loss_net") is not None else rv.get("max_loss")
+        if _f(loss) is not None and math.isfinite(_f(loss)):
+            return round(_f(loss), 2), (_pos(rv.get("stop")) or stop)
+    q = _pos(order.get("qty"))
     if not stop or not q:
         return None, stop
-    plan = order.get("plan") or {}
-    if str(order.get("type", "market")) == "limit" and _f(order.get("limit_price")):
-        entry = _f(order["limit_price"])
-    elif _f(plan.get("max_loss")) is not None:
-        return round(_f(plan["max_loss"]), 2), stop
+    if str(order.get("type", "market")) == "limit" and _pos(order.get("limit_price")):
+        entry = _pos(order["limit_price"])
     else:
-        entry = _f(plan.get("entry"))
+        entry = _pos(plan.get("entry"))
     if not entry:
         return None, stop
     risk = abs(entry - stop)
     return round(q * int(round(risk * 100)) / 100.0, 2), stop
 
 
-def plain_parts(order):
+def plain_parts(order, rv=None):
     """The ticket in plain words, one part per line."""
     side = str(order.get("side", "")).upper()
     sym = order.get("symbol", "?")
@@ -236,10 +264,11 @@ def plain_parts(order):
             parts.append(leg)
         if order.get("take_profit_limit_price") is not None:
             parts.append("take-profit %s" % _p(order["take_profit_limit_price"]))
-        loss, stop = max_loss(order)
+        loss, stop = max_loss(order, rv)
         if loss is not None:
-            parts.append("max loss about %s if the stop fills at %s (it can fill worse in a fast market)"
-                         % (_money(loss), _p(stop)))
+            costs = " with estimated costs" if rv and rv.get("max_loss_net") is not None else ""
+            parts.append("max loss about %s%s if the stop fills at %s (it can fill worse in a fast market)"
+                         % (_money(loss), costs, _p(stop)))
         return parts
     if order.get("notional") is not None:
         what = "%s of %s" % (_money(order["notional"]), sym)
@@ -257,28 +286,40 @@ def plain_parts(order):
     return ["%s %s, %s, %s" % (side, what, how, tif)]
 
 
-def plain(order):
+def plain(order, rv=None):
     """BUY $1,250 of AAPL, market order, good for today
     BUY 8 TSLA, market, good for today / stop-loss 358.32 / take-profit 370.04 / max loss about $46.88 ..."""
-    return " / ".join(plain_parts(order))
+    return " / ".join(plain_parts(order, rv))
 
 
-def amount_numbers(order):
+def amount_numbers(order, rv=None):
+    """Numbers a yes may name: this order's own qty, amount and prices, its plan's
+    entry, stop and target, and its max loss."""
     nums = []
-    for k in ("notional", "qty", "limit_price", "stop_loss_stop_price", "take_profit_limit_price",
-              "stop_loss_limit_price"):
-        if order.get(k) is not None:
-            v = _f(order[k])
-            if v is not None:
-                nums.append(v)
-    loss, _ = max_loss(order)
-    if loss is not None:
-        nums.append(loss)
+    for k in ("notional", "qty", "limit_price", "stop_price", "stop_loss_stop_price",
+              "take_profit_limit_price", "stop_loss_limit_price"):
+        v = _pos(order.get(k))
+        if v is not None:
+            nums.append(v)
+    plan = order.get("plan") if isinstance(order.get("plan"), dict) else {}
+    for k in ("entry", "stop", "target"):
+        v = _pos(plan.get(k))
+        if v is not None:
+            nums.append(v)
+    for r in (None, rv) if rv else (None,):
+        loss, _ = max_loss(order, r)
+        if loss is not None:
+            nums.append(loss)
     return nums
 
 
-def parse_yes(reply, order, batch_symbols=()):
-    """Is this reply an explicit yes for THIS one order? Returns (ok, why)."""
+def parse_yes(reply, order, batch_symbols=(), rv=None):
+    """Is this reply an explicit yes for THIS one order? Returns (ok, why).
+
+    Only a bare yes counts, optionally naming this order's own side, symbol, qty,
+    prices or max loss ("yes", "yes place it", "yes 8 TSLA", "yes 358.32"). Any
+    other word, another symbol, the other side, a negation or a condition is not
+    a yes: ask again for a plain "yes"."""
     raw = (reply or "").strip()
     if not raw:
         return False, "the reply is empty"
@@ -290,20 +331,34 @@ def parse_yes(reply, order, batch_symbols=()):
     if BATCH_WORDS & set(words):
         return False, "a yes covers one order at a time, not a batch"
     if DOUBT_WORDS & set(words[1:]):
-        return False, "the reply has a condition or a doubt in it; ask again"
+        return False, "the reply has a condition or a doubt in it; ask for a plain \"yes\""
     sym = str(order.get("symbol", "")).upper()
-    tokens = set(re.findall(r"[A-Z][A-Z.\-]{0,6}", raw.upper()))
-    others = {s.upper() for s in batch_symbols} - {sym}
-    named = tokens & others
-    if named:
-        return False, "the reply names %s, but this order is for %s" % (", ".join(sorted(named)), sym)
-    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", raw)]
-    if nums:
-        want = amount_numbers(order)
-        if not any(abs(n - w) < 0.005 for n in nums for w in want):
-            return False, "the reply says %s, but this order is %s" % (
-                ", ".join(_str_num(n) for n in nums), plain(order))
-    return True, "explicit yes for %s" % plain(order)
+    suffix = market_config.current().get("symbol_suffix", "") or ""
+    own = {sym, sym[:-len(suffix)] if suffix and sym.endswith(suffix) else sym}
+    side = str(order.get("side", "")).lower()
+    others = {str(s).upper() for s in batch_symbols} - own
+    tokens = re.findall(r"\d[\d,]*(?:\.\d+)?|[A-Za-z][A-Za-z0-9.'\-]*|\S", raw)
+    want = amount_numbers(order, rv)
+    for tok in tokens:
+        if tok in REPLY_PUNCT:
+            continue
+        if tok[0].isdigit():
+            n = _f(tok.replace(",", ""))
+            if n is None or not any(abs(n - w) < 0.005 for w in want):
+                return False, "the reply says %s, but this order is %s" % (tok, plain(order, rv))
+            continue
+        word = tok.rstrip(".-'").lower()
+        if word in ("buy", "sell"):
+            if word != side:
+                return False, "the reply says %s, but this order is a %s" % (word, side or "?")
+            continue
+        if word.upper() in own or word in FILLER_WORDS:
+            continue
+        if word.upper() in others or (tok.rstrip(".-'").isupper() and tok.rstrip(".-'").isalpha()):
+            return False, "the reply names %s, but this order is for %s" % (tok.rstrip(".-'").upper(), sym)
+        return False, ("the reply has words beyond a plain yes for this order (%r); ask for a plain \"yes\""
+                       % tok)
+    return True, "explicit yes for %s" % plain(order, rv)
 
 
 # ---------------------------------------------------------------- state
@@ -386,18 +441,28 @@ def india_order_ticket(order):
 
 # ---------------------------------------------------------------- rendering
 
+def india_ticket_allowed(ready, label):
+    """A manual NSE ticket is shown only for an order that passed trader-risk and
+    is waiting for the yes, or that the user already approved today."""
+    return bool(ready) or str(label).startswith("APPROVED")
+
+
 def render(order, idx, total, cfg, risk, state, today):
     ready, label, rv = status_of(order, risk, state, today, cfg)
     broker = str(cfg.get("broker", "alpaca")).lower()
     if market_config.current()["market"] == "IN":
         lines = ["INDIA TICKET %d of %d, ticket-only adapter (no order transmission)" % (idx, total)]
-        for part in plain_parts(order):
+        for part in plain_parts(order, rv):
             lines.append("  " + part)
         if order.get("why"):
             lines.append("  why: " + order["why"])
         lines.append("  " + label)
         for w in (rv or {}).get("warnings", []):
             lines.append("  note: " + w)
+        if not india_ticket_allowed(ready, label):
+            lines.append("  No manual ticket: this order is not cleared. Fix it, run trader-risk again,")
+            lines.append("  then show it again.")
+            return "\n".join(lines), ready
         lines.append("  Manual NSE ticket:")
         for line in json.dumps(india_order_ticket(order), indent=2).splitlines():
             lines.append("    " + line)
@@ -409,7 +474,7 @@ def render(order, idx, total, cfg, risk, state, today):
     paper = cfg.get("paper", True)
     acct = "PAPER account" if paper else "LIVE CONFIG BLOCKED"
     lines = ["ORDER %d of %d, %s, %s" % (idx, total, acct, "Interactive Brokers" if broker == "ibkr" else "Alpaca")]
-    for part in plain_parts(order):
+    for part in plain_parts(order, rv):
         lines.append("  " + part)
     if order.get("why"):
         lines.append("  why: " + order["why"])
@@ -435,13 +500,14 @@ def render(order, idx, total, cfg, risk, state, today):
 
 def ticket_json(order, idx, cfg, risk, state, today):
     ready, label, rv = status_of(order, risk, state, today, cfg)
-    loss, stop = max_loss(order)
+    loss, stop = max_loss(order, rv)
     if market_config.current()["market"] == "IN":
         return {"index": idx, "ready": ready, "status": label, "ticket_only": True,
-                "live_submission": False, "broker": cfg.get("broker", "ticket_only"),
-                "ticket": india_order_ticket(order), "why": order.get("why", ""),
+                "live_submission": False, "broker": market_config.current().get("broker", "ticket_only"),
+                "ticket": india_order_ticket(order) if india_ticket_allowed(ready, label) else None,
+                "why": order.get("why", ""),
                 "bracket": is_bracket(order), "max_loss": loss, "stop": stop}
-    return {"index": idx, "ready": ready, "status": label, "plain": plain(order),
+    return {"index": idx, "ready": ready, "status": label, "plain": plain(order, rv),
             "fingerprint": fingerprint(order), "paper": bool(cfg.get("paper", True)),
             "broker": cfg.get("broker", "alpaca"), "tool": "place_stock_order",
             "tool_input": tool_input(order), "why": order.get("why", ""),
@@ -559,23 +625,31 @@ def cmd_show(a):
 def cmd_approve(a):
     orders, cfg, risk, state, today, now = _load(a)
     order = _pick(orders, a.index)
+    fp = fingerprint(order)
+    if any(r.get("fingerprint") == fp and rec_day(r) == today and r.get("status") in ("approved", "placed")
+           for r in state.get("orders", [])):
+        raise TicketError("order %d is not ready: APPROVED already today for this exact order; "
+                          "one yes per order a day" % a.index)
     ready, label, rv = status_of(order, risk, state, today, cfg)
     if not ready:
         raise TicketError("order %d is not ready: %s" % (a.index, label))
-    ok, why = parse_yes(a.reply, order, [o.get("symbol", "") for o in orders])
+    ok, why = parse_yes(a.reply, order, [o.get("symbol", "") for o in orders], rv)
     if not ok:
         print("Not recorded: %s. Ask the user again with the ticket for order %d." % (why, a.index))
         return 1
-    loss, stop = max_loss(order)
-    rec = {"at": ny_iso(now), "date": today, "index": a.index, "fingerprint": fingerprint(order),
+    loss, stop = max_loss(order, rv)
+    india = market_config.current()["market"] == "IN"
+    rec = {"at": ny_iso(now), "date": today, "index": a.index, "fingerprint": fp,
            "symbol": str(order.get("symbol", "")).upper(), "side": order.get("side"),
            "qty": order.get("qty"), "kind": kind_of(order, rv), "max_loss": loss, "stop": stop,
-           "plain": plain(order), "status": "approved", "reply": a.reply,
-           "paper": bool(cfg.get("paper", True)), "broker": cfg.get("broker", "alpaca")}
+           "plain": plain(order, rv), "status": "approved", "reply": a.reply,
+           "paper": bool(cfg.get("paper", True)),
+           "broker": (market_config.current().get("broker", "ticket_only") if india
+                      else cfg.get("broker", "alpaca"))}
     rec.update(trade_setup.from_plan(order.get("plan")))
     state.setdefault("orders", []).append(rec)
     write_json(a.state, state)
-    print("Recorded your yes for order %d: %s." % (a.index, plain(order)))
+    print("Recorded your yes for order %d: %s." % (a.index, plain(order, rv)))
     if market_config.current()["market"] == "IN":
         print("Approval is for ticket generation only. No order has been sent.")
         print(json.dumps(india_order_ticket(order), indent=2))
@@ -668,7 +742,7 @@ def cmd_flatten(a):
                               "%s) and pass --qty if you do hold some" % (sym, a.portfolio, sym))
     plan = read_json(a.plan, "plan", required=False) or {}
     flat_by = (plan.get("flat_by") if str(plan.get("symbol", "")).upper() == sym else None) \
-        or cfg.get("flat_by") or market_config.current()["flat_by"]
+        or market_config.current()["flat_by"]
     order = {"symbol": sym, "side": "sell", "qty": _str_num(qty), "type": "market", "time_in_force": "day",
              "why": "flat by %s %s: closes the %s day trade before the close (qty from %s)"
              % (flat_by, market_config.current()["timezone_name"], sym, source)}

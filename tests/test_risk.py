@@ -110,7 +110,15 @@ class TheReel(unittest.TestCase):
     def test_fingerprint_is_shared_with_the_broker(self):
         o = tsla()
         self.assertEqual(check.fingerprint(o), ticket.fingerprint(o))
-        self.assertEqual(check.fingerprint(dict(o, why="anything", plan={})), check.fingerprint(o))
+        self.assertEqual(check.fingerprint(dict(o, why="anything")), check.fingerprint(o))
+        self.assertEqual(check.fingerprint(dict(o, plan=dict(o["plan"], setup="other", entry_time="x"))),
+                         check.fingerprint(o))
+        for k, v in (("stop", 350.0), ("max_loss", 99.0), ("entry", 360.0), ("target", 380.0),
+                     ("date", "2026-10-18")):
+            edited = dict(o, plan=dict(o["plan"], **{k: v}))
+            self.assertNotEqual(check.fingerprint(edited), check.fingerprint(o), k)
+            self.assertEqual(check.fingerprint(edited), ticket.fingerprint(edited), k)
+        self.assertEqual(check.PLAN_FINGERPRINT_FIELDS, ticket.PLAN_FINGERPRINT_FIELDS)
         self.assertNotEqual(check.fingerprint(dict(o, qty="9")), check.fingerprint(o))
         self.assertNotEqual(check.fingerprint(dict(o, stop_loss_stop_price="358.00")), check.fingerprint(o))
         self.assertEqual(check.ALPACA_FIELDS, ticket.ALPACA_FIELDS)
@@ -689,6 +697,103 @@ class IndianLossIncludesCosts(unittest.TestCase):
         self.assertIn("estimated round-trip costs", reasons(res))
         row = res["orders"][0] if "orders" in res else res["results"][0]
         self.assertGreater(row["max_loss_net"], row["max_loss"])
+
+class QaRegressions(unittest.TestCase):
+    """Verified QA bugs: each test failed before its fix."""
+    INDIA = dict(market="IN", budget=10000, max_position_pct=100, cash_buffer_pct=0, min_reward_risk=0,
+                 max_loss_per_trade_inr=200, max_daily_loss_inr=1000, max_order_inr=10000,
+                 min_order_inr=1, max_trades_per_day=3)
+
+    def india(self, orders, state=None, **over):
+        c = cfg(**dict(self.INDIA, **over))
+        old = market_config.current()
+        try:
+            market_config.configure(c)
+            return check.check(orders, c, state=state, now=at(NOW))
+        finally:
+            market_config.configure(old)
+
+    def test_nan_inf_bool_and_words_are_not_numbers(self):
+        for bad in ("NaN", "nan", "inf", "-inf", "Infinity", True, "abc", "0", "-5"):
+            order = {"symbol": "AAPL", "side": "buy", "qty": bad, "type": "market", "time_in_force": "day"}
+            res = check.check([order], v1(), prices=PRICES, now=at(NOW))
+            self.assertEqual(verdicts(res), ["BLOCK"], bad)
+            self.assertIn("qty must be a finite positive number", reasons(res), bad)
+            self.assertNotIn("nan", " ".join(res["results"][0]["info"]).lower(), bad)
+        res = check.check([dict(buy("AAPL", 100), notional="inf")], v1(), prices=PRICES, now=at(NOW))
+        self.assertIn("notional must be a finite positive number", reasons(res))
+
+    def test_nan_stop_target_and_bracket_qty_give_a_reason_not_a_traceback(self):
+        for over in ({"stop_loss_stop_price": "NaN"}, {"take_profit_limit_price": "nan"}, {"qty": "NaN"},
+                     {"plan": {"entry": 364.18, "stop": "NaN", "target": 370.04}},
+                     {"plan": {"entry": "inf", "stop": 358.32, "target": 370.04}},
+                     {"plan": {"entry": 364.18, "stop": 358.32, "target": float("nan")}}):
+            res = check.check([tsla(**over)], cfg(), now=at(NOW))
+            self.assertEqual(verdicts(res), ["BLOCK"], over)
+            self.assertIn("must be a finite positive number", reasons(res), over)
+
+    def test_a_plan_from_another_day_is_blocked(self):
+        res = check.check([tsla()], cfg(), now=at(NOW), plan_date="2026-10-16")
+        self.assertEqual(verdicts(res), ["BLOCK"])
+        self.assertIn("stale: this order comes from a plan for 2026-10-16", reasons(res))
+        old_plan = tsla(plan=dict(tsla()["plan"], date="2026-10-16"))
+        self.assertIn("stale:", reasons(check.check([old_plan], cfg(), now=at(NOW))))
+        self.assertEqual(verdicts(check.check([tsla()], cfg(), now=at(NOW), plan_date=TODAY)), ["PASS"])
+        self.assertEqual(check.plan_date_of({"source": "trader/plan.json (ETERNAL orb 2026-12-16)"}),
+                         "2026-12-16")
+        with tempfile.TemporaryDirectory() as d:
+            with open(TSLA_PATH) as fh:
+                doc = json.load(fh)
+            doc["source"] = "trader/plan.json (TSLA orb 2026-10-16)"
+            orders = os.path.join(d, "orders.json")
+            with open(orders, "w") as fh:
+                json.dump(doc, fh)
+            none = os.path.join(d, "none")
+            with redirect_stdout(io.StringIO()) as out:
+                code = check.main(["--orders", orders, "--config", CFG_PATH, "--portfolio", none,
+                                   "--prices", none, "--state", none, "--now", NOW, "--no-write"])
+            self.assertEqual(code, 1)
+            self.assertIn("stale: this order comes from a plan for 2026-10-16", out.getvalue())
+
+    def test_an_exit_after_the_close_passes_with_a_warning(self):
+        res = check.check([Exits.SELL], cfg(), portfolio=Exits.PF, now=at("2026-10-19 16:30"))
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertIn("exit, not blocked: the market is closed", warnings(res))
+        res = check.check([Exits.SELL], cfg(), portfolio=Exits.PF, now=at("2026-10-17 12:00"))
+        self.assertIn("the market is closed today", warnings(res))
+        res = check.check([Exits.SELL], cfg(), portfolio=Exits.PF, now=at(NOW))
+        self.assertNotIn("market is closed", warnings(res))
+
+    def test_india_approved_tickets_count_toward_the_daily_limits(self):
+        def approved(qty, fp, status="approved"):
+            return {"symbol": "INFY", "side": "buy", "status": status, "date": TODAY, "kind": "entry",
+                    "fingerprint": fp, "max_loss": 50.0, "qty": str(qty)}
+        state = {"orders": [approved(9, "a"), approved(8, "b")]}
+        res = self.india([bracket("TCS", 1, 1000, 990, 1020)], state)
+        self.assertEqual((res["today"]["entries_placed"], res["today"]["loss_at_risk"]), (2, 100.0))
+        self.assertIn("today before this: 2 of 3 trades, INR 100", " ".join(res["results"][0]["info"]))
+        state["orders"].append(approved(7, "c"))
+        res = self.india([bracket("TCS", 1, 1000, 990, 1020)], state)
+        self.assertIn("trades: 3 entries placed today", reasons(res))
+        # the same symbol and side again is a duplicate
+        res = self.india([bracket("INFY", 6, 1000, 990, 1020)], {"orders": [approved(9, "a")]})
+        self.assertIn("duplicate: a buy INFY was already placed today", reasons(res))
+        # an approval then a placed record counts once; denied or failed afterwards does not count
+        once = {"orders": [approved(9, "a"), approved(9, "a", "placed"), approved(8, "b"),
+                           approved(8, "b", "denied")]}
+        self.assertEqual(self.india([bracket("TCS", 1, 1000, 990, 1020)], once)["today"]["entries_placed"], 1)
+        # US: an approved order is not placed until the result says so
+        us = check.check([tsla()], cfg(), state={"orders": [placed("AMD", status="approved")]}, now=at(NOW))
+        self.assertEqual(us["today"]["entries_placed"], 0)
+
+    def test_the_warning_label_is_not_doubled(self):
+        res = check.check([tsla()], cfg(), now=at(NOW))
+        res["warnings"] = ["WARNING: the verified NSE holiday calendar ends on 31 Dec 2026.", "plain note"]
+        text = check.report(res)
+        self.assertNotIn("WARNING: WARNING:", text)
+        self.assertIn("WARNING: the verified NSE holiday calendar", text)
+        self.assertIn("WARNING: plain note", text)
+
 
 if __name__ == "__main__":
     unittest.main()

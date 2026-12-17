@@ -53,6 +53,8 @@ short. An **exit** only reduces what you already hold. Getting out must
 always be possible, so an exit is checked for format, asset and short sales
 only. Every other rule (day limits, entry window, loss, reward:risk, blocked
 list, size, duplicates) turns into a warning for an exit, never a BLOCK.
+An exit checked while the market is closed passes with a warning that nothing
+fills until the market opens again.
 
 ## The checks
 
@@ -71,7 +73,7 @@ unsupported profile field is an explicit configuration error.
 
 | check | blocks when |
 | --- | --- |
-| format | no symbol, side not buy or sell, both or neither of qty and notional, a notional order that is not market + day (Alpaca's rule), a limit order with no limit price; a bracket that is not whole shares, not `day` or `gtc`, or misses its stop-loss or take-profit |
+| format | no symbol, side not buy or sell, both or neither of qty and notional, a qty, notional, price, stop, take-profit, limit or plan entry / stop / target / max loss that is not a finite positive number (NaN, infinity, true / false, words and zero are refused), a notional order that is not market + day (Alpaca's rule), a limit order with no limit price; a bracket that is not whole shares, not `day` or `gtc`, or misses its stop-loss or take-profit |
 | asset | an option symbol while `allow_options` is false; crypto, an invalid US ticker, or an India ticker absent from the configured NSE universe |
 | short | a sell of more than you hold (`allow_short` false) |
 | blocked | (entries) the ticker is on the `blocked` list |
@@ -89,6 +91,7 @@ unsupported profile field is an explicit configuration error.
 | sector exposure | (entries, when enabled) sector exposure exceeds `max_sector_exposure_pct`; missing sector labels block checking rather than assuming diversification |
 | correlation | (entries, when enabled) correlation with an existing position is at or above `max_correlation`; requires sufficient shared daily closes |
 | ATR/gap risk | (entries, when enabled) `plan.atr` is missing/invalid or per-share stop risk plus configured gap allowance exceeds a loss limit |
+| stale | (entries) the order's plan date (`plan.date`, else the date in the orders file's `source`) is not today in the market timezone; for an exit it is a warning |
 | trades | (entries) `max_trades_per_day` entries already placed today |
 | window | (entries) before `no_entries_before` or after `no_entries_after`, or the market is closed |
 | pdt | (US entries only, with `pdt_guard` true) 3 day trades already in the last 5 business days; ignored for `market=IN` |
@@ -105,6 +108,13 @@ How the numbers work:
   used, and it says so.
 - **Daily loss** counts the full max loss of every entry placed today, win or
   lose, as trader-broker logged it. Three full-size trades use up a $150 day.
+  With `market=IN` the tool is ticket-only and you place tickets by hand, so
+  an approved ticket counts as placed for trades per day, daily loss,
+  duplicates and weekly risk (unless a later `denied` or `failed` result for
+  that ticket says otherwise).
+- **The fingerprint** covers the order's broker fields and the plan fields
+  that change its risk (entry, stop, target, max loss, qty, symbol, date). Any
+  edit after a PASS needs a new check before trader-broker shows it as ready.
 - **Optional portfolio controls** are in `trader/config.json` (defaults are
   disabled, except gross exposure is capped at 100%). Weekly risk totals
   recorded entry stop-risk, not realized P&L. Drawdown requires the user to

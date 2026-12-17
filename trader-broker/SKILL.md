@@ -73,6 +73,13 @@ That yes approves ticket generation only, not a trade. Stop and target are
 reference values in the ticket; this stub does not submit protective orders.
 The user must review any manual entry themselves.
 
+A BLOCKED or NOT READY India order shows its reasons and no manual ticket.
+An approved ticket is logged with broker `ticket_only` and is counted by
+trader-risk as placed (trades per day, daily loss, duplicates), because the
+user places it by hand. One yes per order a day: a second approval of the same
+order is refused. `flatten` uses the India profile's flat-by time, before the
+15:30 close.
+
 Use the bare NSE symbol (for example `INFY`, not the Yahoo symbol `INFY.NS`).
 India orders require a whole-share `qty`; notional orders are blocked.
 
@@ -182,6 +189,11 @@ connector and stop at the dry-run ticket. Set `"broker": "ibkr"` in
    If it prints "Not recorded", the reply was not an explicit yes for this
    order (for example "sure", "yes to all", or a yes that names a different
    stock or amount). Ask again. Never turn a reply into a yes yourself.
+   What counts: a bare "yes" (or "y"), optionally naming only this order's
+   own side, symbol, qty, prices or max loss ("yes", "yes place it",
+   "yes buy 8 TSLA", "yes 364.18"). Any other word, another symbol, the other
+   side, a negation or a condition ("yes INFY", "yes sell" on a buy,
+   "yes never mind", "yes - abort") is refused: ask for a plain "yes".
 4. With `market=US`, `"paper": true`, and a connector visibly confirmed to be
    on its paper account, only after "Recorded your yes", call the approved
    broker tool with exactly the JSON the ticket printed. Claude's card
@@ -192,7 +204,9 @@ connector and stop at the dry-run ticket. Set `"broker": "ibkr"` in
    --broker-id <id> --filled-qty Q --filled-price P` (the fill from the
    response or `get_open_position`), or `--status denied`, or `--status failed`
    with `--note`. A failed order is not retried without a new check and a new yes.
-   The log keeps the entry's max loss for trader-risk's daily limit.
+   The log keeps the entry's max loss for trader-risk's daily limit: the
+   net max loss trader-risk measured for this qty and entry price (with
+   estimated costs where modelled), not the plan's figure.
 
 ## Steps: while it is open, and out by the close
 

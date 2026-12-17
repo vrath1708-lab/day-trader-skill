@@ -79,7 +79,9 @@ class TicketShape(unittest.TestCase):
 
     def test_the_bracket_call_leaves_out_why_and_plan(self):
         self.assertEqual(ticket.tool_input(tsla()), TSLA_CALL)
-        self.assertEqual(ticket.fingerprint(tsla()), ticket.fingerprint(TSLA_CALL))
+        # the plan is never sent, but it is part of the fingerprint: editing it needs a new risk check
+        self.assertNotEqual(ticket.fingerprint(tsla()), ticket.fingerprint(TSLA_CALL))
+        self.assertEqual(ticket.fingerprint(dict(tsla(), why="other")), ticket.fingerprint(tsla()))
 
     def test_plain_english(self):
         self.assertEqual(ticket.plain(AAPL), "BUY $1,250 of AAPL, market order, good for today")
@@ -356,6 +358,112 @@ class Flow(unittest.TestCase):
                             "--portfolio", self.pf, "--config", self.cfg, "--state", self.state])
         self.assertEqual(code, 1)
         self.assertNotIn("Traceback", err)
+
+
+class QaRegressions(unittest.TestCase):
+    """Verified QA bugs: each test failed before its fix."""
+    setUp, tearDown, args, run_risk, state_doc = (Flow.setUp, Flow.tearDown, Flow.args, Flow.run_risk,
+                                                  Flow.state_doc)
+
+    def india(self, order, **over):
+        with open(self.cfg) as fh:
+            config = json.load(fh)
+        config.update({"market": "IN", "broker": "alpaca", "flat_by": "15:55", "budget": 10000,
+                       "cash_buffer_pct": 0, "max_position_pct": 100, "max_open_positions": 3,
+                       "max_order_inr": 10000, "min_order_inr": 1, "max_loss_per_trade_inr": 100,
+                       "max_daily_loss_inr": 150, "min_reward_risk": 0})
+        config.update(over)
+        with open(self.cfg, "w") as fh:
+            json.dump(config, fh)
+        with open(self.orders, "w") as fh:
+            json.dump({"orders": [order]}, fh)
+        self.old = market_config.current()
+        self.addCleanup(market_config.configure, self.old)
+
+    INFY = {"symbol": "INFY", "side": "buy", "qty": "5", "type": "market", "time_in_force": "day",
+            "order_class": "bracket", "take_profit_limit_price": "1020", "stop_loss_stop_price": "990",
+            "plan": {"entry": 1000, "stop": 990, "target": 1020, "max_loss": 1.0}}
+
+    def test_nan_qty_is_never_ready(self):
+        with open(self.orders, "w") as fh:
+            json.dump({"orders": [dict(AAPL, notional=None, qty="NaN")]}, fh)
+        self.assertEqual(self.run_risk(), 1)
+        code, text, _ = run(self.args("show", "--index", "1"))
+        self.assertEqual(code, 1)
+        self.assertIn("BLOCKED by trader-risk: format: qty must be a finite positive number", text)
+        self.assertNotIn("READY:", text)
+
+    def test_editing_the_plan_after_a_pass_needs_a_new_check(self):
+        self.assertEqual(self.run_risk(), 0)
+        for key, value in (("stop", 300.0), ("max_loss", 5.0)):
+            with open(ORDERS_PATH) as fh:
+                doc = json.load(fh)
+            doc["orders"][0]["plan"][key] = value
+            with open(self.orders, "w") as fh:
+                json.dump(doc, fh)
+            code, text, _ = run(self.args("show", "--index", "1"))
+            self.assertEqual(code, 1, key)
+            self.assertIn("was not in the last risk check", text, key)
+
+    def test_the_logged_max_loss_is_the_risk_checks_net_loss(self):
+        self.india(self.INFY)
+        self.assertEqual(self.run_risk(), 0)
+        with open(self.risk) as fh:
+            rv = json.load(fh)["results"][0]
+        self.assertIsNotNone(rv["max_loss_net"])
+        code, out, err = run(self.args("show", "--index", "1", "--json"))
+        self.assertEqual(json.loads(out)["max_loss"], rv["max_loss_net"])
+        code, out, err = run(self.args("approve", "--index", "1", "--reply", "yes"))
+        self.assertEqual(code, 0, err)
+        rec = self.state_doc()["orders"][0]
+        self.assertEqual(rec["max_loss"], rv["max_loss_net"])      # not the plan's 1.0
+        self.assertNotEqual(rec["max_loss"], 1.0)
+        self.assertEqual(rec["broker"], "ticket_only")
+        # trader-risk now counts the approved ticket toward today's limits
+        with open(self.cfg) as fh:
+            config = json.load(fh)
+        res = check.check([dict(self.INFY, symbol="TCS")], config, state=self.state_doc(),
+                          now=check.parse_now(NOW))
+        self.assertEqual(res["today"]["entries_placed"], 1)
+
+    def test_a_second_yes_for_the_same_order_is_refused(self):
+        self.india(self.INFY)
+        self.run_risk()
+        self.assertEqual(run(self.args("approve", "--index", "1", "--reply", "yes"))[0], 0)
+        code, _, err = run(self.args("approve", "--index", "1", "--reply", "yes"))
+        self.assertEqual(code, 1)
+        self.assertIn("APPROVED already today", err)
+        self.assertEqual(len(self.state_doc()["orders"]), 1)
+
+    def test_only_a_plain_yes_for_this_order_counts(self):
+        o = tsla()
+        for r in ("yes INFY", "yes buy AAPL instead", "yes never mind", "yes nope", "yes, actually skip it",
+                  "yes - abort", "yes sell", "yes please wait", "yes go short", "yes 364.18 9"):
+            self.assertFalse(ticket.parse_yes(r, o, ["TSLA"])[0], r)
+        for r in ("yes", "yes 364.18", "yes buy 8 TSLA", "Yes, place it.", "yes $46.88 max loss"):
+            self.assertTrue(ticket.parse_yes(r, o, ["TSLA"])[0], r)
+
+    def test_india_flatten_uses_the_india_flat_by(self):
+        self.india(self.INFY)
+        code, text, err = run(["flatten", "--symbol", "INFY", "--qty", "5", "--orders", self.orders,
+                               "--portfolio", self.none, "--plan", self.none, "--config", self.cfg,
+                               "--now", "2026-10-19 14:00"])
+        self.assertEqual(code, 0, err)
+        flat_by = market_config.current()["flat_by"]
+        self.assertLess(flat_by, "15:30")
+        self.assertIn("flat by %s India Standard Time" % flat_by, text)
+        self.assertNotIn("15:55", text)
+
+    def test_a_blocked_india_order_shows_no_manual_ticket(self):
+        self.india(dict(self.INFY, qty="50"))
+        self.assertEqual(self.run_risk(), 1)
+        code, text, _ = run(self.args("show", "--index", "1"))
+        self.assertEqual(code, 1)
+        self.assertIn("BLOCKED by trader-risk", text)
+        self.assertNotIn("Manual NSE ticket", text)
+        self.assertNotIn('"product_type"', text)
+        code, out, _ = run(self.args("show", "--index", "1", "--json"))
+        self.assertIsNone(json.loads(out)["ticket"])
 
 
 if __name__ == "__main__":
