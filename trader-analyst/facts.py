@@ -504,7 +504,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps({"available": False, "market": "IN", "message": message}, indent=2))
         else:
             print("facts: " + message)
-        return 0
+        return 2          # unavailable: an error code, never the success code 0
+    if args.quarters < 1:
+        print("facts: --quarters wants a whole number of at least 1 (got %d)" % args.quarters, file=sys.stderr)
+        return 2
     if not args.tickers and not args.cik:
         ap.print_help()
         return 2

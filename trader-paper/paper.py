@@ -374,6 +374,7 @@ def update_bar(symbol, open_price, high, low, close, profile, now, project_root=
         elif target_hit:
             exit_price, reason = position["target"], "target"
         if exit_price is not None:
+            position["last_bar_at"] = now
             closed = _finish_position(state, position, exit_price, reason, now, profile)
             results.append({"status": "closed", "trade_id": closed["trade_id"], "symbol": symbol,
                             "exit": exit_price, "reason": reason, "gross_pnl": closed["gross_pnl"],
@@ -429,7 +430,10 @@ def replay_bars(symbol, csv_path, profile, flat_by=None, project_root=None):
 
     time is when the bar CLOSED, market-local ISO (2026-12-16T09:40). Bars at or before the
     entry are skipped. With flat_by (HH:MM), a position still open on the first bar that closes
-    at or after that time is closed at that bar's close. No network: the file is the only data.
+    at or after that time is closed at that bar's close. Flat-by compares date and time: if the
+    file has no bar at or after flat_by on the position's day and the next bar is on a later date,
+    replay stops with an error before that bar (the position stays open, nothing is assumed about
+    the price at flat-by). No network: the file is the only data.
     """
     path, state = _read_state(profile, project_root)
     symbol = _symbol(symbol, profile)
@@ -452,6 +456,7 @@ def replay_bars(symbol, csv_path, profile, flat_by=None, project_root=None):
     if not rows or not need.issubset({(k or "").strip().lower() for k in rows[0]}):
         raise PaperError("%s needs a header row with time,open,high,low,close" % csv_path)
     processed, last = 0, None
+    day = _timestamp(position.get("last_bar_at") or position["opened_at"], "last bar time").date()
     for raw in rows:
         row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
         try:
@@ -465,10 +470,17 @@ def replay_bars(symbol, csv_path, profile, flat_by=None, project_root=None):
         if last is not None and when <= last:
             raise PaperError("bar times must increase: %s after %s" % (when.isoformat(), last.isoformat()))
         stamp = when.replace(microsecond=0).isoformat()
+        if cutoff and when.date() > day:
+            raise PaperError(
+                "%s has no bar at or after the flat-by %s on %s; the next bar is %s, a later day. "
+                "Stopped before it (%d bar%s processed): the %s position is still open and was not closed "
+                "at any assumed price. Record the exit with `paper.py close` at the price you would have got"
+                % (csv_path, flat_by, day.isoformat(), stamp, processed, "" if processed == 1 else "s", symbol))
         result = update_bar(symbol, row["open"], row["high"], row["low"], row["close"], profile, stamp,
                             project_root)
         processed += 1
         last = when
+        day = when.date()
         item = result["results"][0]
         if item["status"] == "closed":
             return dict(result, bars_processed=processed)

@@ -1,3 +1,4 @@
+import datetime
 import io
 import json
 import os
@@ -378,6 +379,40 @@ class EmptyAndIndia(_Temp):
         trades, notes = journal.paper_trades(self.paper_path, india)
         self.assertEqual(trades, [])
         self.assertIn("skipped", notes[0])
+
+
+class PartialExits(unittest.TestCase):
+    """One buy closed by two sells is one trade, not a win and a loss."""
+
+    def setUp(self):
+        self.saved = market_config.current()
+        self.root = tempfile.mkdtemp()
+        self.path = os.path.join(self.root, "broker.json")
+        fill = lambda side, qty, price, at: {"status": "filled", "symbol": "KO", "side": side, "qty": qty,  # noqa
+                                             "price": price, "at": at, "date": at[:10]}
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump({"orders": [fill("buy", 10, 100.0, "2026-10-20T10:00:00"),
+                                  fill("sell", 5, 110.0, "2026-10-20T11:00:00"),
+                                  fill("sell", 5, 95.0, "2026-10-20T12:00:00")]}, fh)
+
+    def tearDown(self):
+        market_config.configure(self.saved)
+        shutil.rmtree(self.root)
+
+    def test_two_sells_of_one_buy_are_one_trade(self):
+        trades, _ = journal.broker_trades(self.path)
+        self.assertEqual(len(trades), 1)
+        t = trades[0]
+        self.assertEqual((t["quantity"], t["exit_price"], t["gross_pnl"]), (10, 102.5, 25.0))
+        self.assertEqual(t["closed_at"], "2026-10-20T12:00:00")
+        self.assertEqual([leg["gross_pnl"] for leg in t["legs"]], [50.0, -25.0])
+        m = journal.compute(trades)
+        self.assertEqual((m["trades"], m["wins"], m["losses"], m["win_rate"]), (1, 1, 0, 1.0))
+        us = market_config.configure({"market": "US"})
+        report = journal.build(us, "broker", datetime.date(2026, 10, 20), datetime.date(2026, 10, 20), os.path.join(self.root, "none"),
+                               self.path)
+        self.assertEqual(report["metrics"]["trades"], 1)
+        self.assertIn("leg: 5 -> $110.00", journal.render(report, us))
 
 
 if __name__ == "__main__":

@@ -80,7 +80,9 @@ python3 "${CLAUDE_SKILL_DIR}/ptr.py" new --member pelosi --read
 
 Shows only PTRs not seen at the last check (the first run shows the last 45
 days), downloads and reads them with `--read`, and records them in the state
-file. Exit code 1 means nothing new. In January it also checks last year's
+file. Exit code 0 means something new, 1 nothing new, 2 an error (including
+India mode, a filing id that is not digits only, or a `--since` that is not a
+real date). In January it also checks last year's
 index. The Clerk rebuilds the index file about once a day (the copy read on
 2026-10-13 was stamped 09:00 that morning), so checking every hour on weekdays
 is plenty: run it with `/loop 1h` or a scheduled task.
@@ -149,8 +151,8 @@ does not click it or automate it. The route:
 
 The shared `trader/config.json` selects `"market": "US"` (default) or
 `"market": "IN"`. This skill is limited to US Congressional disclosures; in
-India mode it prints an unavailable message and makes no House or Senate
-requests. See [README](../README.md#market-selection-and-indian-setup) for
+India mode it prints an unavailable message, makes no House or Senate
+requests and exits 2 (never 0, which a `/loop` would read as "new"). See [README](../README.md#market-selection-and-indian-setup) for
 the shared setup steps.
 
 ## Known limitations

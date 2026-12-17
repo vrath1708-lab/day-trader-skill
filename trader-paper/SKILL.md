@@ -38,7 +38,11 @@ python3 trader-paper/paper.py history
 when each bar closed, market-local, e.g. `2026-12-16T09:40`) bar by bar until
 the stop or target fills. Bars at or before the entry are skipped. With
 `--flat-by HH:MM`, a position still open on the first bar that closes at or
-after that time is closed at that bar's close. The file is the only data: no
+after that time is closed at that bar's close. Flat-by compares date and time:
+if the file has no bar at or after the flat-by time on the position's day and
+the next bar is on a later date, `bars` stops with an error before that bar
+and the position stays open (it is never closed at a guessed price, and never
+carried overnight silently); record the exit with `close`. The file is the only data: no
 network request is made.
 
 The shared `trader/config.json` selects US or India and therefore the

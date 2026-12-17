@@ -211,7 +211,7 @@ def broker_trades(path):
             day = str(rec.get("date") or str(rec.get("at", ""))[:10])
             plan = _entry_decision(records, index, symbol, day)
             lots.setdefault(symbol, []).append({
-                "qty": qty, "price": price, "at": rec.get("at"),
+                "lot": index, "qty": qty, "price": price, "at": rec.get("at"),
                 "setup": _entry_setup(records, index, symbol, day),
                 "data_provider": _entry_setup(records, index, symbol, day, trade_setup.provider),
                 "stop": _num(plan.get("stop")) if plan else None,
@@ -226,6 +226,7 @@ def broker_trades(path):
             share = take / lot["qty"] if lot["qty"] else 0
             planned = round(lot["max_loss"] * share, 2) if lot["max_loss"] is not None else None
             trades.append(_finish({
+                "lot": lot["lot"],
                 "source": "broker",
                 "trade_id": "B%d" % (len(trades) + 1),
                 "symbol": symbol,
@@ -257,6 +258,7 @@ def broker_trades(path):
         if left > 1e-9:
             unmatched += 1
     open_lots = sum(1 for queue in lots.values() for _ in queue)
+    trades = _merge_legs(trades)
     if trades:
         notes.append("broker log records no commissions or fees or exit reasons; "
                      "broker trades show gross P&L only (setups are recorded on approvals from this version on)")
@@ -269,6 +271,43 @@ def broker_trades(path):
     if bad:
         notes.append("%d malformed fill record%s in %s skipped" % (bad, "" if bad == 1 else "s", path))
     return trades, notes
+
+
+def _merge_legs(legs):
+    """One entry closed by several sells is ONE trade: quantity and P&L summed, the exit price
+    quantity-weighted, the close time the last leg's. The legs stay listed under "legs"."""
+    by_lot, order = {}, []
+    for leg in legs:
+        lot = leg.pop("lot")
+        if lot not in by_lot:
+            by_lot[lot] = []
+            order.append(lot)
+        by_lot[lot].append(leg)
+    trades = []
+    for lot in order:
+        items = by_lot[lot]
+        first, last = items[0], items[-1]
+        if len(items) == 1:
+            trade = first
+        else:
+            qty = round(sum(t["quantity"] for t in items), 6)
+            planned = [t["planned_max_loss"] for t in items]
+            trade = dict(first)
+            trade.update({
+                "quantity": qty,
+                "exit_price": round(sum(t["exit_price"] * t["quantity"] for t in items) / qty, 4),
+                "closed_at": last["closed_at"],
+                "gross_pnl": round(sum(t["gross_pnl"] for t in items), 2),
+                "planned_max_loss": round(sum(planned), 2) if None not in planned else None,
+            })
+            trade = _finish(trade)
+            if last.get("close_date"):
+                trade["close_date"] = last["close_date"]
+        trade["legs"] = [{"quantity": t["quantity"], "exit_price": t["exit_price"], "closed_at": t["closed_at"],
+                          "gross_pnl": t["gross_pnl"]} for t in items]
+        trade["trade_id"] = "B%d" % (len(trades) + 1)
+        trades.append(trade)
+    return trades
 
 
 def _entry_decision(records, fill_index, symbol, day):
@@ -694,6 +733,11 @@ def render(report, profile):
             money(t["gross_pnl"]), money(t["costs"]), money(t["net_pnl"]),
             _r_text(t["r_net"] if t["r_net"] is not None else t["r_gross"])) +
             ("" if t.get("data_provider") in (None, NOT_RECORDED) else "; data %s" % t["data_provider"]))
+        if len(t.get("legs") or []) > 1:
+            for leg in t["legs"]:
+                lines.append("      leg: %g -> %s at %s, gross %s" % (
+                    leg["quantity"], money(leg["exit_price"]), str(leg["closed_at"])[:16].replace("T", " "),
+                    money(leg["gross_pnl"])))
     lines.append("")
     lines.append("Findings:")
     for finding in report["findings"]:

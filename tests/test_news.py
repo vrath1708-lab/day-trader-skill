@@ -322,6 +322,22 @@ class Check(unittest.TestCase):
         self.assertIn("Not financial advice", out)
         self.assertNotIn(chr(0x2014), out)
 
+    def test_items_outside_the_window_are_not_marked_seen(self):
+        code, out, err = run(["--tickers", "AAPL", "--hours", "24"] + self.base)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("2026-07-30 16:30 ET", out)          # the filing is older than 24 hours
+        code, out, err = run(["--tickers", "AAPL", "--hours", "2400"] + self.base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("! 2026-07-30 16:30 ET  AAPL", out)     # never shown, so still new
+
+    def test_an_empty_window_does_not_claim_hidden_items(self):
+        code, out, _ = run(["--tickers", "AAPL", "--hours", "0.01", "--no-moves"] + self.base)
+        self.assertEqual(code, 1)
+        self.assertIn("No items in the last 0.01 hours.", out)
+        self.assertNotIn("earlier check", out)
+        self.assertEqual(news._quiet_line(24, False, hidden=0), "No items in the last 24 hours.")
+        self.assertIn("items shown on an earlier check are hidden", news._quiet_line(24, False, hidden=2))
+
     def test_tickers_from_watchlist_and_plan(self):
         wl = os.path.join(self.tmp.name, "watchlist.json")
         with open(wl, "w") as fh:

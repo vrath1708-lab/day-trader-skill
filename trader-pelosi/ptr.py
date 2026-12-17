@@ -503,12 +503,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps({"available": False, "market": "IN", "message": message}, indent=2))
         else:
             print("ptr: " + message)
-        return 0
+        return 2          # not 0: 0 means "something new" to a /loop
     try:
+        _check_args(args)
         return _run(args)
     except (PtrError, OSError) as exc:
         print("ptr: %s" % exc, file=sys.stderr)
         return 2
+
+
+def _check_args(args):
+    """Refuse a filing id that is not digits only (it becomes a file name and a URL) and
+    dates that are not real calendar dates."""
+    if args.cmd == "fetch" and not re.fullmatch(r"[0-9]+", args.doc_id or ""):
+        raise PtrError("the filing id must be digits only, like 20035143 (got %r)" % args.doc_id)
+    for flag in ("since", "today", "filed"):
+        value = getattr(args, flag, None)
+        if value is None:
+            continue
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise ValueError
+            _dt.date.fromisoformat(value)
+        except ValueError:
+            raise PtrError("--%s wants a real date YYYY-MM-DD (got %r)" % (flag, value))
 
 
 def _run(args):

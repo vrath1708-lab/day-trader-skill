@@ -138,10 +138,16 @@ class Cli(unittest.TestCase):
             with open(config, "w", encoding="utf-8") as fh:
                 json.dump({"market": "IN"}, fh)
             code, out, err = run(["AAPL", "--config", config])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 2)      # unavailable is an error code, not success
         self.assertEqual(err, "")
         self.assertIn("unavailable for market=IN", out)
         self.assertIn("does not support Indian exchange filings", out)
+
+    def test_quarters_must_be_at_least_one(self):
+        for bad in ("0", "-3"):
+            code, _, err = run(["AAPL", "--offline", DIR, "--quarters", bad])
+            self.assertEqual(code, 2, bad)
+            self.assertIn("--quarters", err)
 
     def test_metrics_file_for_the_screener(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -96,7 +96,11 @@ the truth of the rumour.
 ## Steps
 
 1. Run the check: `python3 "${CLAUDE_SKILL_DIR}/news.py"`. Exit code 1 means
-   nothing new. `--all` shows items already seen, `--json` gives everything
+   nothing new. Only items actually shown are remembered as seen, so a later
+   run with a wider `--hours` still shows older items it never displayed. An
+   empty result says "No items in the last N hours" when the window is empty
+   and "Nothing new" only when its items were shown before.
+   `--all` shows items already seen, `--json` gives everything
    machine readable, `--dry-run` leaves the state alone.
 2. Read the items that matter: every `!` filing, anything tagged earnings,
    halt, legal, regulatory or risk, and every MOVING ticker first.

@@ -846,15 +846,18 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
     return items
 
 
+def in_window(items, now, hours=48):
+    """Items whose time falls inside the --hours window (an unknown time counts as inside)."""
+    cutoff = now - _dt.timedelta(hours=hours)
+    ahead = now + _dt.timedelta(minutes=10)  # a pinned --now: nothing from after it
+    return [it for it in items if it["time"] is None or cutoff <= it["time"] <= ahead]
+
+
 def select(items, state, now, hours=48, show_all=False):
     """Items within the window; only unseen ones unless show_all."""
     seen = state.setdefault("seen", {})
-    cutoff = now - _dt.timedelta(hours=hours)
-    ahead = now + _dt.timedelta(minutes=10)  # a pinned --now: nothing from after it
     out = []
-    for it in items:
-        if it["time"] is not None and (it["time"] < cutoff or it["time"] > ahead):
-            continue
+    for it in in_window(items, now, hours):
         it["new"] = not any(fp in seen for fp in fingerprints(it))
         if it["new"] or show_all:
             out.append(it)
@@ -892,20 +895,24 @@ def format_move_price(value):
     return text
 
 
-def _quiet_line(hours, include_seen):
-    """What an empty result means: nothing at all in the window, or only nothing new."""
+def _quiet_line(hours, include_seen, hidden=None):
+    """What an empty result means: nothing at all in the window, or only nothing new.
+
+    hidden is how many items in the window were already shown on an earlier check (None: unknown)."""
     window = ("in the last %g hour%s" % (hours, "" if hours == 1 else "s")) if hours else "in the window"
-    if include_seen:
+    if include_seen or hidden == 0:
         return "No items %s." % window
+    if hidden is None:
+        return "Nothing new %s (--all includes items shown on an earlier check)." % window
     return "Nothing new %s (items shown on an earlier check are hidden; --all includes them)." % window
 
 
-def render(items, errors, now, moves=None, move_pct=MOVE_PCT, hours=None, include_seen=False):
+def render(items, errors, now, moves=None, move_pct=MOVE_PCT, hours=None, include_seen=False, hidden=None):
     out = render_moves(moves or [], move_pct)
     if out:
         out.append("")
     if not items:
-        out.append(_quiet_line(hours, include_seen))
+        out.append(_quiet_line(hours, include_seen, hidden))
     for it in items:
         when = (to_eastern(it["time"]).strftime("%Y-%m-%d %H:%M")
                 + " " + market_config.current()["timezone_label"]) if it["time"] else "time unknown"
@@ -1008,9 +1015,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           "include_seen": bool(args.all), "moves": mv, "items": _json_ready(shown),
                           "notes": errors}, indent=2))
     else:
-        sys.stdout.write(render(shown, errors, now, moves, args.move_pct, args.hours, bool(args.all)))
+        hidden = len(in_window(items, now, args.hours)) - len(shown)
+        sys.stdout.write(render(shown, errors, now, moves, args.move_pct, args.hours, bool(args.all), hidden))
     if not args.dry_run:
-        remember(items, state, now)
+        remember(shown, state, now)   # only what was shown: a later, wider window still shows the rest
         folder = os.path.dirname(args.state)
         if folder:
             os.makedirs(folder, exist_ok=True)

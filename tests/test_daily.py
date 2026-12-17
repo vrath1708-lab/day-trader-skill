@@ -35,6 +35,7 @@ def chart(days, close=100.0):
 
 
 D = datetime.date
+STATE = os.path.join("trader", "paper", "state.json")
 
 
 class Daily(unittest.TestCase):
@@ -110,7 +111,8 @@ class Daily(unittest.TestCase):
 
     def test_december_warns_about_the_calendar_end(self):
         _, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
-        self.assertIn("WARN  WARNING: the verified NSE holiday calendar ends on 31 Dec 2026", out)
+        self.assertIn("WARN  the verified NSE holiday calendar ends on 31 Dec 2026", out)
+        self.assertNotIn("WARNING: the verified", out)
 
     def test_holiday_is_reported_not_failed(self):
         code, out, _ = self.morning("2026-12-25 08:30", None, "--offline")
@@ -172,6 +174,61 @@ class Daily(unittest.TestCase):
     def test_evening_no_write(self):
         self.run_daily(["evening", "--now", "2026-12-16 16:00", "--no-write"])
         self.assertFalse(os.path.exists(os.path.join(self.root, "trader", "journal")))
+
+    # ---- corrupt records are failures, not info lines
+    def corrupt(self, *parts):
+        path = os.path.join(self.root, "trader", *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        return path
+
+    def test_corrupt_paper_state_fails_the_morning(self):
+        self.corrupt("paper", "state.json")
+        code, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL  paper account: %s is not valid JSON" % STATE, out)
+        self.assertNotIn("No failures", out)
+
+    def test_corrupt_paper_state_fails_the_evening(self):
+        self.corrupt("paper", "state.json")
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-16 16:00", "--no-write"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL  paper account: %s is not valid JSON" % STATE, out)
+
+    def test_corrupt_broker_log_fails_morning_and_evening(self):
+        self.corrupt("state", "broker.json")
+        code, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL  journal:", out)
+        self.assertIn("broker.json is not valid JSON", out)
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-16 16:00", "--no-write"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("broker.json is not valid JSON", out)
+
+    def test_no_paper_account_yet_is_not_a_failure(self):
+        os.remove(os.path.join(self.root, "trader", "paper", "state.json"))
+        code, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no isolated paper account", out)
+
+    def test_overnight_position_shows_its_stop(self):
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T10:00:00",
+                         project_root=self.root)
+        _, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertIn("stop 1480", out)
+        self.assertNotIn("stop None", out)
+
+    def test_evening_before_the_close_prints_the_fail_once(self):
+        _, out, _ = self.run_daily(["evening", "--now", "2026-12-16 14:00"])
+        self.assertEqual(out.count("still open until 15:30"), 1, out)
+
+    def test_forced_evening_before_the_close_says_before_the_close(self):
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T10:00:00",
+                         project_root=self.root)
+        _, out, _ = self.run_daily(["evening", "--now", "2026-12-16 14:00", "--force", "--no-write"])
+        self.assertIn("still open (before the close, --force): INFY 5 shares", out)
+        self.assertNotIn("after the close", out)
 
 
 class Labels(unittest.TestCase):

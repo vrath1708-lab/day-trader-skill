@@ -78,7 +78,7 @@ class NewSinceLastCheck(unittest.TestCase):
             with open(config, "w", encoding="utf-8") as fh:
                 json.dump({"market": "IN"}, fh)
             code, out, err = run(["index", "--config", config, "--json"])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 2)      # unavailable is not "something new" (0) for a /loop
         self.assertEqual(err, "")
         result = json.loads(out)
         self.assertFalse(result["available"])
@@ -207,6 +207,20 @@ class ParseReport(unittest.TestCase):
         self.assertEqual(ptr.iso("8/21/2026"), "2026-08-21")
         self.assertEqual(ptr.iso("6/17/27"), "2027-06-17")
         self.assertIsNone(ptr.iso("13/45/2026"))
+
+
+class InputChecks(unittest.TestCase):
+    def test_fetch_wants_a_digits_only_filing_id(self):
+        for bad in ("../../x", "2003a", "", "20035143/../1"):
+            code, _, err = run(["fetch", bad, "--config", os.path.join(FIX, "none.json")])
+            self.assertEqual(code, 2, bad)
+            self.assertIn("filing id", err)
+
+    def test_since_must_be_a_real_date(self):
+        code, _, err = run(["index", "--offline", ZIP, "--year", "2026", "--since", "2026-13-01",
+                            "--config", os.path.join(FIX, "none.json")])
+        self.assertEqual(code, 2)
+        self.assertIn("--since", err)
 
 
 if __name__ == "__main__":

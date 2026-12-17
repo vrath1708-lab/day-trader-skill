@@ -382,7 +382,7 @@ class Cli(unittest.TestCase):
         old = market_config.current()
         try:
             code, text, _ = run(["add", "--from-plan", "--plan", plan, "--rules", self.rules,
-                                 "--state", self.state, "--config", cfg])
+                                 "--state", self.state, "--config", cfg, "--now", "2026-12-15 09:00"])
         finally:
             market_config.configure(old)
         self.assertEqual(code, 0)
@@ -391,7 +391,7 @@ class Cli(unittest.TestCase):
 
     def test_the_reel_trade_from_the_plan(self):
         code, text, _ = run(["add", "--from-plan", "--plan", PLAN, "--rules", self.rules, "--state", self.state,
-                             "--config", os.path.join(self.d, "none")])
+                             "--config", os.path.join(self.d, "none"), "--now", "2026-10-19 09:00"])
         self.assertEqual(code, 0)
         self.assertIn("Added tsla-flat-by", text)
         self.assertEqual(run(["add", "--rules", self.rules, "--opening-bell"])[0], 0)
@@ -418,7 +418,8 @@ class Cli(unittest.TestCase):
         self.assertIn("Nothing hit. 1 rule(s) watched today.", text)
 
         # a new plan replaces the plan rules and re-arms them
-        code, text, _ = run(["add", "--from-plan", "--plan", PLAN, "--rules", self.rules, "--state", self.state])
+        code, text, _ = run(["add", "--from-plan", "--plan", PLAN, "--rules", self.rules, "--state", self.state,
+                             "--now", "2026-10-19 16:30"])
         with open(self.rules) as fh:
             ids = [r["id"] for r in json.load(fh)["rules"]]
         self.assertEqual(sorted(ids), ["opening-bell", "tsla-flat-by", "tsla-plan-stop", "tsla-plan-target"])
@@ -500,6 +501,68 @@ class Cli(unittest.TestCase):
         code, _, err = run(["check", "--rules", self.rules, "--offline", QDIR])
         self.assertEqual(code, 1)
         self.assertIn("no rules", err)
+
+
+class Validation(unittest.TestCase):
+    """QA: bad numbers, dates and symbols are refused; stale plans are refused; rings say delayed."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.rules = os.path.join(self.d, "alerts.json")
+        self.state = os.path.join(self.d, "state", "alerts.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def add(self, *args):
+        return run(["add", "--rules", self.rules, "--state", self.state] + list(args))
+
+    def test_pct_must_be_positive(self):
+        for pct in ("-1", "0"):
+            code, _, err = self.add("--symbol", "BAC", "--pct", pct)
+            self.assertEqual(code, 1, pct)
+            self.assertIn("pct must be a finite number above 0", err)
+        q, _ = alerts.get_quotes(["BAC"], "yahoo", QDIR)
+        now = ny("2026-10-13T10:00")
+        with self.assertRaises(alerts.AlertError):
+            alerts.evaluate([{"id": "x", "symbol": "BAC", "type": "pct_move", "pct": -5}], q,
+                            alerts.market_status(now), {}, now)
+
+    def test_prices_must_be_finite_and_positive(self):
+        for flag, value in (("--above", "-5"), ("--stop", "0"), ("--above", "nan"), ("--below", "inf")):
+            code, _, err = self.add("--symbol", "AAPL", flag, value)
+            self.assertEqual(code, 1, (flag, value))
+            self.assertIn("must be a finite number above 0", err)
+        self.assertFalse(os.path.exists(self.rules))
+
+    def test_impossible_dates_are_refused(self):
+        code, _, err = self.add("--symbol", "AAPL", "--above", "350", "--date", "2026-13-45")
+        self.assertEqual(code, 1)
+        self.assertIn("not a real date", err)
+
+    def test_symbols_with_spaces_are_refused(self):
+        code, _, err = self.add("--symbol", "BRK B", "--above", "350")
+        self.assertEqual(code, 1)
+        self.assertIn("space", err)
+
+    def test_a_plan_for_an_earlier_day_is_refused(self):
+        code, _, err = self.add("--from-plan", "--plan", PLAN, "--config", os.path.join(self.d, "none"),
+                                "--now", "2026-10-20 09:00")
+        self.assertEqual(code, 1)
+        self.assertIn("the plan is for 2026-10-19, before today 2026-10-20", err)
+        self.assertFalse(os.path.exists(self.rules))
+        code, _, _ = self.add("--from-plan", "--plan", PLAN, "--config", os.path.join(self.d, "none"),
+                              "--now", "2026-10-19 09:00")
+        self.assertEqual(code, 0)
+
+    def test_alert_lines_carry_the_quote_time_and_delayed(self):
+        self.assertEqual(self.add("--symbol", "AAPL", "--above", "340")[0], 0)
+        code, text, _ = run(["check", "--rules", self.rules, "--state", self.state, "--offline", QDIR,
+                             "--no-write", "--now", "2026-10-13T20:00"])
+        self.assertEqual(code, 0)
+        line = [x for x in text.splitlines() if x.startswith("ALERT ")][0]
+        self.assertIn("(delayed)", line)
+        self.assertIn("quote ", line)
 
 
 if __name__ == "__main__":

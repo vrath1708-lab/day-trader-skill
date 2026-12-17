@@ -181,6 +181,31 @@ class PaperBarReplay(unittest.TestCase):
         with self.assertRaises(paper.PaperError):
             paper.replay_bars("ETERNAL", self.csv, self.profile, project_root=self.root)
 
+    def test_flat_by_missed_stops_with_an_error_instead_of_holding_overnight(self):
+        paper.open_trade("ETERNAL", 5, 413.30, 400.00, 440.00, "market", self.profile,
+                         "2026-12-16T09:35:00", project_root=self.root)
+        with open(self.csv, "w", encoding="utf-8") as fh:
+            fh.write("time,open,high,low,close\n"
+                     "2026-12-16T09:40,413.25,413.30,412.05,412.30\n"
+                     "2026-12-16T09:45,412.80,413.65,412.10,412.70\n"
+                     "2026-12-17T09:20,415.00,416.00,414.00,415.50\n")   # no bar at/after 15:15 on the 16th
+        with self.assertRaises(paper.PaperError) as caught:
+            paper.replay_bars("ETERNAL", self.csv, self.profile, flat_by="15:15", project_root=self.root)
+        text = str(caught.exception)
+        self.assertIn("no bar at or after the flat-by 15:15 on 2026-12-16", text)
+        self.assertIn("2026-12-17T09:20", text)
+        _, state = paper._read_state(self.profile, self.root)
+        position = state["positions"][0]
+        self.assertEqual(position["last_bar_at"], "2026-12-16T09:45:00")   # the next-day bar was not applied
+        self.assertEqual(position["mark_price"], 412.70)
+
+    def test_the_closing_bar_is_recorded_as_the_last_bar(self):
+        paper.open_trade("ETERNAL", 9, 413.30, 410.35, 419.20, "market", self.profile,
+                         "2026-12-16T09:35:00", project_root=self.root)
+        paper.replay_bars("ETERNAL", self.csv, self.profile, project_root=self.root)
+        _, state = paper._read_state(self.profile, self.root)
+        self.assertEqual(state["closed_trades"][0]["last_bar_at"], "2026-12-16T09:50:00")
+
 
 class PaperText(unittest.TestCase):
     def setUp(self):

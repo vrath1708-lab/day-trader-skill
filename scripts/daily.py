@@ -92,7 +92,7 @@ def calendar_check(chk, today, cfg):
         chk.ok("%s: market closed (%s)" % (today.isoformat(), reason))
     expiry = market_config.calendar_expiry_note(today, cfg)
     if expiry:
-        chk.warn(expiry)
+        chk.warn(expiry[len("WARNING: "):] if expiry.startswith("WARNING: ") else expiry)
     return trading
 
 
@@ -170,7 +170,11 @@ def watchlist_check(chk, path, now_local, cfg):
 
 
 def paper_positions(cfg, root):
+    """-> (positions, error, closed trades). No paper account yet is not an error (positions None,
+    error None); a corrupt or unreadable state file is, and the caller prints it as FAIL."""
     paper = _load("trader-paper", "paper")
+    if not os.path.exists(os.path.join(root, paper.STATE_RELATIVE_PATH)):
+        return None, None, []
     try:
         _, state = paper._read_state(cfg, root)
     except paper.PaperError as exc:
@@ -178,13 +182,21 @@ def paper_positions(cfg, root):
     return state.get("positions") or [], None, state.get("closed_trades") or []
 
 
-def journal_summary(cfg, day_from, day_to):
+def journal_summary(cfg, day_from, day_to, root="."):
+    """The journal for the period from the paper ledger and broker log under `root`; an unreadable
+    or corrupt record comes back as the error (a FAIL for the caller)."""
     journal = _load("trader-journal", "journal")
     try:
-        rep = journal.build(cfg, "all", day_from, day_to)
+        rep = journal.build(cfg, "all", day_from, day_to, os.path.join(root, journal.PAPER_STATE),
+                            os.path.join(root, journal.BROKER_STATE))
     except journal.JournalError as exc:
         return None, str(exc)
     return rep, None
+
+
+def _position_stop(p):
+    """trader-paper stores the stop as "stop"; older records may say "stop_loss"."""
+    return p.get("stop") if p.get("stop") is not None else p.get("stop_loss")
 
 
 def _journal_lines(rep, cfg):
@@ -227,11 +239,13 @@ def cmd_morning(a, cfg, now_local, yahoo=None):
     print("Paper account:")
     positions, err, _ = paper_positions(cfg, a.root)
     if err:
-        chk.info(err)
+        chk.fail("paper account: %s" % err)
+    elif positions is None:
+        chk.info("no isolated paper account at %s yet" % os.path.join("trader", "paper", "state.json"))
     elif positions:
         for p in positions:
             chk.warn("OPEN overnight: %s %s shares from %s, stop %s, target %s (a day trade should be flat)"
-                     % (p.get("symbol"), p.get("quantity"), p.get("entry_price"), p.get("stop_loss"),
+                     % (p.get("symbol"), p.get("quantity"), p.get("entry_price"), _position_stop(p),
                         p.get("target")))
     else:
         chk.ok("no open paper positions")
@@ -241,9 +255,9 @@ def cmd_morning(a, cfg, now_local, yahoo=None):
     if prev is None:
         chk.warn("cannot tell the previous session from the calendar")
     else:
-        rep, err = journal_summary(cfg, prev, prev)
+        rep, err = journal_summary(cfg, prev, prev, a.root)
         if err:
-            chk.info(err)
+            chk.fail("journal: %s" % err)
         else:
             for line in _journal_lines(rep, cfg):
                 chk.info(line)
@@ -258,19 +272,20 @@ def cmd_evening(a, cfg, now_local):
                                                    cfg["market"]))
     if cfg["market"] == "IN" and not market_config.calendar_known(today, cfg):
         chk.fail("holiday calendar: %s" % market_config.calendar_note(today, cfg))
-        print("\n".join(chk.lines))
         return finish(chk)
     trading = market_config.trading_day(today, cfg)[0]
     bounds = market_config.session(today, cfg) if trading else None
     if bounds is not None and now_local.time() < bounds[1] and not a.force:
         chk.fail("the %s session is still open until %s; run evening after the close (or --force)"
                  % (today, bounds[1].strftime("%H:%M")))
-        print("\n".join(chk.lines))
         return finish(chk)
+    before_close = bounds is not None and now_local.time() < bounds[1]
     positions, err, closed = paper_positions(cfg, a.root)
     print("Paper trades today:")
     if err:
-        chk.info(err)
+        chk.fail("paper account: %s" % err)
+    elif positions is None:
+        chk.info("no isolated paper account at %s yet" % os.path.join("trader", "paper", "state.json"))
     else:
         todays = [t for t in closed if str(t.get("closed_at", ""))[:10] == today.isoformat()]
         for t in todays:
@@ -280,19 +295,20 @@ def cmd_evening(a, cfg, now_local):
         if not todays:
             chk.info("no paper trades closed today")
         for p in positions or []:
-            chk.fail("STILL OPEN after the close: %s %s shares. Record the exit with paper.py close (at the price "
+            chk.fail("%s: %s %s shares. Record the exit with paper.py close (at the price "
                      "you would have got) or paper.py bars --flat-by; nothing was closed for you"
-                     % (p.get("symbol"), p.get("quantity")))
+                     % ("still open (before the close, --force)" if before_close else "STILL OPEN after the close",
+                        p.get("symbol"), p.get("quantity")))
     print("\n".join(chk.lines)); chk.lines = []
     print("Journal:")
-    rep, jerr = journal_summary(cfg, today, today)
+    rep, jerr = journal_summary(cfg, today, today, a.root)
     if jerr:
-        chk.info(jerr)
+        chk.fail("journal: %s" % jerr)
     else:
         for line in _journal_lines(rep, cfg):
             chk.info("today: " + line)
         start = today - datetime.timedelta(days=27)
-        month, _ = journal_summary(cfg, start, today)
+        month, _ = journal_summary(cfg, start, today, a.root)
         if month:
             for line in _journal_lines(month, cfg):
                 chk.info("last 4 weeks: " + line)

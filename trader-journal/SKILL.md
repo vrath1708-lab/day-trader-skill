@@ -43,7 +43,7 @@ grouping).
 | source | file | what a trade carries |
 | --- | --- | --- |
 | `paper` | `trader/paper/state.json` (trader-paper) | each entry in `closed_trades`: `trade_id`, `symbol`, `quantity`, `entry_price`, `exit_price`, `stop`, `target`, `opened_at`, `closed_at`, `exit_reason`, `gross_pnl`, `total_costs`, `net_pnl` |
-| `broker` | `trader/state/broker.json` (trader-broker) | `filled` records (`symbol`, `side`, `qty`, `price`, `at`, `date`); a buy and a later sell of the same symbol are matched first in, first out. The stop and logged max loss come from that day's `placed` (else `approved`) buy decision |
+| `broker` | `trader/state/broker.json` (trader-broker) | `filled` records (`symbol`, `side`, `qty`, `price`, `at`, `date`); a buy and a later sell of the same symbol are matched first in, first out. One buy closed by several sells is one trade (quantity and P&L summed, exit price quantity-weighted, closed at the last sell); its legs are listed under the trade. The stop and logged max loss come from that day's `placed` (else `approved`) buy decision |
 
 `--source all` (the default) reads both. A paper ledger for another market or
 currency than the config is skipped with a note.

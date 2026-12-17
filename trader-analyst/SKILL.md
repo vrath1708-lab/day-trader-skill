@@ -124,7 +124,8 @@ so the summary read that 10-Q directly.
 
 The shared `trader/config.json` selects `"market": "US"` (default) or
 `"market": "IN"`. This analyst is US-only; with India selected it prints an
-unavailable message and makes no SEC request. No NSE/BSE fundamental source
+unavailable message, makes no SEC request and exits 2 (an error, not
+success). `--quarters` must be at least 1. No NSE/BSE fundamental source
 is configured. See [README](../README.md#market-selection-and-indian-setup)
 for the shared setup steps.
 

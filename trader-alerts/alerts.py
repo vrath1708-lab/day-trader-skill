@@ -50,6 +50,7 @@ import datetime
 import gzip
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -391,20 +392,47 @@ def _hhmm(text):
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
+def _positive(value, what):
+    """A finite number above 0, or AlertError naming `what` (no NaN, inf, 0 or negatives)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise AlertError("%s must be a finite number above 0 (got %r)" % (what, value))
+    return value
+
+
+def _check_symbol(symbol, what="symbol"):
+    if symbol is not None and re.search(r"\s", str(symbol)):
+        raise AlertError("%s %r has a space in it; give one ticker like BRK-B" % (what, symbol))
+
+
+def _check_date(text, what):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(text)):
+        raise AlertError("%s: date must be YYYY-MM-DD" % what)
+    try:
+        return datetime.date.fromisoformat(str(text))
+    except ValueError:
+        raise AlertError("%s: %s is not a real date (YYYY-MM-DD)" % (what, text))
+
+
 def validate(rule):
     t = rule.get("type")
+    rid = rule.get("id")
     if t not in PRICE_TYPES:
-        raise AlertError("rule %s: unknown type %r" % (rule.get("id"), t))
+        raise AlertError("rule %s: unknown type %r" % (rid, t))
     if t not in NO_QUOTE and not rule.get("symbol"):
-        raise AlertError("rule %s needs a symbol" % rule.get("id"))
-    if t in ("above", "below", "stop", "target") and not isinstance(rule.get("price"), (int, float)):
-        raise AlertError("rule %s needs a numeric price" % rule.get("id"))
-    if t == "pct_move" and not isinstance(rule.get("pct"), (int, float)):
-        raise AlertError("rule %s needs a numeric pct" % rule.get("id"))
+        raise AlertError("rule %s needs a symbol" % rid)
+    _check_symbol(rule.get("symbol"), "rule %s: symbol" % rid)
+    if t in ("above", "below", "stop", "target"):
+        if not isinstance(rule.get("price"), (int, float)):
+            raise AlertError("rule %s needs a numeric price" % rid)
+        _positive(rule["price"], "rule %s: price" % rid)
+    if t == "pct_move":
+        if not isinstance(rule.get("pct"), (int, float)):
+            raise AlertError("rule %s needs a numeric pct" % rid)
+        _positive(rule["pct"], "rule %s: pct" % rid)
     if t == "time" and _hhmm(rule.get("at")) is None:
-        raise AlertError("rule %s needs \"at\" as a market-local time like \"15:15\"" % rule.get("id"))
-    if rule.get("date") and not re.match(r"^\d{4}-\d{2}-\d{2}$", str(rule["date"])):
-        raise AlertError("rule %s: date must be YYYY-MM-DD" % rule.get("id"))
+        raise AlertError("rule %s needs \"at\" as a market-local time like \"15:15\"" % rid)
+    if rule.get("date"):
+        _check_date(rule["date"], "rule %s" % rid)
 
 
 def active(rule, today):
@@ -488,7 +516,8 @@ def evaluate(rules, quotes, status, state, now_utc):
                 rings.append({"id": rid, "symbol": sym, "message": "%s %s %s: %s your %s %s%s."
                               % (sym, "is" if status["open"] else "last", market_config.format_money(p),
                                  word, label, market_config.format_money(r["price"], trim_zeros=True),
-                                 (" (" + r["note"] + ")") if r.get("note") else "")})
+                                 (" (" + r["note"] + ")") if r.get("note") else ""),
+                              "quote_time": q.get("time")})
                 rung[rid] = stamp
             elif not hit and rid in rung and r.get("rearm"):
                 del rung[rid]
@@ -501,7 +530,8 @@ def evaluate(rules, quotes, status, state, now_utc):
             hit = abs(move) >= r["pct"] and (not want or (want == "up") == (move > 0))
             if hit and not _rang_today(rung.get(rid), today):
                 rings.append({"id": rid, "symbol": sym, "message": "%s moved %+.2f%% to %s (from %s)."
-                              % (sym, move, market_config.format_money(p), market_config.format_money(float(ref)))})
+                              % (sym, move, market_config.format_money(p), market_config.format_money(float(ref))),
+                              "quote_time": q.get("time")})
                 rung[rid] = stamp
     state["last_check"] = stamp
     return rings, state
@@ -512,11 +542,20 @@ def _n(x):
     return str(int(x)) if x == int(x) else "%.2f" % x
 
 
-def rules_from_plan(plan, cfg_flat_by=None):
-    """trader/plan.json -> a stop alert, a target alert and a flat-by-close time alert, for the plan's day."""
+def rules_from_plan(plan, cfg_flat_by=None, today=None):
+    """trader/plan.json -> a stop alert, a target alert and a flat-by-close time alert, for the plan's day.
+
+    With `today` (a market-local date), a plan dated before today is refused: its rules would be
+    watched on a day that has passed and could never ring."""
     if not isinstance(plan, dict) or not plan.get("symbol"):
         raise AlertError("the plan has no symbol (run trader-exit first)")
     sym = str(plan["symbol"]).upper()
+    _check_symbol(sym, "the plan's symbol")
+    if plan.get("date"):
+        day = _check_date(plan["date"], "the plan's date")
+        if today is not None and day < today:
+            raise AlertError("the plan is for %s, before today %s (market-local): its alerts would never ring. "
+                             "Make today's plan with trader-exit first; no rules were added" % (day, today))
     out = []
     for key, typ, word in (("stop", "stop", "plan stop"), ("target", "target", "plan target")):
         v = plan.get(key)
@@ -638,7 +677,11 @@ def cmd_check(a):
         print("%s %s (%s %s, %s)." % (cfg["exchange_name"], "OPEN" if status["open"] else "closed",
                                       status["now_new_york"], cfg["timezone_name"], status["reason"]))
         for r in rings:
-            print("ALERT " + r["message"])
+            delayed = ""
+            if "quote_time" in r:
+                delayed = " [quote %s (delayed)]" % (_quote_time(r["quote_time"]) if r["quote_time"]
+                                                      else "time unknown")
+            print("ALERT " + r["message"] + delayed)
         if not rings:
             print("Nothing hit. %d rule(s) watched today%s." % (
                 len(watched), (", " + ", ".join("%s %s" % (s, market_config.format_money(quotes[s]["price"]))
@@ -666,7 +709,9 @@ def cmd_add(a):
         if plan is None:
             raise AlertError("no plan at %s (run trader-exit first)" % a.plan)
         cfg = _read(a.config, {}) if a.config else {}
-        new = rules_from_plan(plan, (cfg or {}).get("flat_by"))
+        new = rules_from_plan(plan, (cfg or {}).get("flat_by"), to_eastern(parse_now(a.now)).date())
+        for r in new:
+            validate(r)
         ids = {r["id"] for r in new}
         doc["rules"] = [r for r in doc["rules"] if r.get("id") not in ids] + new
         state = _read(a.state, {})
@@ -696,7 +741,11 @@ def cmd_add(a):
     else:
         if not a.symbol:
             raise AlertError("--symbol is required (or --from-plan, --at, --opening-bell)")
+        _check_symbol(a.symbol, "--symbol")
         sym = a.symbol.upper()
+        for flag in ("above", "below", "stop", "target", "pct"):
+            if getattr(a, flag) is not None:
+                _positive(getattr(a, flag), "--" + flag)
         if a.above is not None:
             rule = {"type": "above", "price": a.above}
         elif a.below is not None:
@@ -718,6 +767,7 @@ def cmd_add(a):
         if a.note:
             rule["note"] = a.note
     if a.date:
+        _check_date(a.date, "--date")
         rule["date"] = a.date
     validate(rule)
     if any(r.get("id") == rule["id"] for r in doc["rules"]):
@@ -803,6 +853,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--rearm", action="store_true")
     p.add_argument("--note")
     p.add_argument("--id")
+    p.add_argument("--now", help="pretend it is this time; --from-plan refuses a plan dated before its day")
     p = sub.add_parser("list", help="list the rules")
     p.add_argument("--rules", default="trader/alerts.json")
     p.add_argument("--state", default="trader/state/alerts.json")

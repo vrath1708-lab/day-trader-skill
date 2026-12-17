@@ -65,7 +65,12 @@ reads saved quote files instead of the network.
 | `opening_bell` | the selected exchange is open | once per trading day |
 
 A rule with `"date"` is watched on that market-local date only; `--from-plan`
-rules carry the plan's date, so yesterday's stop never rings today. A `time`
+rules carry the plan's date, so yesterday's stop never rings today, and
+`add --from-plan` refuses a plan dated before today (market-local) instead of
+adding rules that could never ring. Prices must be finite and above 0, `pct`
+must be above 0, `date` must be a real calendar date and a symbol cannot
+contain a space; anything else is refused with a clear error. Every price
+ALERT line ends with the quote's time and "(delayed)". A `time`
 rule with `"before_close": true` moves 3 hours earlier on a 1:00 p.m. early
 close, so "flat by close" at 15:55 rings at 12:55 on those days.
 
