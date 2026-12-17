@@ -53,3 +53,9 @@ Each one picks the safer option; tell me if you want it the other way.
     means listing what the paper tool already recorded and failing loudly
     on any position still open; it never closes a position for you, since
     that would invent an exit price.
+16. **A missing opening-range bar means no breakout level.** Entry used to
+    build the range from the bars it had. Now it reports no-data instead of
+    guessing; you can still plan from a level you give it.
+17. **Frozen-price threshold: 3 bars in a row** with open = high = low =
+    close. NSE circuit bands are not in the data, so this is a warning, not
+    a stop.

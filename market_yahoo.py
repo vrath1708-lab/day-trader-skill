@@ -118,4 +118,78 @@ def quality_notes(chart_json, open_hhmm=None, utc_offset_seconds=None, label="")
     if zero_other:
         notes.append("%s%d other bar%s showed zero volume while the price moved (unreliable volume)."
                      % (who, zero_other, "" if zero_other == 1 else "s"))
+    run = _longest_frozen_run(ts, opens, highs, lows, closes)
+    if run and run[1] >= FROZEN_BARS:
+        hhmm, day = _local_hhmm(ts[run[0]], utc_offset_seconds)
+        notes.append("%sprice frozen (open = high = low = close) for %d bars in a row from %s %s: a halt or a "
+                     "circuit lock is likely, and a fill at that price is not assured."
+                     % (who, run[1], day, hhmm))
     return notes
+
+
+FROZEN_BARS = 3   # this many flat bars in a row are flagged as a possible halt or circuit lock
+
+
+def _longest_frozen_run(ts, opens, highs, lows, closes):
+    """(start index, length) of the longest run of bars with open = high = low = close, or None."""
+    def flat(i):
+        vals = []
+        for col in (opens, highs, lows, closes):
+            if not isinstance(col, list) or i >= len(col) or col[i] is None:
+                return False
+            vals.append(col[i])
+        return max(vals) == min(vals)
+    best, start, length = None, None, 0
+    for i in range(len(ts)):
+        if flat(i):
+            if length == 0:
+                start = i
+            length += 1
+            if best is None or length > best[1]:
+                best = (start, length)
+        else:
+            length = 0
+    return best
+
+
+class ChartShapeError(ValueError):
+    """A chart whose bars cannot be trusted as they are (conflicting or out-of-order timestamps)."""
+
+
+def dedupe_result(res, label=""):
+    """A chart result with exact repeats of a bar removed -> (result, repeats dropped).
+
+    Two bars with the same timestamp and the same values are one bar sent twice: the
+    copy is dropped. The same timestamp with different values, or a timestamp earlier
+    than the one before it, raises ChartShapeError: the tool stops rather than pick one."""
+    stamps = res.get("timestamp") or []
+    q = ((res.get("indicators") or {}).get("quote") or [{}])[0] or {}
+    cols = {k: v for k, v in q.items() if isinstance(v, list)}
+
+    def row(i):
+        return tuple(cols[k][i] if i < len(cols[k]) else None for k in sorted(cols))
+    keep, seen, last = [], {}, None
+    for i, t in enumerate(stamps):
+        if t is None:
+            keep.append(i)
+            continue
+        if t in seen:
+            if row(seen[t]) != row(i):
+                raise ChartShapeError("%s has two different bars stamped %s: refusing to pick one"
+                                      % (label or "the chart", t))
+            continue
+        if last is not None and t < last:
+            raise ChartShapeError("%s has bars out of time order at %s" % (label or "the chart", t))
+        seen[t], last = i, t
+        keep.append(i)
+    dropped = len(stamps) - len(keep)
+    if not dropped:
+        return res, 0
+    out = dict(res)
+    out["timestamp"] = [stamps[i] for i in keep]
+    nq = dict(q)
+    for k, v in cols.items():
+        nq[k] = [v[i] if i < len(v) else None for i in keep]
+    out["indicators"] = dict(res.get("indicators") or {})
+    out["indicators"]["quote"] = [nq] + list(((res.get("indicators") or {}).get("quote") or [{}])[1:])
+    return out, dropped

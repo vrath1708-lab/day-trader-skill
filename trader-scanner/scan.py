@@ -104,6 +104,7 @@ import market_cache
 import market_context
 import market_costs
 import market_data
+import market_yahoo
 import market_indicators
 import trade_scoring
 
@@ -289,7 +290,12 @@ def chart_path(sym, rng, interval):
 # ---------------------------------------------------------------- parsing
 
 def series_from_result(res):
-    """A Yahoo chart result (v8 or one spark response) -> plain lists."""
+    """A Yahoo chart result (v8 or one spark response) -> plain lists. An exact repeat of a bar
+    is dropped; a conflicting repeat or an out-of-order bar raises ScanError."""
+    try:
+        res, _ = market_yahoo.dedupe_result(res, (res.get("meta") or {}).get("symbol") or "")
+    except market_yahoo.ChartShapeError as exc:
+        raise ScanError(str(exc))
     q = ((res.get("indicators") or {}).get("quote") or [{}])[0] or {}
     t = res.get("timestamp") or []
     n = len(t)

@@ -242,7 +242,10 @@ def parse_chart(text, sym):
     if not res:
         err = (data.get("chart") or {}).get("error") or {}
         raise EntryError("Yahoo has no data for %s: %s" % (sym, err.get("description") or "unknown ticker"))
-    r = res[0] or {}
+    try:
+        r, _ = market_yahoo.dedupe_result(res[0] or {}, sym)
+    except market_yahoo.ChartShapeError as exc:
+        raise EntryError(str(exc))
     meta = r.get("meta") or {}
     q = ((r.get("indicators") or {}).get("quote") or [{}])[0] or {}
 
@@ -452,12 +455,25 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
         if not or_bars:
             res.update(status="no-data", phase="open", reason="Yahoo sent no bars for the opening range")
             return res
+        if len(or_bars) < n_or:
+            # a missing range bar (a halt or a data gap) could hide the real range high: no level, no trigger
+            res.update(status="no-data", phase="open",
+                       reason="the opening range is missing %d of its %d bars (a halt or a data gap); it is not "
+                              "filled in, so no breakout level is set" % (n_or - len(or_bars), n_or))
+            return res
         lvl = max(b["h"] for b in or_bars)
     else:
         lvl = float(level)
     res["level"] = r2(lvl)
 
     first_slot = n_or if setup == "orb" else 0
+    closed_slots = sorted(b["slot"] for b in bars if b["end"] <= cutoff)
+    if closed_slots:
+        missing = [s for s in range(closed_slots[0], closed_slots[-1]) if s not in set(closed_slots)]
+        if missing:
+            res["data_quality"].append("%d bar%s missing between %s and %s (a halt or a data gap); not filled in"
+                                       % (len(missing), "" if len(missing) == 1 else "s",
+                                          short(bars[0]["et"]), short(bars[-1]["et"])))
     trig, thin = None, []
     for b in bars:
         if b["slot"] < first_slot or b["end"] < before or b["end"] > cutoff:

@@ -99,3 +99,25 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
   even when Groww supplied the bars. It now names the provider used.
 - Tests added: 9 journal, 1 trade-setup. Suite: 713 OK.
 - Next: failure-mode drills.
+
+## 10:25 Task 8: failure-mode drills (about 40 min)
+- Drills in tests/test_failure_drills.py (16 tests): stale feed, missing
+  close, duplicated candle, holiday and unverified year, halted stock,
+  circuit lock, gap through the stop, provider outage mid-session.
+- Bugs found and fixed:
+  1. A duplicated candle was counted twice by entry and the scanner (a
+     repeated opening-range bar shifted the range and bar counts). An exact
+     repeat is now dropped; a conflicting repeat or out-of-order bar stops
+     the tool (market_yahoo.dedupe_result).
+  2. Entry built the opening range from whatever bars it had: a missing
+     range bar (halt or data gap) could hide the real range high. It now
+     sets no level and says so; a gap later in the session is a data note.
+  3. A frozen price (open = high = low = close for 3+ bars, a halt or
+     circuit lock) was never flagged. quality_notes now flags it; no false
+     alarm on the 60-day real INFY fixture.
+- Already safe (drilled, no change): the watch loop stops after 5 failed
+  reads in a row; the paper tool fills a gap through the stop at the open;
+  sizing's gap_risk_atr_multiple pays for a gap in shares; no silent
+  switch from a broker feed to Yahoo.
+- Suite: 729 OK. India smoke test passed.
+- Next: docs and final pass.
