@@ -507,6 +507,13 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                       estimated_cost_at_adverse_exit=estimated_cost,
                       max_loss_net=net_loss, cost_model=cost_model["name"],
                       estimated_entry_cost=entry_cost, cash_debit=cash_debit)
+        try:
+            limit_share = float(c.get("max_cost_share", market_costs.DEFAULT_MAX_COST_SHARE))
+        except (TypeError, ValueError):
+            limit_share = market_costs.DEFAULT_MAX_COST_SHARE
+        dominated = market_costs.cost_dominated(ref, stop, qty, cost_model, limit_share) if qty else None
+        if dominated:
+            result["cost_dominated"] = dominated
     return result
 
 
@@ -591,6 +598,8 @@ def plan_report(s, order, notes=()):
                                         money(s["max_loss_net"])))
         lines.append("Estimated entry charges: %s; estimated cash debit: %s."
                      % (money(s["estimated_entry_cost"]), money(s["cash_debit"])))
+        if s.get("cost_dominated"):
+            lines.append(s["cost_dominated"]["label"] + " (A label only: your limits and this size are unchanged.)")
         if s["gross_max_loss"] > 0 and s["estimated_cost_at_stop"] >= COSTLY_SHARE * s["gross_max_loss"]:
             lines.append("Costs are %.0f%% of the risk on this trade: every trade starts that far behind. "
                          "A wider stop with fewer shares risks the same money and pays less in costs per R."

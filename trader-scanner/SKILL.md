@@ -207,6 +207,16 @@ will use a wider stop (or-low, ATR), the real share is lower: rerun with
 `--max-cost-share 0` and size it in /trader-budget. The exit code is 0 only
 when at least one hit is kept. The US scan is unchanged.
 
+### India: COST-DOMINATED opening-range breakouts
+
+For `market: IN`, each breakout is sized at the opening-range-midpoint stop
+to your max loss per trade (and position cap) with the cost model's
+round-trip estimate. One whose costs are `max_cost_share` (0.10) or more of
+the risk moves to `left_out_for_costs` and prints as
+`COST-DOMINATED: skip  SYMBOL  stop 0.71% of price < 2.45% cost floor`, with
+its cost share. `--max-cost-share 0` turns this off. Nothing about your risk
+limits changes.
+
 ## Data and limits
 
 - Yahoo's chart and spark endpoints are free, unofficial and can lag. Bars are

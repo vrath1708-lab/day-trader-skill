@@ -327,6 +327,29 @@ class PlanRules(unittest.TestCase):
                              size.market_costs.round_trip(1000, 950, out["sizing"]["qty"],
                                                           size.market_config.current()["cost_model"])["total"])
 
+    def test_tight_india_stop_is_labelled_cost_dominated_without_changing_the_size(self):
+        india = cfg(market="IN", budget=50000, cash_buffer_pct=0, max_position_pct=100,
+                    max_order_inr=50000, min_order_inr=1, max_loss_per_trade_inr=500,
+                    min_reward_risk=0)
+        p = plan(symbol="ETERNAL", entry=413.30, stop=410.35, target=420.0)
+        s = size.size_trade(p, india, today=TODAY)
+        off = size.size_trade(p, dict(india, max_cost_share=0), today=TODAY)
+        self.assertEqual(s["qty"], off["qty"])                       # a label, not a limit
+        self.assertEqual(s["max_loss"], off["max_loss"])
+        self.assertNotIn("cost_dominated", off)
+        dom = s["cost_dominated"]
+        self.assertEqual((dom["stop_pct"], dom["floor_stop_pct"]), (0.71, 2.45))
+        text = size.plan_report(s, size.bracket_order(s))
+        self.assertIn("COST-DOMINATED: skip. Stop 0.71% of the price is below the 2.45% cost floor", text)
+        self.assertIn("your limits and this size are unchanged", text)
+
+    def test_wide_india_stop_has_no_label(self):
+        india = cfg(market="IN", budget=50000, cash_buffer_pct=0, max_position_pct=100,
+                    max_order_inr=50000, min_order_inr=1, max_loss_per_trade_inr=500,
+                    min_reward_risk=0)
+        s = size.size_trade(plan(symbol="RELIANCE", entry=1000, stop=950, target=1100), india, today=TODAY)
+        self.assertNotIn("cost_dominated", s)
+
     def test_under_the_minimum_order(self):
         cheap = plan(symbol="ABC", entry=4.0, stop=3.0, target=5.0)
         s = size.size_trade(cheap, cfg(max_loss_per_trade_usd=1), today=TODAY)

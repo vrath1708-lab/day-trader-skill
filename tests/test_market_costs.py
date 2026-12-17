@@ -128,5 +128,36 @@ class IndiaCosts(unittest.TestCase):
             market_costs.round_trip(100, 101, 1, model)
 
 
+class CostDominated(unittest.TestCase):
+    def test_the_16_dec_eternal_trade_is_cost_dominated(self):
+        d = market_costs.cost_dominated(413.30, 410.35, 9, market_costs.DEFAULT_INDIA_COST_MODEL)
+        self.assertEqual((d["stop_pct"], d["floor_stop_pct"], d["costs"], d["risk"]), (0.71, 2.45, 9.11, 26.55))
+        self.assertAlmostEqual(d["cost_share"], 0.3431, places=4)
+        self.assertTrue(d["label"].startswith("COST-DOMINATED: skip. Stop 0.71% of the price is below the "
+                                              "2.45% cost floor"))
+        self.assertNotIn("\u2014", d["label"])
+
+    def test_a_wide_stop_is_not_labelled(self):
+        self.assertIsNone(market_costs.cost_dominated(1000, 950, 10, market_costs.DEFAULT_INDIA_COST_MODEL))
+
+    def test_the_floor_is_where_the_share_drops_under_the_limit(self):
+        model = market_costs.DEFAULT_INDIA_COST_MODEL
+        floor = market_costs.cost_floor_pct(400, 51, model)
+        self.assertEqual(floor, 2.45)                        # the cost_floor report's 7 bps row
+        below = market_costs.cost_dominated(400, 400 * (1 - (floor - 0.05) / 100), 51, model)
+        at = market_costs.cost_dominated(400, 400 * (1 - floor / 100), 51, model)
+        self.assertIsNotNone(below)
+        self.assertIsNone(at)
+
+    def test_us_model_and_off_switch_give_no_label(self):
+        self.assertIsNone(market_costs.cost_dominated(100, 99, 10, {"name": "none", "rates": {}}))
+        self.assertIsNone(market_costs.cost_dominated(413.30, 410.35, 9, market_costs.DEFAULT_INDIA_COST_MODEL, 0))
+
+    def test_short_side_floor(self):
+        d = market_costs.cost_dominated(410.35, 413.30, 9, market_costs.DEFAULT_INDIA_COST_MODEL)
+        self.assertIsNotNone(d)
+        self.assertIsNotNone(d["floor_stop_pct"])
+
+
 if __name__ == "__main__":
     unittest.main()

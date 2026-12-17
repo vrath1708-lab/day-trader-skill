@@ -123,6 +123,16 @@ The defaults were checked against the
 [published charge schedule](https://zerodha.com/charges/) on 2026-12-15;
 recheck them when using a different broker or after a rate change.
 
+### COST-DOMINATED: skip
+
+For India, when the estimated round trip at the stop is `max_cost_share`
+(default 0.10) or more of the risk, the report adds a line such as
+"COST-DOMINATED: skip. Stop 0.71% of the price is below the 2.45% cost
+floor; costs 9.11 are 34.3% of the 26.55 risk (limit 10%)." The cost floor
+is the narrowest stop, on a 0.05 % grid, where costs drop under the limit
+for the same share count. It is a label: the size, the stop and your limits
+are unchanged, and `max_cost_share: 0` turns it off.
+
 ## Step 3: show the user
 
 Show the four limits, which one decided the size, the shares, the dollars

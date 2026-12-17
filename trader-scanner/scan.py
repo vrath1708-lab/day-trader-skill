@@ -917,6 +917,10 @@ def apply_cost_filter(hits, limit, cfg):
             continue
         h["cost_check"] = check
         if limit > 0 and check["cost_share"] >= limit - 1e-12:
+            dominated = market_costs.cost_dominated(float(h["price"]), check["stop"], check["qty"], model, limit)
+            if dominated:
+                check.update(cost_dominated=True, stop_pct=dominated["stop_pct"],
+                             floor_stop_pct=dominated["floor_stop_pct"])
             left_out.append(h)
         else:
             kept.append(h)
@@ -1452,6 +1456,13 @@ def cmd_orb(a):
         print("Left out for costs (estimated costs >= %s of the risk at the opening-range-midpoint stop): %s."
               % (_pct(cost_info["max_cost_share"]).replace(".0%", "%"),
                  ", ".join("%s %s" % (h["symbol"], _pct(h["cost_check"]["cost_share"])) for h in left_out)))
+        for h in left_out:
+            ck = h["cost_check"]
+            if ck.get("cost_dominated"):
+                floor = ck.get("floor_stop_pct")
+                print("  COST-DOMINATED: skip  %-12s stop %.2f%% of price < %s cost floor; costs %s of the risk"
+                      % (h["symbol"], ck["stop_pct"], ("%.2f%%" % floor) if floor is not None else "20%+",
+                         _pct(ck["cost_share"])))
         print("  (round trip at the or-mid stop, sized to your max loss per trade; --max-cost-share 0 turns "
               "this off; they are in the watchlist under left_out_for_costs)")
     if india and cost_info and cost_info.get("enabled") and not cost_info.get("max_loss_per_trade"):

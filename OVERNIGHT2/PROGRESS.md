@@ -62,3 +62,13 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
 - Tests added: 45 Angel One and switch tests, 8 comparison tests, 2 static
   guard tests. Suite: 675 OK.
 - Next: COST-DOMINATED marking.
+
+## 08:30 Task 5: wider-stop awareness (about 25 min)
+- Done: `market_costs.cost_floor_pct()` and `cost_dominated()`. Sizing adds a
+  "COST-DOMINATED: skip" line with stop width, cost floor and cost share;
+  the scanner prints one line per left-out breakout and marks it in the
+  watchlist JSON (`cost_dominated`, `stop_pct`, `floor_stop_pct`).
+- A label only: a test checks the share count and max loss are identical
+  with the label on or off. Risk limits untouched.
+- Tests added: 5 cost, 2 sizing, scanner assertions. Suite: 688 OK.
+- Next: morning and evening commands.

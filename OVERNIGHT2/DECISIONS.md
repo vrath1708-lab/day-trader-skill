@@ -44,3 +44,7 @@ Each one picks the safer option; tell me if you want it the other way.
     as failed instead of quietly switching that one symbol to Yahoo, so a
     scan is never a mix. Entry, exit, swing and the Time Machine honour
     data_fallback per symbol, with a FALLBACK line each time.
+14. **COST-DOMINATED is a label, not a block.** The prompt said "mark ...
+    skip" and "do not change my risk limits", so sizing still writes the
+    order and the risk check is unchanged; the label is printed above the
+    order. The threshold reuses the existing `max_cost_share` (0.10).

@@ -985,6 +985,10 @@ class IndiaOrbCostFilter(unittest.TestCase):
         self.assertTrue(0.33 < check["cost_share"] < 0.35)
         self.assertEqual(doc["cost_filter"]["max_cost_share"], 0.10)
         self.assertEqual(doc["cost_filter"]["stop_rule"], "or-mid")
+        self.assertTrue(check["cost_dominated"])
+        self.assertEqual((check["stop_pct"], check["floor_stop_pct"]), (0.71, 2.45))
+        self.assertRegex(text, r"COST-DOMINATED: skip  ETERNAL\s+stop 0\.71% of price < 2\.45% cost floor; "
+                               r"costs 3\d\.\d% of the risk")
 
     def test_wide_range_hit_is_kept_with_its_cost_check(self):
         _, text, _, doc = self.orb()

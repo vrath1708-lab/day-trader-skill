@@ -148,3 +148,49 @@ def check_rates(model):
             "slippage is %g bps a side; real market-order fills usually cost 5 to 10 bps, "
             "so these costs are likely understated" % slip)
     return notes
+
+
+DEFAULT_MAX_COST_SHARE = 0.10   # costs at or above this share of the risk: the setup is cost-dominated
+_FLOOR_GRID = [round(0.05 * i, 2) for i in range(1, 401)]   # 0.05 % .. 20 % of the price
+
+
+def cost_floor_pct(price, qty, model, limit=DEFAULT_MAX_COST_SHARE, side="buy"):
+    """The narrowest stop, in % of the price on a 0.05 % grid, where the round trip for `qty`
+    shares costs under `limit` of the risk. None when even a 20 % stop does not get there."""
+    if not price or price <= 0 or not qty or qty < 1:
+        return None
+    for pct in _FLOOR_GRID:
+        stop = price * (1 - pct / 100.0) if side == "buy" else price * (1 + pct / 100.0)
+        risk = qty * abs(price - stop)
+        if risk > 0 and round_trip(price, stop, qty, model, side)["total"] / risk < limit:
+            return pct
+    return None
+
+
+def cost_dominated(entry, stop, qty, model, limit=DEFAULT_MAX_COST_SHARE):
+    """None when costs are under `limit` of the risk; else the numbers behind a
+    "COST-DOMINATED: skip" label (stop width, the cost floor, the cost share).
+
+    A label for the user, not a limit: it never changes a size, a stop or a risk setting."""
+    if not model or model.get("name") != "india_equity_intraday" or not limit or limit <= 0:
+        return None
+    try:
+        entry, stop, qty = float(entry), float(stop), int(qty)
+    except (TypeError, ValueError):
+        return None
+    if qty < 1 or entry <= 0 or stop <= 0 or stop == entry:
+        return None
+    side = "buy" if stop < entry else "sell"
+    risk = qty * abs(entry - stop)
+    costs = round_trip(entry, stop, qty, model, side)["total"]
+    share = costs / risk
+    if share < limit:
+        return None
+    stop_pct = abs(entry - stop) / entry * 100.0
+    floor = cost_floor_pct(entry, qty, model, limit, side)
+    label = ("COST-DOMINATED: skip. Stop %.2f%% of the price is below the %s cost floor; costs %.2f are "
+             "%.1f%% of the %.2f risk (limit %.0f%%)." % (
+                 stop_pct, ("%.2f%%" % floor) if floor is not None else "20%+", costs, share * 100, risk,
+                 limit * 100))
+    return {"stop_pct": round(stop_pct, 2), "floor_stop_pct": floor, "costs": costs,
+            "risk": round(risk, 2), "cost_share": round(share, 4), "limit": limit, "label": label}
