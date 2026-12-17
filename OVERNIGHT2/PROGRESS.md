@@ -27,3 +27,19 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
   real "too far back" message.
 - Suite: 618 OK.
 - Next: conservative cost defaults.
+
+## 06:40 Task 3: conservative cost defaults (about 30 min)
+- Done: default slippage 7 bps a side (was 0). Default exchange charge
+  Rs 306.99 per crore (0.0030699 %, was 0.00307 %). Both are still config
+  overrides under `cost_model.rates`.
+- Done: `market_costs.check_rates()` warns (never corrects) when slippage is
+  under 5 bps or the exchange rate is more than 5 % off the reference; sizing
+  prints these as "Cost model:" notes.
+- Done: hand-computed tests: 500/505 x 100 is 53.47 with no slippage and
+  123.82 with 7 bps; 1 crore pays exactly 306.99 exchange charge; a
+  Rs 50,000-account trade (10 x 2,000 to 1,980) is 48.98.
+- Effect: ETERNAL's 16 Dec stop-out costs 9.11, not 3.92 (34% of the risk,
+  not 15%). The cost floor at 7 bps is a 2.45% stop.
+- Tests updated (each value re-derived by hand): replay, budget (8 shares
+  fit, not 9), scanner cost filter, cost tests. Suite: 628 OK.
+- Next: Angel One provider.

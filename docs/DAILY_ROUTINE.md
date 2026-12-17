@@ -46,6 +46,7 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
 ## Weekly
 
 - `python3 scripts/cost_floor.py --capital 50000 --max-loss 500` shows the narrowest stop at which costs stop
-  dominating (about 1.1% of the price with perfect fills, 2% to 3% with realistic slippage).
+  dominating: about 2.45% of the price at the default 7 bps slippage a side (1.1% with perfect fills,
+  3% at 10 bps).
 - After 2 to 4 weeks of paper trades, review the journal. If no setup is positive after costs with 30+ trades,
   the honest answer is that there is no edge yet. Do not move money in.

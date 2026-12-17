@@ -3,7 +3,18 @@
 import math
 
 
-# TODO: Re-verify broker-dependent rates and set a realistic slippage assumption for deployment.
+# Reference NSE cash-market transaction charge: Rs 306.99 per crore of turnover
+# (0.0030699 %), as supplied by the user on 17 Dec 2026. Re-check it against the
+# current NSE circular; check_rates() warns when a config strays from it.
+NSE_EXCHANGE_RATE_REFERENCE = 306.99 / 1e7
+EXCHANGE_RATE_TOLERANCE = 0.05  # a configured rate more than 5 % away is flagged
+
+# Slippage default: 7 bps a side, a conservative middle of the 5 to 10 bps range
+# for liquid NSE large caps with market orders. Fills at the exact trigger
+# price (0 bps) flattered every estimate before 17 Dec 2026.
+DEFAULT_SLIPPAGE_BPS = 7.0
+
+# Brokerage is broker-dependent: confirm it against your own broker.
 DEFAULT_INDIA_COST_MODEL = {
     "name": "india_equity_intraday",
     "brokerage_basis": "Zerodha reference; confirm against the selected broker",
@@ -11,11 +22,11 @@ DEFAULT_INDIA_COST_MODEL = {
         "brokerage_rate": 0.0003,
         "brokerage_cap_per_order": 20.0,
         "stt_sell_rate": 0.00025,
-        "exchange_transaction_rate": 0.0000307,
+        "exchange_transaction_rate": NSE_EXCHANGE_RATE_REFERENCE,
         "gst_rate": 0.18,
         "sebi_turnover_rate": 0.000001,
         "stamp_duty_buy_rate": 0.00003,
-        "slippage_bps": 0.0,
+        "slippage_bps": DEFAULT_SLIPPAGE_BPS,
     },
 }
 
@@ -112,3 +123,28 @@ def round_trip(entry, exit_price, quantity, model, side="buy"):
     result["buy_value"] = entry_costs["notional"] if entry_side == "buy" else exit_costs["notional"]
     result["sell_value"] = entry_costs["notional"] if entry_side == "sell" else exit_costs["notional"]
     return result
+
+
+def check_rates(model):
+    """Plain-language warnings about a cost model; an empty list when nothing stands out.
+
+    Never changes the model: a warning is for the user to read, not a correction.
+    """
+    notes = []
+    if not isinstance(model, dict) or model.get("name") != "india_equity_intraday":
+        return notes
+    rates = model.get("rates") or {}
+    exch = rates.get("exchange_transaction_rate")
+    if isinstance(exch, (int, float)) and NSE_EXCHANGE_RATE_REFERENCE > 0:
+        drift = abs(exch - NSE_EXCHANGE_RATE_REFERENCE) / NSE_EXCHANGE_RATE_REFERENCE
+        if drift > EXCHANGE_RATE_TOLERANCE:
+            notes.append(
+                "exchange charge is Rs %.2f per crore, %.0f%% away from the Rs %.2f reference: "
+                "check cost_model.rates.exchange_transaction_rate against the NSE circular"
+                % (exch * 1e7, drift * 100, NSE_EXCHANGE_RATE_REFERENCE * 1e7))
+    slip = rates.get("slippage_bps")
+    if isinstance(slip, (int, float)) and slip < 5:
+        notes.append(
+            "slippage is %g bps a side; real market-order fills usually cost 5 to 10 bps, "
+            "so these costs are likely understated" % slip)
+    return notes

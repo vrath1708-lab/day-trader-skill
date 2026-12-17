@@ -308,6 +308,25 @@ class PlanRules(unittest.TestCase):
             size.size_trade(plan(), cfg(), today="2026-10-20")
         self.assertIn("make a new plan", str(e.exception))
 
+    def test_cli_shows_cost_model_warnings_without_changing_the_model(self):
+        india = cfg(market="IN", budget=10000, cash_buffer_pct=0, max_position_pct=100,
+                    max_order_inr=10000, min_order_inr=1, max_loss_per_trade_inr=100,
+                    min_reward_risk=0, cost_model={"rates": {"slippage_bps": 0}})
+        with tempfile.TemporaryDirectory() as d:
+            c, pl = os.path.join(d, "config.json"), os.path.join(d, "plan.json")
+            with open(c, "w") as fh:
+                json.dump(india, fh)
+            with open(pl, "w") as fh:
+                json.dump(plan(symbol="RELIANCE", entry=1000, stop=950, target=1100, date="2026-12-16"), fh)
+            code, text, err = run(["--plan", pl, "--config", c, "--portfolio", os.path.join(d, "none"),
+                                   "--now", "2026-12-16 10:15", "--json"])
+            self.assertEqual(code, 0, err)
+            out = json.loads(text)
+            self.assertTrue(any("slippage is 0 bps" in n for n in out["notes"]), out["notes"])
+            self.assertEqual(out["sizing"]["estimated_cost_at_stop"],
+                             size.market_costs.round_trip(1000, 950, out["sizing"]["qty"],
+                                                          size.market_config.current()["cost_model"])["total"])
+
     def test_under_the_minimum_order(self):
         cheap = plan(symbol="ABC", entry=4.0, stop=3.0, target=5.0)
         s = size.size_trade(cheap, cfg(max_loss_per_trade_usd=1), today=TODAY)
@@ -321,8 +340,9 @@ class PlanRules(unittest.TestCase):
                     min_reward_risk=0)
         p = plan(symbol="RELIANCE", entry=1000, stop=990, target=1020)
         s = size.size_trade(p, india, today=TODAY)
-        self.assertEqual(s["qty"], 9)
-        self.assertEqual(s["gross_max_loss"], 90.0)
+        # 9 shares would risk 90 + about 18 of costs (12.54 of it slippage at 7 bps): over 100
+        self.assertEqual(s["qty"], 8)
+        self.assertEqual(s["gross_max_loss"], 80.0)
         self.assertGreater(s["estimated_cost_at_stop"], 0)
         self.assertLessEqual(s["max_loss_net"], 100)
         self.assertEqual(s["max_loss"], s["max_loss_net"])

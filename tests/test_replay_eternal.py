@@ -5,6 +5,7 @@ IST), saved during the day replay. The figures below are what the tools reported
 test keeps them from drifting.
 """
 
+import copy
 import os
 import shutil
 import tempfile
@@ -47,7 +48,8 @@ class EternalReplay(unittest.TestCase):
         trade = state["closed_trades"][0]
         self.assertEqual((trade["exit_reason"], trade["exit_price"]), ("stop", STOP))
         self.assertEqual(trade["closed_at"][:16], "2026-12-16T09:55")        # the 09:50-09:55 bar
-        self.assertEqual((trade["gross_pnl"], trade["total_costs"], trade["net_pnl"]), (-26.55, 3.92, -30.47))
+        # costs with the default 7 bps slippage: 3.92 of fees + 2.60 + 2.59 of slippage = 9.11
+        self.assertEqual((trade["gross_pnl"], trade["total_costs"], trade["net_pnl"]), (-26.55, 9.11, -35.66))
 
     def test_a_wide_stop_is_closed_at_the_flat_by_time(self):
         paper.open_trade("ETERNAL", QTY, ENTRY, 395.00, 440.00, "market", self.india, "2026-12-16T09:35:00",
@@ -56,10 +58,17 @@ class EternalReplay(unittest.TestCase):
         trade = paper._read_state(self.india, self.root)[1]["closed_trades"][0]
         self.assertEqual((trade["exit_reason"], trade["exit_price"]), ("flat_by", 406.85))   # the 15:15 bar's close
 
-    def test_costs_are_about_15_percent_of_the_risk(self):
-        cost = market_costs.round_trip(ENTRY, STOP, QTY, self.india["cost_model"])["total"]
+    def test_costs_are_about_15_percent_of_the_risk_before_slippage(self):
+        model = copy.deepcopy(self.india["cost_model"])
+        model["rates"]["slippage_bps"] = 0
+        cost = market_costs.round_trip(ENTRY, STOP, QTY, model)["total"]
         self.assertEqual(cost, 3.92)
         self.assertAlmostEqual(cost / ((ENTRY - STOP) * QTY), 0.148, places=3)
+
+    def test_costs_are_about_a_third_of_the_risk_with_default_slippage(self):
+        cost = market_costs.round_trip(ENTRY, STOP, QTY, self.india["cost_model"])["total"]
+        self.assertEqual(cost, 9.11)
+        self.assertAlmostEqual(cost / ((ENTRY - STOP) * QTY), 0.343, places=3)
 
     def test_the_10_15_entry_was_late(self):
         """At 10:15 the last close 410.65 sat 0.30 above the stop: the exit planner's LATE warning."""

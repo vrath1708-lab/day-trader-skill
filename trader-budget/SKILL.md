@@ -112,8 +112,13 @@ rates as a reference, not as a claim about the ticket-only broker adapter.
 Rates change and brokerage depends on the selected broker: verify them before
 trading. Override individual `cost_model.rates` values in the shared config;
 rates are decimal fractions (for example `0.00025` means 0.025%) and
-`slippage_bps` is basis points. The default slippage is `0.0` only to make
-the calculation explicit; **TODO: set a realistic slippage assumption**.
+`slippage_bps` is basis points. The default slippage is 7 bps a side
+(0.07 %), a conservative middle of the usual 5 to 10 bps for market orders in
+liquid NSE stocks; before 17 Dec 2026 it was 0 (perfect fills). The exchange
+transaction charge defaults to Rs 306.99 per crore (0.0030699 %). When a
+config sets slippage under 5 bps, or an exchange rate more than 5 % away from
+that reference, sizing prints a "Cost model:" note; it never changes your
+rates.
 The defaults were checked against the
 [published charge schedule](https://zerodha.com/charges/) on 2026-12-15;
 recheck them when using a different broker or after a rate change.

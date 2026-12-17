@@ -936,6 +936,7 @@ def run_plan(a, cfg):
                          % (sym, ppath, ("from " + to_eastern(t).strftime("%Y-%m-%d %H:%M")
                                          + " " + market_config.current()["timezone_name"])
                             if t else "undated", FRESH_MINUTES))
+    notes.extend("Cost model: " + n + "." for n in market_costs.check_rates(market_config.current().get("cost_model")))
     cash = None
     if a.portfolio and os.path.exists(a.portfolio):
         pf = read_json(a.portfolio, "portfolio")

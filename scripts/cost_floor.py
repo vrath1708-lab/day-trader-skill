@@ -26,7 +26,7 @@ if _ROOT not in sys.path:
 import market_costs  # noqa: E402
 
 PRICES = (100.0, 400.0, 1500.0, 4000.0)
-SLIPPAGE_BPS = (0.0, 5.0, 10.0)          # 0, 0.05 % and 0.10 % a side
+SLIPPAGE_BPS = (0.0, 5.0, 7.0, 10.0)     # 0, 0.05 %, the 0.07 % default and 0.10 % a side
 STOPS_PCT = [round(0.05 * i, 2) for i in range(1, 201)]   # 0.05 % .. 10 %
 
 
@@ -90,8 +90,9 @@ def report(capital, max_loss, limit, watchlist=None):
                   "the max loss barely does."]
     hits = _watchlist_hits(watchlist) if watchlist else []
     if hits:
-        lines += ["", "Watchlist hits against the floor (opening-range midpoint stop, slippage 0):"]
-        model = model_with_slippage(0)
+        bps = market_costs.DEFAULT_SLIPPAGE_BPS
+        lines += ["", "Watchlist hits against the floor (opening-range midpoint stop, slippage %g bps a side):" % bps]
+        model = model_with_slippage(bps)
         for h in hits:
             pct = (h["entry"] - h["stop"]) / h["entry"] * 100
             qty, cost, risk, share = cost_share(h["entry"], pct, capital, max_loss, model)

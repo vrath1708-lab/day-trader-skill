@@ -980,7 +980,9 @@ class IndiaOrbCostFilter(unittest.TestCase):
         est = scan.market_costs.round_trip(413.30, 410.35, qty, model, "buy")["total"]
         self.assertEqual(check["est_costs"], est)
         self.assertAlmostEqual(check["cost_share"], est / (2.95 * qty), places=4)
-        self.assertTrue(0.14 < check["cost_share"] < 0.16)       # about 15%, as in the live review
+        # about 34% with the default 7 bps slippage (about 15% of it is fees, as in the live
+        # review; the other 19% is slippage on a 0.7% stop)
+        self.assertTrue(0.33 < check["cost_share"] < 0.35)
         self.assertEqual(doc["cost_filter"]["max_cost_share"], 0.10)
         self.assertEqual(doc["cost_filter"]["stop_rule"], "or-mid")
 
@@ -1018,7 +1020,7 @@ class IndiaOrbCostFilter(unittest.TestCase):
         self.assertNotIn("cost_check", doc["hits"][0])
 
     def test_config_max_cost_share_and_cli_override(self):
-        self.config({"market": "IN", "max_loss_per_trade_inr": 500, "max_cost_share": 0.2})
+        self.config({"market": "IN", "max_loss_per_trade_inr": 500, "max_cost_share": 0.4})
         _, _, _, doc = self.orb()
         self.assertEqual(len(doc["hits"]), 2)
         _, _, _, doc = self.orb("--max-cost-share", "0.1")
