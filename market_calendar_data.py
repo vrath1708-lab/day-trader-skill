@@ -119,3 +119,50 @@ INDIA_CALENDARS = {
         },
     },
 }
+
+
+def validate_calendar(calendar):
+    """Return a list of problems with one exchange calendar; empty when it is clean.
+
+    Checks only what can be checked without the circular itself: every date is
+    a real ISO date in a year the calendar claims, trading holidays never fall
+    on a weekend (exchanges list weekday closures only), each year has its
+    sources recorded, and the claimed years match the dates present.
+    Settlement holidays may fall on a weekend (banks list those too), so they
+    are only checked for format and year.
+    """
+    import datetime as _dt
+    problems = []
+    name = calendar.get("exchange", "?")
+    years = tuple(calendar.get("calendar_years") or ())
+    if not years:
+        problems.append("%s: no calendar_years" % name)
+    for field in ("holidays", "settlement_holidays"):
+        seen_years = set()
+        for key, label in (calendar.get(field) or {}).items():
+            try:
+                day = _dt.date.fromisoformat(key)
+            except (TypeError, ValueError):
+                problems.append("%s %s: %r is not an ISO date" % (name, field, key))
+                continue
+            if day.isoformat() != key:
+                problems.append("%s %s: %r is not written YYYY-MM-DD" % (name, field, key))
+            if day.year not in years:
+                problems.append("%s %s: %s is outside calendar_years %s" % (name, field, key, years))
+            if field == "holidays" and day.weekday() >= 5:
+                problems.append("%s holidays: %s (%s) falls on a weekend" % (name, key, label))
+            if not str(label or "").strip():
+                problems.append("%s %s: %s has no name" % (name, field, key))
+            seen_years.add(day.year)
+        if field == "holidays":
+            for year in years:
+                if year not in seen_years:
+                    problems.append("%s holidays: none listed for %s" % (name, year))
+    sources = calendar.get("calendar_sources") or {}
+    for year in years:
+        entry = sources.get(str(year)) or {}
+        if not entry.get("trading"):
+            problems.append("%s: no trading-holiday source recorded for %s" % (name, year))
+        if not entry.get("verified_on"):
+            problems.append("%s: no verified_on date for %s" % (name, year))
+    return problems

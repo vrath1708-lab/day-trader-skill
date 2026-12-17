@@ -391,11 +391,29 @@ class Network(unittest.TestCase):
         self.assertEqual(self.sleeps, [])
         self.assertIn("query1", self.calls[1])
 
+    def pin_today(self, utc):
+        # The tool measures "how far back" from the real date; pin it so the
+        # test does not expire once 2026-10-19 is more than 60 days ago.
+        real = entry.utc_now
+        entry.utc_now = lambda: utc
+        self.addCleanup(setattr, entry, "utc_now", real)
+
     def test_still_busy_is_one_plain_error(self):
+        self.pin_today(datetime.datetime(2026, 10, 19, 14, 15, tzinfo=datetime.timezone.utc))
         self.answers(429, 429, 429, 429)
         code, out, err = run(["check", "TSLA", "--now", "2026-10-19 10:15"])
         self.assertEqual(code, 1)
         self.assertIn("HTTP 429", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_day_past_yahoos_5m_history_is_one_plain_error(self):
+        # Regression: found when the test above expired on 17 Dec 2026.
+        self.pin_today(datetime.datetime(2026, 12, 17, 14, 15, tzinfo=datetime.timezone.utc))
+        self.answers()
+        code, out, err = run(["check", "TSLA", "--now", "2026-10-19 10:15"])
+        self.assertEqual(code, 1)
+        self.assertIn("about 60 days", err)
+        self.assertEqual(self.calls, [])
         self.assertNotIn("Traceback", err)
 
     def test_unknown_ticker_404(self):
