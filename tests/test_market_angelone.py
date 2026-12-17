@@ -242,6 +242,32 @@ class Requests(Base):
             self.provider(net).fetch("INFY")
         self.assertIn("rate limiting", str(ctx.exception))
 
+    # Regression: live on 2026-12-17 Angel One answered its rate limit with HTTP 403 and a
+    # plain-text body, and the tool blamed an expired JWT.
+    RATE_403 = (403, "Access denied because of exceeding access rate")
+
+    def test_403_rate_limit_waits_once_then_retries(self):
+        net = FakeNet([self.RATE_403, ok(bars("2026-12-16"))])
+        self.provider(net).fetch("INFY")
+        self.assertIn(ao.BACKOFF, self.sleeps)
+        self.assertEqual(len(net.requests), 2)
+
+    def test_403_rate_limit_twice_says_rate_limiting_not_jwt(self):
+        net = FakeNet([self.RATE_403, self.RATE_403])
+        with self.assertRaises(market_data.ProviderError) as ctx:
+            self.provider(net).fetch("INFY")
+        message = str(ctx.exception)
+        self.assertIn("rate limiting (HTTP 403: Access denied because of exceeding access rate)", message)
+        self.assertNotIn("JWT", message)
+
+    def test_other_403_still_points_at_the_login(self):
+        net = FakeNet([(403, json.dumps({"status": False, "message": "Invalid Token", "errorcode": "AG8001"}))])
+        with self.assertRaises(market_data.ProviderError) as ctx:
+            self.provider(net).fetch("INFY")
+        self.assertIn("JWT may have expired", str(ctx.exception))
+        self.assertIn("AG8001 Invalid Token", str(ctx.exception))
+        self.assertEqual(len(net.requests), 1)
+
     def test_status_false_is_reported_with_angel_ones_message(self):
         net = FakeNet([(200, json.dumps({"status": False, "message": "Something Went Wrong",
                                          "errorcode": "AB1004", "data": None}))])

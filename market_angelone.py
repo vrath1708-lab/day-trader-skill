@@ -38,6 +38,7 @@ API_KEY_ENV = "ANGELONE_API_KEY"
 JWT_ENV = "ANGELONE_JWT_TOKEN"
 DEFAULT_REQUESTS_PER_SECOND = 1.0
 BACKOFF = 5.0                      # seconds to wait once after an HTTP 429
+RATE_LIMIT_TEXT = "exceeding access rate"   # Angel One's 403 body when rate limiting
 INSTRUMENTS_MAX_AGE_DAYS = 7
 DEFAULT_INSTRUMENTS_FILE = os.path.join("trader", "cache", "angelone-scrip-master.json")
 DEFAULT_CACHE_DIR = os.path.join("trader", "cache", "angelone")
@@ -229,12 +230,14 @@ class AngelOneProvider:
                 return self._opener(request)
             except urllib.error.HTTPError as exc:
                 detail = _error_detail(exc)
-                if exc.code == 429:
+                # Angel One signals its rate limit as HTTP 403 with this text, not 429.
+                if exc.code == 429 or (exc.code == 403 and RATE_LIMIT_TEXT in detail.lower()):
                     if attempt == 0:
                         self._sleep(BACKOFF)
                         continue
-                    raise market_data.ProviderError("Angel One is rate limiting (HTTP 429%s); wait and "
-                                                    "try again" % detail)
+                    raise market_data.ProviderError("Angel One is rate limiting (HTTP %d%s); wait a minute "
+                                                    "and try again, or lower angelone_requests_per_second"
+                                                    % (exc.code, detail))
                 if exc.code in (401, 403):
                     raise market_data.ProviderError(
                         "Angel One refused the request for %s (HTTP %d%s): the JWT may have expired or the "
@@ -452,7 +455,10 @@ def _error_detail(exc):
     try:
         doc = json.loads(body)
     except ValueError:
-        return ""
+        # Angel One answers some refusals in plain text, e.g. the rate limit's
+        # "Access denied because of exceeding access rate" (seen live 2026-12-17).
+        text = " ".join(body.split())[:200]
+        return ": %s" % text if text else ""
     if not isinstance(doc, dict):
         return ""
     code = doc.get("errorcode") or doc.get("error_type")
