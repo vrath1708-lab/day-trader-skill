@@ -81,6 +81,16 @@ For India, set `"market": "IN"`. That profile uses Asia/Kolkata, NSE hours
 the configured close. NSE is the default exchange; set `"exchange": "BSE"` to
 select BSE's calendar, `.BO` suffix and `^BSESN` swing benchmark.
 
+Switching an existing US config to India: a time you set is kept when it is
+valid in the India session (for example `"no_entries_before": "09:45"`, a
+later first entry than the India default 09:30). The US defaults that are not
+valid for India are replaced with the India default, and each replacement
+prints one `NOTE:` line on stderr (once per run) naming the key, the ignored
+value and the value used: `no_entries_after` 15:30 (at the India close, so
+15:00 is used), `flat_by` 15:55 (after the close, so 15:15 is used) and
+`broker` `alpaca` (India uses `ticket_only`). Set your own India values to
+silence the note.
+
 The bundled NSE and BSE trading and settlement calendars are verified for
 2026. Settlement-only holidays do not close the regular trading session.
 Muhurat sessions are reported separately and are never treated as normal
@@ -200,14 +210,19 @@ gives "Angel One provider not configured" with nothing fetched.
 ### Switching providers and fallback
 
 - `--provider yahoo|groww|angelone` on scan, swing, entry, exit, the Time
-  Machine and `scripts/daily.py` overrides `data_provider` for one run. An
-  unknown name stops with an error.
+  Machine and `scripts/daily.py` overrides `data_provider` for one run, placed
+  before or after the subcommand (`scan.py --provider angelone daily` and
+  `scan.py daily --provider angelone` are the same). An unknown name stops
+  with an error, and so does `groww` or `angelone` in a US run; neither ever
+  falls back to Yahoo silently.
 - `"data_fallback": ["yahoo"]` (off by default) lets entry, exit, swing and
   the Time Machine refetch a symbol's whole series from the next provider when
   the first fails. Each fallback prints `FALLBACK: ...`, results are labelled
   with the provider that supplied them, and a run that used more than one says
   `MIXED PROVIDERS`. A series is never spliced from two providers. The scanner
-  does not fall back: a failed symbol is listed as failed.
+  does not fall back: a failed symbol is listed as failed with its reason, and
+  when every symbol fails (an unconfigured provider, say) it prints `Could not
+  run:` with the reason, exits 1 and leaves `trader/watchlist.json` unchanged.
 - `scripts/compare_providers.py` compares two providers (or two saved chart
   files) bar by bar: missing bars, OHLC and volume differences beyond a
   tolerance, and a consistent timestamp offset.

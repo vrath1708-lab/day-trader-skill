@@ -113,8 +113,10 @@ class SwingTest(unittest.TestCase):
             series, "TEST", self.config, market_config.to_utc(before_close, self.config),
             before_close, "1h")), 0)
         series["t"][1] += 60
-        with self.assertRaises(swing.SwingError):
-            self.bars(series, "1h")
+        # off the 60-minute grid (like Yahoo's live tick): skipped as the SKILL says, never a candle
+        rows = self.bars(series, "1h")
+        self.assertEqual(len(rows), 5)
+        self.assertNotIn(series["t"][1], [row["timestamp"] for row in rows])
 
     def test_weekly_aggregation_excludes_an_open_week(self):
         as_of = datetime.datetime(2026, 12, 19, 12, 0)

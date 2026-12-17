@@ -305,7 +305,7 @@ class Daily(unittest.TestCase):
         self.assertEqual({h["symbol"]: h["setups"] for h in hits}, self.EXPECT)
         self.assertEqual(last, D(2026, 10, 16))
         self.assertEqual(counts, {"requested": 19, "fetched": 19, "illiquid": 0, "short": 0, "scanned": 19,
-                                  "hits": 15})
+                                  "hits": 15, "behind": {}})          # every close is from Oct 16
         for sym, tag in self.REEL.items():
             self.assertIn(tag, self.EXPECT[sym], sym)
         blk = [h for h in hits if h["symbol"] == "BLK"][0]
@@ -461,7 +461,9 @@ class Orb(unittest.TestCase):
         hits, counts, failed = scan.scan_orb(spark_like, self.syms, D(2026, 10, 19), DT(2026, 10, 19, 10, 15), 15,
                                              0, 0, confirm)
         self.assertEqual(len(hits), 42)
-        self.assertEqual(counts["candidates"], len(asked))
+        # every candidate, plus each spark-gapped chart rechecked on its v8 chart (PARA: the gap is real)
+        self.assertEqual(counts["candidates"] + counts["rechecked"], len(asked))
+        self.assertEqual(counts["unusable_on_v8"], ["PARA"])
         self.assertLess(len(asked), 231)                   # stage 1 skipped most charts
 
         def broken(sym):
@@ -816,7 +818,10 @@ class Cli(unittest.TestCase):
         self.assertIn("231 usable; 95 candidates, 10 confirmed", text)
         self.assertIn("PARTIAL: 85 more candidates were not checked", text)
         self.assertIn("5 of the 10 checked charts closed above their opening-range high by 10:15 AM", text)
-        self.assertEqual(sum(1 for c in calls if c.startswith("/v8/")), 10)
+        # 10 confirmations plus 1 recheck: PARA's spark gap goes to its v8 chart, which has the gap too
+        self.assertEqual(sum(1 for c in calls if c.startswith("/v8/")), 11)
+        self.assertIn("Rechecked 1 chart with a gap in the spark data on the v8 chart: 1 still missing a bar "
+                      "(PARA).", text)
         self.assertEqual(sum(1 for c in calls if c.startswith("/v7/")), 12)   # 234 symbols, 20 a request
         self.assertTrue(all("range=1d&interval=5m" in c for c in calls))
 
@@ -1003,8 +1008,12 @@ class IndiaOrbCostFilter(unittest.TestCase):
         share = doc["left_out_for_costs"][0]["cost_check"]["cost_share"]
         self.assertIn("2 of 2 charts closed above their opening-range high by 09:40; 1 is left out for "
                       "costs (below), 1 kept:", text)
-        self.assertIn("Left out for costs (estimated costs >= 10%% of the risk at the opening-range-midpoint "
-                      "stop): ETERNAL %.1f%%." % (share * 100), text)
+        # a COST-DOMINATED name is listed once, on its own line, not also in the summary
+        self.assertIn("Left out for costs (estimated costs >= 10% of the risk at the opening-range-midpoint "
+                      "stop):\n", text)
+        self.assertIn("COST-DOMINATED: skip  ETERNAL", text)
+        self.assertIn("costs %.1f%% of the risk" % (share * 100), text)
+        self.assertEqual(text.count("ETERNAL"), 1)
         self.assertIn("1 hit, 1 left out for costs", text)
 
     def test_all_left_out_is_exit_1_and_said(self):

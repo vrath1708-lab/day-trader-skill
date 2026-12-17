@@ -50,7 +50,8 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
   `relative_strength_bars`, indicator periods) counts bars of the selected
   timeframe, so the default 200-bar minimum means 200 weeks in weekly mode.
 - The default NSE universe is the configured editable NIFTY 50 CSV. Set
-  `universe_file`, pass `--symbols`, or cap work with `--limit`.
+  `universe_file`, pass `--symbols`, or cap work with `--limit`. An empty
+  `--symbols ""` is refused rather than read as "the whole universe".
 - For US, use `--symbols` or first create `trader/universe.txt` with
   `python3 trader-scanner/scan.py universe`.
 - Yahoo data is public, unofficial and can be delayed, incomplete or corrected.
@@ -66,6 +67,8 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
   Groww section for the token, timestamp assumptions and limits.
 - OHLCV arrays must align, prices and volume must be valid, and duplicate
   daily bars or timestamps are rejected. Bars after `--as-of` are removed.
+  An `--as-of` later than the real clock is refused: it would read the bar
+  still in progress as a finished one.
 - In hourly and 4-hour mode, a candle with a price range but zero volume is
   treated as missing volume, because price cannot move without trades (Yahoo
   reports 0 for most NSE 09:15 hourly candles). A 4-hour block containing one
@@ -73,8 +76,9 @@ equity symbols are accepted; the configured Yahoo suffix is added automatically.
   component is left out and the remaining weights are rescaled. Each
   candidate reports `bars_without_volume`. Flat zero-volume candles keep 0.
 - Daily bars for the current market date are omitted until the configured
-  close. Hourly candles outside regular market hours, off the 60-minute grid,
-  or extending beyond the session close are excluded; the short final Indian
+  close. Hourly candles outside regular market hours, off the 60-minute grid
+  (including Yahoo's live tick, like 13:38:31, during the session), or
+  extending beyond the session close are excluded and never used as a candle; the short final Indian
   15:15 candle is not treated as a full hour.
 - 4-hour bars are session-anchored: four hourly candles from the open, with
   a shorter last block (NSE 13:15-15:30, NYSE 13:30-16:00). Only in 4-hour
@@ -163,7 +167,12 @@ example row is illustrative only; replace it with values you have verified.
 Results are written to `trader/swing-watchlist.json` unless `--no-write` is
 used. Each candidate includes the bar date, timeframe, benchmark-relative
 return, indicator readings, weekly trend, score breakdown, effective weights
-and fundamentals status/source. Failed symbols and their reasons are listed.
+and fundamentals status/source. Failed symbols and their reasons are listed,
+in the text output (`Failed:`) and under `failures` in the JSON. A symbol
+whose last bar is older than the newest among the ranked symbols (its
+provider has no later bar) is still ranked on its own bars but flagged
+`BEHIND` in the text and with `lag` in the JSON; the missing bar is never
+filled.
 
 There is deliberately no broker integration, order ticket, position sizing,
 or trade execution in this skill. Never describe a ranked chart as a buy,

@@ -188,6 +188,20 @@ def parse_now(text):
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
+def refuse_future_now(a, now_utc):
+    """A --now later than the real clock would read the bar still in progress as finished
+    (today's partial daily bar as a close, a 5-minute bar as complete): refuse it."""
+    if not getattr(a, "now", None):
+        return
+    real = parse_now(None)
+    if now_utc > real + datetime.timedelta(minutes=1):
+        label = market_config.current()["timezone_label"]
+        raise ScanError("--now %s is later than the real clock (%s %s): a future --now would read the bar "
+                        "still in progress as a finished one. Leave --now out, or give a time that has passed."
+                        % (to_eastern(now_utc).strftime("%Y-%m-%d %H:%M"),
+                           to_eastern(real).strftime("%Y-%m-%d %H:%M"), label))
+
+
 def parse_hhmm(text, flag="--at"):
     m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", text or "")
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
@@ -548,7 +562,7 @@ def find_setups(closes):
 
 def scan_daily(data, symbols, now_utc, min_price, min_volume, context=None):
     """Pure. data = {SYM: series}. Returns (hits, counts, last_date)."""
-    hits, dates = [], {}
+    hits, dates, last_by_symbol = [], {}, {}
     counts = {"requested": len(symbols), "fetched": 0, "illiquid": 0, "short": 0, "scanned": 0}
     for sym in symbols:
         s = data.get(sym)
@@ -575,6 +589,7 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume, context=None):
         counts["scanned"] += 1
         d_last = bars[-1][0]
         dates[d_last] = dates.get(d_last, 0) + 1
+        last_by_symbol[sym] = d_last
         closes = [c for _, c in bars]
         tags, nums = find_setups(closes)
         if tags:
@@ -602,6 +617,13 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume, context=None):
     hits.sort(key=lambda h: (-(h["price"] * (h["volume"] or 0)), h["symbol"]))  # most dollars traded first
     last_date = max(dates, key=lambda d: (dates[d], d)) if dates else None
     counts["hits"] = len(hits)
+    # A symbol whose newest close is older than the scan's (a null close from the provider) is
+    # flagged, never filled: it was scored on that older close.
+    counts["behind"] = {sym: d.isoformat() for sym, d in sorted(last_by_symbol.items())
+                        if last_date and d < last_date}
+    for h in hits:
+        if h["symbol"] in counts["behind"]:
+            h["behind"] = "close is from %s, behind the scan's %s close" % (h["close_date"], last_date.isoformat())
     return hits, counts, last_date
 
 
@@ -723,11 +745,22 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
     """stage1 = {SYM: series} with closes (spark or v8). confirm(sym) -> series with highs/lows
     (None = use the stage-1 series). With confirm and max_confirm, only the max_confirm most
     traded candidates (price x volume so far) are confirmed; the rest are counted as unconfirmed.
+
+    With confirm, stage 1 only selects: a chart whose stage-1 (spark) bars have a gap but which
+    has bars today is rechecked on its v8 chart (spark skips some bars the v8 chart has), and is
+    dropped as unusable only when the v8 chart has the gap too (named in unusable_on_v8). The
+    rechecks are capped by max_confirm as well, most traded first; any not rechecked stay unusable.
     Returns (hits, counts, failed {sym: why})."""
     n_range = or_minutes // BAR_MIN
     counts = {"requested": len(symbols), "fetched": 0, "unusable": 0, "illiquid": 0, "scanned": 0,
-              "candidates": 0, "confirmed": 0, "unconfirmed": 0, "unusable_symbols": []}
-    hits, failed, cands = [], {}, []
+              "candidates": 0, "confirmed": 0, "unconfirmed": 0, "unusable_symbols": [],
+              "rechecked": 0, "unusable_on_v8": [], "not_rechecked": []}
+    hits, failed, cands, gaps = [], {}, [], []
+
+    def volume_of(series, bars):
+        return sum(b["v"] for b in bars) if series.get("v") else \
+            (series.get("meta") or {}).get("regularMarketVolume") or 0
+
     for sym in symbols:
         s = stage1.get(sym)
         if not s:
@@ -735,10 +768,13 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         counts["fetched"] += 1
         bars = session_bars(s, day, cutoff)
         if not usable(bars, day, cutoff, n_range):
+            if confirm is not None and bars:
+                gaps.append((sym, bars[-1]["c"] * volume_of(s, bars)))
+                continue
             counts["unusable"] += 1
             counts["unusable_symbols"].append(sym)
             continue
-        vol = sum(b["v"] for b in bars) if s.get("v") else (s.get("meta") or {}).get("regularMarketVolume") or 0
+        vol = volume_of(s, bars)
         if bars[-1]["c"] < min_price or vol < min_volume:
             counts["illiquid"] += 1
             continue
@@ -750,9 +786,36 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         cands.sort(key=lambda x: -x[2])
         counts["unconfirmed"] = len(cands) - max_confirm
         cands = cands[:max_confirm]
-    for sym, bars, _ in cands:
+    if gaps and max_confirm and len(gaps) > max_confirm:
+        gaps.sort(key=lambda x: -x[1])
+        for sym, _ in gaps[max_confirm:]:
+            counts["unusable"] += 1
+            counts["unusable_symbols"].append(sym)
+            counts["not_rechecked"].append(sym)
+        gaps = gaps[:max_confirm]
+    for sym, _ in gaps:
+        counts["rechecked"] += 1
+        try:
+            s2 = confirm(sym)
+        except ScanError as e:
+            failed[sym] = str(e)
+            continue
+        full = session_bars(s2, day, cutoff)
+        if not usable(full, day, cutoff, n_range):
+            counts["unusable"] += 1
+            counts["unusable_symbols"].append(sym)
+            counts["unusable_on_v8"].append(sym)
+            continue
+        vol = volume_of(s2, full)
+        if full[-1]["c"] < min_price or vol < min_volume:
+            counts["illiquid"] += 1
+            continue
+        counts["scanned"] += 1
+        if orb_candidate(full, n_range):
+            cands.append((sym, full, None))
+    for sym, bars, value in cands:
         full = bars
-        if confirm is not None:
+        if confirm is not None and value is not None:
             try:
                 s2 = confirm(sym)
             except ScanError as e:
@@ -1056,6 +1119,45 @@ def source_name(a, yahoo_label):
         if using_broker(a) else yahoo_label
 
 
+def provider_label():
+    """The selected provider's display name (Groww Trade API, Angel One SmartAPI, ...)."""
+    name = market_data.selected_provider()
+    return market_data.PROVIDER_LABELS.get(name, name)
+
+
+def failure_reasons(failures, limit=3):
+    """{sym: why} -> lines "SYM, SYM: why" for the first `limit` distinct reasons."""
+    groups = {}
+    for sym, why in failures.items():
+        why = str(why)
+        if why.startswith("not requested: "):
+            why = why[len("not requested: "):]
+        groups.setdefault(why, []).append(sym)
+    lines = []
+    for why, syms in list(groups.items())[:limit]:
+        lines.append("%s%s: %s" % (", ".join(syms[:5]), " and %d more" % (len(syms) - 5) if len(syms) > 5 else "",
+                                   why))
+    if len(groups) > limit:
+        lines.append("... and %d other reason%s (all are in --json under failures)"
+                     % (len(groups) - limit, "" if len(groups) - limit == 1 else "s"))
+    return lines
+
+
+def print_failures(failures):
+    if failures:
+        print("Failed:")
+        for line in failure_reasons(failures):
+            print("  " + line)
+
+
+def could_not_run(a, n, failures):
+    """Every symbol failed: say so plainly, keep the existing watchlist, exit 1."""
+    print("Could not run: none of the %s chart%s came back, so nothing was scanned and %s was not changed."
+          % ("{:,}".format(n), "" if n == 1 else "s", a.out))
+    print_failures(failures)
+    return 1
+
+
 def fetch_broker(symbols, interval, days, a=None):
     """One broker chart per symbol (neither broker documents a batch endpoint). A refused
     token or account (HTTP 401/403) or missing credentials stop the run instead of repeating
@@ -1095,6 +1197,11 @@ def read_symbols(a, offline_syms=None):
             raise ScanError("no universe file at %s; run `scan.py universe`, set universe_file in "
                             "trader/config.json or pass --symbols" % path)
         syms = symbols_from_file(path)
+    if market_config.current()["market"] == "IN":
+        try:
+            syms = [market_config.base_symbol(s) for s in syms]   # TCS.NS -> TCS, as the other skills want
+        except market_config.MarketConfigError as e:
+            raise ScanError(str(e))
     out = []
     for s in syms:
         if s not in out:
@@ -1239,22 +1346,31 @@ def cmd_universe(a):
 def cmd_daily(a):
     t0 = time.time()
     now = parse_now(a.now)
+    refuse_future_now(a, now)
     offline_syms = None
     if a.offline:
         data, failed = load_offline(a.offline)
         offline_syms = sorted(set(data) | set(failed))
     symbols = read_symbols(a, offline_syms)
+    context, context_summary = load_context(a, symbols, now)   # a bad --news/--sectors file stops here
     if using_broker(a):
-        progress(a, "Fetching daily candles for %s symbols from Groww (one request each)..."
-                 % "{:,}".format(len(symbols)))
+        progress(a, "Fetching daily candles for %s symbols from %s (one request each)..."
+                 % ("{:,}".format(len(symbols)), provider_label()))
         data, failed = fetch_broker(symbols, "1d", market_data.period_days("3mo"), a)
     elif not a.offline:
         progress(a, "Fetching daily closes for %s symbols (%s)..."
                  % ("{:,}".format(len(symbols)), _requests((len(symbols) + SPARK_MAX - 1) // SPARK_MAX)))
         data, failed = fetch_spark(symbols, "3mo", "1d", a.pause, a)
-    context, context_summary = load_context(a, symbols, now)
     hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume, context)
     nfailed = len(symbols) - counts["fetched"]
+    failures = {sym: (failed or {}).get(sym) or "no data" for sym in symbols if not data.get(sym)}
+    local = to_eastern(now)
+    sess = session(local.date())
+    partial_volume = None
+    if sess and sess[0] <= local.time() < sess[1]:
+        partial_volume = ("DURING THE SESSION: volume is the day so far (at %s %s), so the volume floor "
+                          "used a partial day; today's daily bar is left out until the close."
+                          % (clock_label(local.time()), market_config.current()["timezone_label"]))
     as_of = ("%s close" % last_date.isoformat()) if last_date else None
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "daily",
            "as_of": as_of, "universe": len(symbols), "scanned": counts["scanned"], "failed": nfailed,
@@ -1264,16 +1380,27 @@ def cmd_daily(a):
     stale = market_config.stale_close_note(last_date, now)
     if stale:
         doc["stale"] = stale
+    if counts["behind"]:
+        doc["behind"] = counts["behind"]
+    if partial_volume:
+        doc["partial_volume"] = partial_volume
+    if failures:
+        doc["failures"] = failures
     if context_summary:
         doc["context"] = context_summary
     if a.offline:
         doc["offline"] = os.path.basename(a.offline.rstrip("/"))
+    if not counts["fetched"]:
+        doc["could_not_run"] = True
+        if a.json:
+            print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
+            return 1
+        return could_not_run(a, len(symbols), failures)
     if not a.no_write:
         write_json(a.out, doc)
     if a.json:
         print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
         return 0 if hits else 1
-    local = to_eastern(now)
     cfg = market_config.current()
     print("Daily scan, %s %s, closes through %s (%s, daily closes only)." % (
         local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
@@ -1281,6 +1408,8 @@ def cmd_daily(a):
         source_name(a, "Yahoo spark")))
     if stale:
         print(stale)
+    if partial_volume:
+        print(partial_volume)
     print("Fetched %s of %s charts%s. %s passed the liquidity filter (%s+ and %s+ shares)%s; "
           "%s scanned." % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
                            (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",
@@ -1288,6 +1417,11 @@ def cmd_daily(a):
                            "{:,}".format(a.min_volume),
                            (", %d had under %d days" % (counts["short"], MIN_DAILY_BARS)) if counts["short"] else "",
                            "{:,}".format(counts["scanned"])))
+    print_failures(failures)
+    if counts["behind"]:
+        print("BEHIND (scored on an older close, not filled): %s."
+              % "; ".join("%s close is from %s" % (sym, d) for sym, d in list(counts["behind"].items())[:10])
+              + (" and %d more" % (len(counts["behind"]) - 10) if len(counts["behind"]) > 10 else ""))
     note = market_config.calendar_note(local.date(), cfg)
     if note:
         print("Calendar note: " + note)
@@ -1307,14 +1441,14 @@ def cmd_daily(a):
     for h in hits[:a.show]:
         print("  %-*s %*s  RSI %5.1f  score %5.1f  %s" % (
             sw, h["symbol"], pw, money(h["price"]), h["rsi"], h["score"],
-            ", ".join(LABEL[t] for t in h["setups"])))
+            ", ".join(LABEL[t] for t in h["setups"])) + ("  (BEHIND: %s)" % h["behind"] if "behind" in h else ""))
         if context_note(h):
             print("         " + context_note(h))
     if len(hits) > a.show:
         print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     if not a.no_write:
         print("Wrote %s (mode daily, %d hit%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s"))
-    print(NOTE + " Next: pick one chart, then /trader-news TICKER.")
+    print(NOTE + (" Next: pick one chart, then /trader-news TICKER." if hits else ""))
     return 0 if hits else 1
 
 
@@ -1326,6 +1460,7 @@ def _n(x):
 def cmd_orb(a):
     t0 = time.time()
     now = parse_now(a.now)
+    refuse_future_now(a, now)
     at = parse_hhmm(a.at) if a.at else None
     cfg = read_config(a.config)
     until = parse_hhmm(a.until or cfg.get("no_entries_after") or "15:30", "--until")
@@ -1343,11 +1478,14 @@ def cmd_orb(a):
                     raise ScanError("offline replay: give --at HH:MM or --now \"YYYY-MM-DD HH:MM\"")
     day, cutoff = orb_window(now, at, a.or_minutes, until, explicit_day)
     symbols = read_symbols(a, offline_syms)
+    if market_config.current()["market"] == "IN":
+        max_cost_share(market_config.current(), a.max_cost_share)    # a bad value stops before any request
+    context, context_summary = load_context(a, symbols, eastern_to_utc(cutoff))
     confirm = None
     if using_broker(a):
         today = to_eastern(parse_now(None)).date()
-        progress(a, "5-minute candles for %s symbols from Groww (one request each)..."
-                 % "{:,}".format(len(symbols)))
+        progress(a, "5-minute candles for %s symbols from %s (one request each)..."
+                 % ("{:,}".format(len(symbols)), provider_label()))
         # Groww candles already carry real highs and lows, so stage 2 needs no second fetch.
         data, failed = fetch_broker(symbols, "%dm" % BAR_MIN, market_data.groww_days_back(day, today), a)
     elif not a.offline:
@@ -1367,12 +1505,12 @@ def cmd_orb(a):
             if len(done) % 50 == 0:
                 progress(a, "  stage 2: %d v8 charts so far" % len(done))
             return parse_chart(yahoo_get(chart_path(sym, rng, "%dm" % BAR_MIN)), sym)
-    context, context_summary = load_context(a, symbols, eastern_to_utc(cutoff))
     hits, counts, failed2 = scan_orb(data, symbols, day, cutoff, a.or_minutes, a.min_price, a.min_volume, confirm,
                                      a.max_confirm, context)
     failed = dict(failed or {})
     failed.update(failed2)
     nfailed = len([s for s in symbols if s in failed])
+    failures = {s: failed[s] for s in symbols if s in failed}
     cfg = market_config.current()
     india = cfg["market"] == "IN"
     left_out, cost_skipped, cost_info = [], [], None
@@ -1397,10 +1535,20 @@ def cmd_orb(a):
         doc["left_out_for_costs"] = left_out
         if cost_skipped:
             doc["cost_check_skipped"] = [{"symbol": sym, "why": why} for sym, why in cost_skipped]
+    if failures:
+        doc["failures"] = failures
+    if counts["unusable_on_v8"]:
+        doc["unusable_on_v8"] = counts["unusable_on_v8"]
     if context_summary:
         doc["context"] = context_summary
     if a.offline:
         doc["offline"] = os.path.basename(a.offline.rstrip("/"))
+    if not counts["fetched"]:
+        doc["could_not_run"] = True
+        if a.json:
+            print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
+            return 1
+        return could_not_run(a, len(symbols), failures)
     if not a.no_write:
         write_json(a.out, doc)
     if a.json:
@@ -1423,6 +1571,16 @@ def cmd_orb(a):
              "{:,}".format(counts["scanned"]),
              (" (%s under the price / volume floor)" % "{:,}".format(counts["illiquid"])) if counts["illiquid"] else "",
              "{:,}".format(counts["candidates"]), "{:,}".format(counts["confirmed"])))
+    print_failures(failures)
+    if counts["rechecked"]:
+        print("Rechecked %s chart%s with a gap in the spark data on the v8 chart: %s still missing a bar%s."
+              % ("{:,}".format(counts["rechecked"]), "" if counts["rechecked"] == 1 else "s",
+                 "{:,}".format(len(counts["unusable_on_v8"])),
+                 (" (%s)" % ", ".join(counts["unusable_on_v8"][:10])) if counts["unusable_on_v8"] else ""))
+    if counts["not_rechecked"]:
+        print("PARTIAL: %s chart%s with a gap in the spark data %s not rechecked (--max-confirm); left out."
+              % ("{:,}".format(len(counts["not_rechecked"])), "" if len(counts["not_rechecked"]) == 1 else "s",
+                 "was" if len(counts["not_rechecked"]) == 1 else "were"))
     skipped = counts.get("unusable_symbols") or []
     if skipped:
         print("Left out for missing 5-minute bars (gaps are never filled): %s%s."
@@ -1459,9 +1617,12 @@ def cmd_orb(a):
     elif not left_out:
         print("No chart closed above its opening-range high by %s." % clock_label(cutoff))
     if left_out:
-        print("Left out for costs (estimated costs >= %s of the risk at the opening-range-midpoint stop): %s."
+        # each left-out name is listed once: a COST-DOMINATED one on its own line below, the rest here
+        plain = [h for h in left_out if not h["cost_check"].get("cost_dominated")]
+        print("Left out for costs (estimated costs >= %s of the risk at the opening-range-midpoint stop)%s"
               % (_pct(cost_info["max_cost_share"]).replace(".0%", "%"),
-                 ", ".join("%s %s" % (h["symbol"], _pct(h["cost_check"]["cost_share"])) for h in left_out)))
+                 (": " + ", ".join("%s %s" % (h["symbol"], _pct(h["cost_check"]["cost_share"]))
+                                   for h in plain) + ".") if plain else ":"))
         for h in left_out:
             ck = h["cost_check"]
             if ck.get("cost_dominated"):
@@ -1481,7 +1642,7 @@ def cmd_orb(a):
     if not a.no_write:
         print("Wrote %s (mode orb, %d hit%s%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s",
                                                    ", %d left out for costs" % len(left_out) if left_out else ""))
-    print(NOTE + " Next: pick one chart, then /trader-news TICKER and /trader-entry TICKER.")
+    print(NOTE + (" Next: pick one chart, then /trader-news TICKER and /trader-entry TICKER." if hits else ""))
     return 0 if hits else 1
 
 
@@ -1543,8 +1704,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     try:
         read_config(getattr(a, "config", "trader/config.json"))
+        if a.cmd != "universe":
+            market_data.selected_provider()   # --provider groww/angelone in a US run stops here
         return {"universe": cmd_universe, "daily": cmd_daily, "orb": cmd_orb}[a.cmd](a)
-    except ScanError as e:
+    except (ScanError, market_data.ProviderError) as e:
         print("scan.py: %s" % e, file=sys.stderr)
         return 1
     except KeyboardInterrupt:

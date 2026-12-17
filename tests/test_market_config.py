@@ -1,5 +1,7 @@
 import datetime
+import io
 import unittest
+from contextlib import redirect_stderr
 
 import market_config
 from _load import load
@@ -115,16 +117,46 @@ class MarketProfiles(unittest.TestCase):
         self.assertTrue(dec["calendar_expiry"].startswith("WARNING"))
 
     def test_switching_an_existing_us_example_config_uses_india_defaults(self):
-        cfg = market_config.configure({
-            "market": "IN",
-            "no_entries_before": "09:45",
-            "no_entries_after": "15:30",
-            "flat_by": "15:55",
-            "broker": "alpaca",
-        })
+        market_config._NOTES_SHOWN.clear()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            cfg = market_config.configure({
+                "market": "IN",
+                "no_entries_before": "09:45",
+                "no_entries_after": "15:30",
+                "flat_by": "15:55",
+                "broker": "alpaca",
+            })
+        # 09:45 is a valid India entry time and is kept; the values at or after the India close
+        # and the US broker are replaced, each with a visible note
         self.assertEqual((cfg["no_entries_before"], cfg["no_entries_after"], cfg["flat_by"]),
-                         ("09:30", "15:00", "15:15"))
+                         ("09:45", "15:00", "15:15"))
         self.assertEqual(cfg["broker"], "ticket_only")
+        notes = err.getvalue()
+        self.assertNotIn("no_entries_before", notes)
+        self.assertIn("no_entries_after 15:30", notes)
+        self.assertIn("using 15:00", notes)
+        self.assertIn("flat_by 15:55", notes)
+        self.assertIn("using 15:15", notes)
+        self.assertIn("broker 'alpaca'", notes)
+        self.assertIn("using 'ticket_only'", notes)
+        self.assertEqual(len(notes.strip().splitlines()), 3)
+
+    def test_india_config_note_is_shown_once_per_process(self):
+        market_config._NOTES_SHOWN.clear()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            market_config.configure({"market": "IN", "flat_by": "15:55"})
+            market_config.configure({"market": "IN", "flat_by": "15:55"})
+        self.assertEqual(err.getvalue().count("flat_by 15:55"), 1)
+
+    def test_explicit_india_entry_time_is_honoured_silently(self):
+        market_config._NOTES_SHOWN.clear()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            cfg = market_config.configure({"market": "IN", "no_entries_before": "09:45"})
+        self.assertEqual(cfg["no_entries_before"], "09:45")
+        self.assertEqual(err.getvalue(), "")
 
     def test_us_profile_keeps_dst_and_calendar(self):
         cfg = market_config.configure({"market": "US"})

@@ -46,10 +46,15 @@ class SwingError(ValueError):
     """Swing scanner input or market-data error."""
 
 
+def _utc_now():
+    """The real clock, naive UTC (tests may replace this)."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
+
+
 def parse_as_of(value, config):
     if not value:
-        utc = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-        return utc.replace(tzinfo=None), market_config.to_local(utc, config)
+        utc = _utc_now()
+        return utc, market_config.to_local(utc, config)
     text = str(value).strip().replace("Z", "+00:00")
     try:
         parsed = datetime.datetime.fromisoformat(text)
@@ -59,6 +64,13 @@ def parse_as_of(value, config):
         utc = market_config.to_utc(parsed, config)
     else:
         utc = parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    real = _utc_now()
+    if utc > real + datetime.timedelta(minutes=1):
+        raise SwingError("--as-of %s is later than the real clock (%s %s): a future --as-of would read the "
+                         "bar still in progress as a finished one. Leave --as-of out, or give a time that "
+                         "has passed." % (market_config.to_local(utc, config).strftime("%Y-%m-%d %H:%M"),
+                                          market_config.to_local(real, config).strftime("%Y-%m-%d %H:%M"),
+                                          config.get("timezone_label", "")))
     return utc, market_config.to_local(utc, config)
 
 
@@ -185,12 +197,10 @@ def normalize_bars(series, symbol, config, as_of_utc, as_of_local, timeframe):
             opening, closing = bounds
             if local.time() < opening or local.time() >= closing:
                 continue
-            if local.second or local.microsecond:
-                raise SwingError("%s has a sub-minute hourly timestamp at %s"
-                                 % (symbol, local.isoformat()))
-            if (local.hour * 60 + local.minute -
-                    (opening.hour * 60 + opening.minute)) % 60 != 0:
-                raise SwingError("%s has an off-grid hourly bar at %s" % (symbol, local.isoformat()))
+            if local.second or local.microsecond or (
+                    local.hour * 60 + local.minute - (opening.hour * 60 + opening.minute)) % 60 != 0:
+                # Yahoo's live tick (like 13:38:31) or any bar off the 60-minute grid: never a candle
+                continue
             end_local = local + datetime.timedelta(seconds=interval)
             if end_local.time() > closing or end_local.date() != day:
                 if timeframe != "4h":
@@ -514,8 +524,11 @@ def fetch_chart(symbol, interval, period, config):
 
 
 def _read_symbols(value, config):
-    if value:
+    if value is not None:
         symbols = [item.strip().upper() for item in value.replace(",", " ").split() if item.strip()]
+        if not symbols:
+            raise SwingError("--symbols is empty; give tickers like INFY,TCS, or leave --symbols out "
+                             "to scan the configured universe")
     else:
         path = market_config.bundled_path(config.get("universe_file") or
                                           (_SCANNER.DEFAULT_UNIVERSE if config["market"] == "US" else None))
@@ -716,6 +729,10 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
                     "values": None,
                 }),
             }
+            candidate["_last_ts"] = latest.get("timestamp", 0)
+            candidate["_last_label"] = (latest["date"].isoformat() if timeframe in DAILY_BASED or
+                                        not latest.get("local_time") else
+                                        latest["local_time"].strftime("%Y-%m-%d %H:%M"))
             if timeframe == "4h":
                 candidate["skipped_incomplete_sessions"] = skipped_sessions
             if timeframe in HOURLY_BASED:
@@ -724,6 +741,16 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
         except (SwingError, market_indicators.IndicatorError) as exc:
             failures[symbol] = str(exc)
     candidates.sort(key=lambda item: (-item["score"], item["symbol"]))
+    # A symbol whose last bar is older than the newest among the ranked ones (a provider gap) is
+    # flagged, never filled: it was ranked on older data.
+    if candidates:
+        newest = max(item["_last_ts"] for item in candidates)
+        newest_label = next(item["_last_label"] for item in candidates if item["_last_ts"] == newest)
+        for item in candidates:
+            last_ts, label = item.pop("_last_ts"), item.pop("_last_label")
+            if last_ts < newest:
+                item["lag"] = ("last bar %s is behind the others' last bar %s; ranked on older data, not filled"
+                               % (label, newest_label))
     last_dates = [item["bar_date"] for item in candidates]
     notes = [
         "Yahoo Finance is an unofficial public source; data may be delayed, incomplete, or corrected.",
@@ -822,6 +849,7 @@ def main(argv=None):
     market_data.start_run(args)
     try:
         config = market_config.load_config(args.config)
+        market_data.selected_provider(config)     # --provider groww/angelone in a US run stops here
         settings = validate_swing_config(config)
         if isinstance(args.pause, bool) or not math.isfinite(args.pause) or args.pause < 0:
             raise SwingError("--pause must be a non-negative finite number")
@@ -909,6 +937,9 @@ def main(argv=None):
                       % (item["symbol"], item["score"], item["relative_strength_pct"],
                          item["rsi"], item["weekly_trend"] or
                          ("n/a" if args.timeframe == "weekly" else "unavailable")))
+                if item.get("lag"):
+                    print("    BEHIND: %s" % item["lag"].replace(" is behind the others' last bar ",
+                                                                  ", the others' last is "))
                 if item.get("skipped_incomplete_sessions"):
                     print("    skipped %d incomplete session(s) for 4h bars"
                           % len(item["skipped_incomplete_sessions"]))
@@ -917,6 +948,12 @@ def main(argv=None):
                           % (item["bars_without_volume"], item["history_bars"],
                              "" if item["score_breakdown"].get("volume") is not None
                              else "; volume left out of the score"))
+            if result["failures"]:
+                print("Failed:")
+                for symbol, message in list(result["failures"].items())[:20]:
+                    print("  %s: %s" % (symbol, message))
+                if len(result["failures"]) > 20:
+                    print("  ... and %d more (all are in --json under failures)" % (len(result["failures"]) - 20))
             if "sector_rotation" in result:
                 rotation = result["sector_rotation"]
                 print("NSE sector indices through %s (benchmark %s): leader %s, laggard %s."
@@ -945,7 +982,7 @@ def main(argv=None):
             if not args.no_write:
                 print("Wrote %s." % args.out)
         return 0 if result["candidates"] else 1
-    except (SwingError, market_config.MarketConfigError) as exc:
+    except (SwingError, market_config.MarketConfigError, market_data.ProviderError) as exc:
         print("swing.py: %s" % exc, file=sys.stderr)
         return 1
     except KeyboardInterrupt:

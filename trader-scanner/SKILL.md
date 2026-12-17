@@ -41,7 +41,13 @@ Flags: `--min-price 5` and `--min-volume` (daily 1,000,000, orb 0),
 `--now "2026-10-19 10:15"` (configured market-local time) to pin the clock, `--offline PATH`
 to read saved Yahoo files, `--no-write`, `--show N`, `--json`. Exit code 0
 when the scan found something, 1 when it found nothing or could not run (the
-reason is one plain line).
+reason is one plain line). A `--now` later than the real clock is refused (it
+would read the bar still in progress as finished). Failed symbols are listed
+with their reason (the first few distinct reasons in text, every one under
+`failures` in `--json`). When every symbol fails, for example an unconfigured
+broker provider, it prints `Could not run:` with the reason, exits 1 and
+leaves the existing `trader/watchlist.json` unchanged. `--max-cost-share`,
+`--news` and `--sectors` are checked before any request.
 
 ## What it reads and writes
 
@@ -82,7 +88,13 @@ symbols take 298 requests. On Oct 20 2026 that took 145 seconds with the
 polite pause (0.3 s). Liquidity comes from the spark meta: last price at
 least `--min-price` and last session's volume at least `--min-volume`. Run it
 before the open or after the close: during the session the volume is the
-day's so far, and today's daily bar is left out until 4:00 PM.
+day's so far, and today's daily bar is left out until 4:00 PM; a run during
+the session prints a `DURING THE SESSION` line saying the volume floor used a
+partial day (`partial_volume` in the JSON). A symbol whose newest close is
+older than the scan's (the provider has no close for the last session, like a
+null close) is still scanned on its older close but flagged `BEHIND` in the
+text and listed under `behind` in the JSON (and `behind` on the hit); the
+missing close is never filled.
 
 The setups are computed from daily closes only (spark has no highs or lows),
 so they are close cousins of the reel's `refs/scan.py`, which used highs and
@@ -149,6 +161,11 @@ to CLOSE above the range high, at that bar's close time.
    request. A chart goes on only if a completed bar after the range closed at
    or above the highest close of the range. That is a necessary condition
    (the range high is at least every range close), so no breakout is lost.
+   Spark only selects charts here: spark skips some 5-minute bars that the v8
+   chart has, so a chart with a gap in its spark bars is not dropped but
+   rechecked on its v8 chart in stage 2 (at most `--max-confirm` of them, most
+   traded first). It is left out for a missing bar only when the v8 chart has
+   the gap too, and the scan names it.
 2. Stage 2, each candidate: the v8 chart with real highs and lows, one
    request each. Range high = the highest high of the range bars, range low =
    the lowest low. On a strong morning most charts are candidates, so stage 2
@@ -196,9 +213,13 @@ silently: it moves out of the hits to its own line and to
 
 ```
 2 of 2 charts closed above their opening-range high by 09:40; 1 is left out for costs (below), 1 kept:
-     09:35  WIDE   INR 111.00  range 95.00 to 110.00  +0.91% over  score 100.0  costs 1.3% of risk
-Left out for costs (estimated costs >= 10% of the risk at the opening-range-midpoint stop): ETERNAL 14.8%.
+     09:35  WIDE   INR 111.00  range 95.00 to 110.00  +0.91% over  score 100.0  costs 3.1% of risk
+Left out for costs (estimated costs >= 10% of the risk at the opening-range-midpoint stop):
+  COST-DOMINATED: skip  ETERNAL      stop 0.71% of price < 2.45% cost floor; costs 34.4% of the risk
 ```
+
+Each left-out name is listed once: a COST-DOMINATED one on its own line, any
+other after the colon with its cost share.
 
 `--max-cost-share 0` (or `"max_cost_share": 0`) turns the filter off. A
 hit whose risk at the or-mid stop is not above 0 is kept unchecked with a
@@ -245,6 +266,9 @@ Monday Oct 19 2026, scan at 10:15 AM over the reel's 234-ticker wall
 ```
 python3 scan.py orb --offline wall5m-2026-10-19.json.gz --now "2026-10-19 10:15" --min-price 0
 Fetched 233 of 234 charts (1 failed or had no data); 231 usable; 95 candidates, 95 confirmed with real highs and lows.
+Failed:
+  SQ: no data for SQ: No data found, symbol may be delisted
+Left out for missing 5-minute bars (gaps are never filled): PARA, WBD.
 42 of 231 charts closed above their opening-range high by 10:15 AM:
    9:50 AM  AMC         $2.97  range 2.90 to 2.96  +0.50% over
   ...
@@ -287,7 +311,7 @@ The shared `trader/config.json` selects `"market": "US"` (default) or
 `"market": "IN"`. For India, set `"market": "IN"` and choose
 `trader-scanner/nse_nifty50.csv` or `nse_nifty200.csv` with `universe_file`.
 The scan sends `.NS` symbols to Yahoo and writes bare NSE symbols for the
-other skills. See [README](../README.md#market-selection-and-indian-setup)
+other skills (`--symbols TCS.NS` is written as `TCS`). See [README](../README.md#market-selection-and-indian-setup)
 for the complete setup.
 
 With `"data_provider": "groww"` (India only), daily and ORB scans fetch one chart per symbol from Groww's read-only
@@ -309,8 +333,9 @@ and limits.
 `data_provider` in `trader/config.json` picks the candle source: `yahoo`
 (default), or for India `groww` or `angelone` (read-only historical candles;
 Angel One needs `ANGELONE_API_KEY` and `ANGELONE_JWT_TOKEN` in the
-environment). `--provider NAME` overrides it for one run; an unknown name stops
-with an error. `data_fallback` (off by default) does not apply to scans: a symbol the broker fails on is listed as failed, so a scan never mixes providers. Each fallback prints a
+environment). `--provider NAME` overrides it for one run, before or after the
+subcommand; an unknown name, or an India-only provider in a US run, stops
+with an error. The fetch line names the provider in use. `data_fallback` (off by default) does not apply to scans: a symbol the broker fails on is listed as failed with its reason, so a scan never mixes providers. Each fallback prints a
 `FALLBACK:` line and a run that used more than one provider says `MIXED
 PROVIDERS`; a series is never spliced from two providers. See the README's
 "Switching providers and fallback".

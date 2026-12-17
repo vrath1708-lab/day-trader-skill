@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sys
 from typing import Any, Dict, Optional, Tuple
 import market_costs
 from market_calendar_data import INDIA_CALENDARS
@@ -248,6 +249,7 @@ PROFILES: Dict[str, MarketProfile] = {
 }
 
 _ACTIVE: MarketProfile = copy.deepcopy(PROFILES["US"])
+_NOTES_SHOWN = set()    # (key, value) pairs already noted on stderr in this process
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
@@ -339,14 +341,23 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
             raise MarketConfigError("risk_profile %r must name an entry in risk_profiles"
                                     % active_risk_profile)
         overrides.update(risk_profiles[active_risk_profile])
+    replaced = []
     if market == "IN":
-        for key, us_default in (
-                ("no_entries_before", "09:45"),
-                ("no_entries_after", "15:30"),
-                ("flat_by", "15:55"),
-                ("broker", PROFILES["US"]["broker"])):
-            if overrides.get(key) == us_default:
+        # A config switched from US may still carry the US defaults. Keep any that are valid in
+        # the India session (no_entries_before 09:45 is a later, allowed entry time); replace only
+        # those that are not (a time at or after the India close, the US broker) with the India
+        # default, and say so on stderr.
+        try:
+            india_close = parse_time(overrides.get("close_time", PROFILES["IN"]["close_time"]))
+        except MarketConfigError:
+            india_close = parse_time(PROFILES["IN"]["close_time"])
+        for key, us_default in (("no_entries_after", PROFILES["US"]["no_entries_after"]), ("flat_by", "15:55")):
+            if overrides.get(key) == us_default and parse_time(us_default) >= india_close:
                 overrides.pop(key)
+                replaced.append((key, us_default, "at or after the India %s close" % india_close.strftime("%H:%M")))
+        if overrides.get("broker") == PROFILES["US"]["broker"]:
+            overrides.pop("broker")
+            replaced.append(("broker", PROFILES["US"]["broker"], "a US broker; India orders are manual tickets"))
     profile = copy.deepcopy(PROFILES[market])
     if market == "IN":
         profile.update(copy.deepcopy(INDIA_CALENDARS[exchange]))
@@ -496,6 +507,12 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
         flat -= datetime.timedelta(minutes=profile["flatten_minutes_before_close"])
         profile["flat_by"] = flat.strftime("%H:%M")
     _validate(profile)
+    for key, value, why in replaced:
+        if (key, value) not in _NOTES_SHOWN:
+            _NOTES_SHOWN.add((key, value))
+            shown = (lambda v: repr(v)) if key == "broker" else (lambda v: str(v))
+            print("NOTE: config %s %s is %s, so market IN ignores it, using %s."
+                  % (key, shown(value), why, shown(profile.get(key))), file=sys.stderr)
     _ACTIVE = profile
     return copy.deepcopy(profile)
 

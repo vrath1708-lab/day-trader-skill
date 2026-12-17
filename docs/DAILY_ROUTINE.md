@@ -64,13 +64,15 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
 Yahoo (free, unofficial, can lag) is the default. For India you can switch to a broker's read-only candles:
 
 - In `trader/config.json`: `"data_provider": "yahoo"`, `"groww"` or `"angelone"`. For one run only, add
-  `--provider angelone` to `scan.py`, `swing.py`, `entry.py`, `exit.py`, `timemachine.py` or `daily.py`.
-  An unknown name stops with an error; it never falls back silently.
+  `--provider angelone` to `scan.py`, `swing.py`, `entry.py`, `exit.py`, `timemachine.py` or `daily.py`
+  (before or after the subcommand). An unknown name, or an India-only provider in a US run, stops with an
+  error; it never falls back silently.
 - Angel One needs two environment variables you set yourself: `ANGELONE_API_KEY` (your SmartAPI app's key)
   and `ANGELONE_JWT_TOKEN` (from your own SmartAPI login; the tool never logs in and never sees your PIN or
   TOTP). Missing ones give "Angel One provider not configured", not a crash.
 - `"data_fallback": ["yahoo"]` (off by default) lets entry, exit, swing and the Time Machine use Yahoo when the
   broker fails for a symbol. Every fallback prints a `FALLBACK:` line, and a run that used more than one
-  provider says `MIXED PROVIDERS`. The scanner never falls back: a failed symbol is listed as failed.
+  provider says `MIXED PROVIDERS`. The scanner never falls back: a failed symbol is listed as failed with its
+  reason, and if every symbol fails the scan says `Could not run:` and keeps the old watchlist.
 - `python3 scripts/compare_providers.py --live --a yahoo --b angelone --symbols INFY --interval 5m --days 5`
   compares two providers bar by bar (missing bars, price and volume differences, timestamp offsets).

@@ -199,9 +199,19 @@ FETCH_LOG = []          # (symbol, provider, fallback_from or None, reason or No
 
 
 def selected_provider(config=None):
-    """The historical-data provider for this run: --provider if given, else data_provider (default 'yahoo')."""
+    """The historical-data provider for this run: --provider if given, else data_provider (default 'yahoo').
+
+    A --provider given to start_run is checked here against the run's market (the config is
+    loaded after start_run), so an India-only provider stops a US run with ProviderError."""
     cfg = config or market_config.current()
-    return _OVERRIDE["provider"] or cfg.get("data_provider", "yahoo")
+    name = _OVERRIDE["provider"]
+    if name:
+        try:
+            market_config.check_provider(name, cfg.get("market"), "--provider")
+        except market_config.MarketConfigError as exc:
+            raise ProviderError(str(exc))
+        return name
+    return cfg.get("data_provider", "yahoo")
 
 
 def set_provider_override(name, config=None):
@@ -219,7 +229,10 @@ def set_provider_override(name, config=None):
 
 
 def add_provider_argument(parser):
-    """Add --provider to a parser and to every subcommand parser it has."""
+    """Add --provider to a parser and to every subcommand parser it has.
+
+    The subcommand copies default to argparse.SUPPRESS, so a --provider given before the
+    subcommand is not overwritten by the subcommand's default: either placement works."""
     import argparse
     targets = [parser]
     for action in parser._actions:
@@ -228,7 +241,8 @@ def add_provider_argument(parser):
     for target in targets:
         if any("--provider" in a.option_strings for a in target._actions):
             continue
-        target.add_argument("--provider", choices=market_config.DATA_PROVIDERS, default=None,
+        target.add_argument("--provider", choices=market_config.DATA_PROVIDERS,
+                            default=None if target is parser else argparse.SUPPRESS,
                             help="data provider for this run, overriding data_provider in the config "
                                  "(%s); an India-only provider refuses other markets"
                                  % ", ".join(market_config.DATA_PROVIDERS))
@@ -236,9 +250,18 @@ def add_provider_argument(parser):
 
 
 def start_run(args=None):
-    """Start one tool run: apply --provider (or clear it) and empty FETCH_LOG."""
+    """Start one tool run: apply --provider (or clear it) and empty FETCH_LOG.
+
+    The name must be a known provider (ProviderError otherwise). Its market check runs in
+    selected_provider, against the config the tool loads after this call, so an India-only
+    provider in a US run stops before any request instead of being tried."""
     del FETCH_LOG[:]
-    _OVERRIDE["provider"] = getattr(args, "provider", None) if args is not None else None
+    name = getattr(args, "provider", None) if args is not None else None
+    if name is not None and name not in market_config.DATA_PROVIDERS:
+        _OVERRIDE["provider"] = None
+        raise ProviderError("--provider must be one of: %s (got %r)"
+                            % (", ".join(market_config.DATA_PROVIDERS), name))
+    _OVERRIDE["provider"] = name
 
 
 def broker_provider(interval, lookback_days, config=None, name=None):
