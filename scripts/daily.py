@@ -96,7 +96,7 @@ def calendar_check(chk, today, cfg):
     return trading
 
 
-def _default_yahoo(symbol, cfg):
+def _default_yahoo(symbol, cfg, rng="10d"):
     import time
     import urllib.request
     import market_cache
@@ -106,11 +106,28 @@ def _default_yahoo(symbol, cfg):
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=20) as r:
             return r.read().decode("utf-8", "replace")
-    return market_yahoo.get("/v8/finance/chart/%s?range=10d&interval=1d" % market_config.yahoo_url_symbol(
-        symbol, cfg), open_url, time.sleep, market_data.ProviderError, market_cache.CACHE_DIR, 5.0)
+    return market_yahoo.get("/v8/finance/chart/%s?range=%s&interval=1d" % (market_config.yahoo_url_symbol(
+        symbol, cfg), rng), open_url, time.sleep, market_data.ProviderError, market_cache.CACHE_DIR, 5.0)
 
 
-def provider_check(chk, now_local, cfg, symbol=None, yahoo=None):
+def _one_day_close(one_day, expected, cfg):
+    """Yahoo's 1-day chart close dated `expected`, or None. Yahoo's multi-day daily series can
+    carry the last session's bar with no close for hours after the close (seen 17 Dec 2026)
+    while the 1-day chart already has it: that bar is Yahoo's own, nothing is derived."""
+    try:
+        res = json.loads(one_day())["chart"]["result"][0]
+        closes = res["indicators"]["quote"][0].get("close") or []
+        for stamp, close in zip(res.get("timestamp") or [], closes):
+            local = market_config.to_local(datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc)
+                                           .replace(tzinfo=None), cfg)
+            if close is not None and local.date() == expected:
+                return close
+    except (market_data.ProviderError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    return None
+
+
+def provider_check(chk, now_local, cfg, symbol=None, yahoo=None, one_day=None):
     """Fetch one daily chart from the active provider; FAIL if it fails or its last close is stale."""
     name = market_data.selected_provider(cfg)
     symbol = symbol or HEALTH_SYMBOL.get(cfg["market"], "SPY")
@@ -133,6 +150,11 @@ def provider_check(chk, now_local, cfg, symbol=None, yahoo=None):
     if expected is None:
         chk.warn("data provider %s answered; last %s close %s (the calendar cannot say which session to expect)"
                  % (label, symbol, last))
+    elif last < expected and result.provider == "yahoo" and _one_day_close(
+            one_day or (lambda: _default_yahoo(symbol, cfg, "1d")), expected, cfg) is not None:
+        chk.ok("data provider %s healthy: %s closes through %s (the %s close from Yahoo's 1-day chart; "
+               "its longer daily series had none yet)" % (label, symbol, expected, expected))
+        last = expected
     elif last < expected:
         chk.fail("STALE: %s's last %s close is %s, but the %s session has closed; do not scan on it yet"
                  % (label, symbol, last, expected))
@@ -221,7 +243,7 @@ def confidence_label(n):
     return "usable (100+ trades)"
 
 
-def cmd_morning(a, cfg, now_local, yahoo=None):
+def cmd_morning(a, cfg, now_local, yahoo=None, one_day=None):
     chk = Check()
     today = now_local.date()
     print("Morning check, %s %s (%s market)." % (now_local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
@@ -233,7 +255,7 @@ def cmd_morning(a, cfg, now_local, yahoo=None):
     if a.offline:
         chk.info("provider check skipped (--offline)")
     else:
-        provider_check(chk, now_local, cfg, a.symbol, yahoo)
+        provider_check(chk, now_local, cfg, a.symbol, yahoo, one_day)
     watchlist_check(chk, a.watchlist, now_local, cfg)
     print("\n".join(chk.lines)); chk.lines = []
     print("Paper account:")
@@ -275,13 +297,25 @@ def cmd_evening(a, cfg, now_local):
         return finish(chk)
     trading = market_config.trading_day(today, cfg)[0]
     bounds = market_config.session(today, cfg) if trading else None
-    if bounds is not None and now_local.time() < bounds[1] and not a.force:
+    in_session = bounds is not None and bounds[0] <= now_local.time() < bounds[1]
+    if in_session and not a.force:
         chk.fail("the %s session is still open until %s; run evening after the close (or --force)"
                  % (today, bounds[1].strftime("%H:%M")))
         return finish(chk)
-    before_close = bounds is not None and now_local.time() < bounds[1]
+    before_close = in_session
+    if not in_session and not (bounds is not None and now_local.time() >= bounds[1]):
+        # before today's open, or a weekend or holiday: wrap up the last session that closed
+        last = previous_session(today, cfg)
+        if last is None:
+            chk.fail("cannot tell which session to wrap up: %s" % market_config.calendar_note(
+                today - datetime.timedelta(days=1), cfg))
+            return finish(chk)
+        print("Wrapping up the last session, %s (the %s session has not started)."
+              % (last.isoformat(), today.isoformat()) if bounds is not None else
+              "Wrapping up the last session, %s (%s is not a trading day)." % (last.isoformat(), today.isoformat()))
+        today = last
     positions, err, closed = paper_positions(cfg, a.root)
-    print("Paper trades today:")
+    print("Paper trades on %s:" % today.isoformat())
     if err:
         chk.fail("paper account: %s" % err)
     elif positions is None:
@@ -293,7 +327,7 @@ def cmd_evening(a, cfg, now_local):
                 t.get("trade_id"), t.get("symbol"), t.get("quantity"), t.get("exit_reason"), t.get("exit_price"),
                 market_config.format_money(t.get("net_pnl") or 0, cfg)))
         if not todays:
-            chk.info("no paper trades closed today")
+            chk.info("no paper trades closed on %s" % today.isoformat())
         for p in positions or []:
             chk.fail("%s: %s %s shares. Record the exit with paper.py close (at the price "
                      "you would have got) or paper.py bars --flat-by; nothing was closed for you"
@@ -306,7 +340,7 @@ def cmd_evening(a, cfg, now_local):
         chk.fail("journal: %s" % jerr)
     else:
         for line in _journal_lines(rep, cfg):
-            chk.info("today: " + line)
+            chk.info("%s: %s" % (today.isoformat(), line))
         start = today - datetime.timedelta(days=27)
         month, _ = journal_summary(cfg, start, today, a.root)
         if month:
@@ -343,7 +377,7 @@ def finish(chk):
     return 0
 
 
-def main(argv=None, yahoo=None):
+def main(argv=None, yahoo=None, one_day=None):
     ap = argparse.ArgumentParser(description="Morning check and evening wrap-up. Read-only; no broker calls.")
     sub = ap.add_subparsers(dest="cmd")
     for name in ("morning", "evening"):
@@ -376,7 +410,7 @@ def main(argv=None, yahoo=None):
     else:
         now_local = market_config.to_local(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None), cfg)
     if a.cmd == "morning":
-        return cmd_morning(a, cfg, now_local, yahoo)
+        return cmd_morning(a, cfg, now_local, yahoo, one_day)
     return cmd_evening(a, cfg, now_local)
 
 

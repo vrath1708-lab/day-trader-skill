@@ -53,19 +53,20 @@ class Daily(unittest.TestCase):
         market_data.start_run(None)
         shutil.rmtree(self.root)
 
-    def run_daily(self, argv, yahoo=None):
+    def run_daily(self, argv, yahoo=None, one_day=None):
         out, err = io.StringIO(), io.StringIO()
         cwd = os.getcwd()
         os.chdir(self.root)
+        one_day = one_day or (lambda: chart([]))   # Yahoo's 1-day chart has nothing either: never the network
         try:
             with redirect_stdout(out), redirect_stderr(err):
-                code = daily["main"](argv + ["--root", self.root], yahoo=yahoo)
+                code = daily["main"](argv + ["--root", self.root], yahoo=yahoo, one_day=one_day)
         finally:
             os.chdir(cwd)
         return code, out.getvalue(), err.getvalue()
 
-    def morning(self, now, yahoo, *extra):
-        return self.run_daily(["morning", "--now", now] + list(extra), yahoo=yahoo)
+    def morning(self, now, yahoo, *extra, one_day=None):
+        return self.run_daily(["morning", "--now", now] + list(extra), yahoo=yahoo, one_day=one_day)
 
     # ---- morning
     def test_healthy_morning(self):
@@ -82,6 +83,20 @@ class Daily(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL  STALE: yahoo (Yahoo, free, can lag)'s last INFY close is 2026-12-15, but the "
                       "2026-12-16 session has closed", out)
+
+    def test_missing_close_is_found_on_the_one_day_chart(self):
+        # 17 Dec 2026 night: the 10-day series had no 17 Dec close, the 1-day chart had it
+        code, out, _ = self.morning("2026-12-18 00:14", lambda: chart([D(2026, 12, 15), D(2026, 12, 16)]),
+                                    one_day=lambda: chart([D(2026, 12, 17)], close=1095.2))
+        self.assertEqual(code, 0, out)
+        self.assertIn("healthy: INFY closes through 2026-12-17 (the 2026-12-17 close from Yahoo's 1-day chart", out)
+        self.assertNotIn("STALE", out)
+
+    def test_a_one_day_bar_from_another_day_is_still_stale(self):
+        code, out, _ = self.morning("2026-12-18 00:14", lambda: chart([D(2026, 12, 15), D(2026, 12, 16)]),
+                                    one_day=lambda: chart([D(2026, 12, 16)]))
+        self.assertEqual(code, 1)
+        self.assertIn("STALE", out)
 
     def test_after_the_close_today_is_expected(self):
         code, out, _ = self.morning("2026-12-16 16:00", lambda: chart([D(2026, 12, 15)]))
@@ -170,6 +185,24 @@ class Daily(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.root, "trader", "journal", "2026-12-16-2.json")))
         with open(first) as fh:
             self.assertIn("16:00", json.load(fh)["written_at"])
+
+    def test_evening_after_midnight_wraps_the_last_session(self):
+        # Fri 00:14: the Friday session has not started, so Thursday is wrapped up
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-17T10:00:00",
+                         project_root=self.root)
+        paper.close_trade("INFY", 1490, self.india, "2026-12-17T11:00:00", project_root=self.root)
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-18 00:14"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("still open until", out)
+        self.assertIn("Wrapping up the last session, 2026-12-17 (the 2026-12-18 session has not started)", out)
+        self.assertIn("Paper trades on 2026-12-17:", out)
+        self.assertIn("INFY x 5: manual at 1490", out)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "trader", "journal", "2026-12-17.json")))
+
+    def test_evening_on_a_weekend_wraps_friday(self):
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-19 11:00", "--no-write"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Wrapping up the last session, 2026-12-18 (2026-12-19 is not a trading day)", out)
 
     def test_evening_no_write(self):
         self.run_daily(["evening", "--now", "2026-12-16 16:00", "--no-write"])

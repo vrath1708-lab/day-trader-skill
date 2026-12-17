@@ -561,7 +561,7 @@ class LateAndClosedPlans(unittest.TestCase):
 
     def test_late_check_failed_or_noise_or_spent_is_refused(self):
         for status, close, word in (("inside_noise", 410.65, "noise"), ("at_or_below_stop", 410.0, "failed"),
-                                    ("at_or_past_target", 420.0, "spent")):
+                                    ("at_or_past_target", 420.0, "spent"), ("below_level", 411.0, "not held")):
             p = self.eternal(late_check={"last_close": close, "bar_start": "10:10", "status": status})
             with self.assertRaises(size.SizeError) as e:
                 size.size_trade(p, cfg(**self.INDIA), today="2026-12-16")

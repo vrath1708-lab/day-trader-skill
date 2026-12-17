@@ -760,6 +760,8 @@ def _parser():
     parser.add_argument("--paper-state", default=PAPER_STATE)
     parser.add_argument("--broker-state", default=BROKER_STATE)
     parser.add_argument("--today", help="pin today's market-local date, YYYY-MM-DD (for reproducible reviews)")
+    parser.add_argument("--now", help='the same as --today, in the other tools\' style: "YYYY-MM-DD HH:MM" '
+                                      "(only the date is used)")
     return parser
 
 
@@ -767,7 +769,10 @@ def main(argv=None):
     args = _parser().parse_args(argv)
     try:
         profile = market_config.load_config(args.config)
-        start, end = resolve_period(args.days, args.date_from, args.date_to, args.today)
+        if args.now and args.today and args.now[:10] != args.today:
+            raise JournalError("--now %s and --today %s disagree: give one" % (args.now, args.today))
+        start, end = resolve_period(args.days, args.date_from, args.date_to,
+                                    args.today or (args.now.strip()[:10] if args.now else None))
         report = build(profile, args.source, start, end, args.paper_state, args.broker_state)
     except (JournalError, market_config.MarketConfigError) as exc:
         print("journal.py: %s" % exc, file=sys.stderr)

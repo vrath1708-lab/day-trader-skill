@@ -528,6 +528,7 @@ def gather(a):
                 "or_low": a.or_low if a.or_low is not None else orr.get("low"),
                 "or_minutes": orr.get("minutes") or a.or_minutes, "source": path,
                 "last": doc.get("last") if a.entry is None else None,
+                "level": doc.get("level") if a.entry is None else None,
                 "data_provider": doc.get("data_provider")}
         if not info["symbol"] or info["entry"] is None:
             raise PlanError("%s has no symbol or price" % path)
@@ -539,8 +540,9 @@ def gather(a):
 LATE_NOISE = Decimal("0.25")   # under this share of the planned risk left above the stop = inside the noise
 
 
-def late_entry_check(last, c):
-    """What entering at the entry timer's last close would look like, when it has moved off the trigger."""
+def late_entry_check(last, c, level=None):
+    """What entering at the entry timer's last close would look like, when it has moved off the trigger.
+    `level` is the breakout level the entry closed above (the opening-range high, or --level)."""
     if not last or last.get("close") is None:
         return None
     px = cents(last["close"])
@@ -559,6 +561,12 @@ def late_entry_check(last, c):
         return {"check": check, "warnings": [
             "LATE: the last close %s%s is already at or past the target %s: the planned move is spent."
             % (money(px), when, money(target))]}
+    if level is not None and px < cents(level):
+        check["status"] = "below_level"
+        return {"check": check, "warnings": [
+            "LATE: the last close %s%s is back below the breakout level %s: the breakout has not held. "
+            "Entering now buys a failed breakout, not this plan; re-run /trader-entry if it closes above "
+            "the level again." % (money(px), when, money(cents(level)))]}
     risk_now = px - stop
     rr_now = (target - px) / risk_now
     check.update(status="open", risk_per_share=float(risk_now), reward_risk=float(rr_now.quantize(CENT)))
@@ -652,7 +660,7 @@ def build_plan(a, now_utc):
         if c["reward_risk"] < min_reward_risk:
             warnings.append("Reward:risk %s is under your min_reward_risk %s in the config: trader-risk checks that."
                             % (ratio(c["reward_risk"]), num(min_reward_risk)))
-    late = late_entry_check(info.get("last"), c)
+    late = late_entry_check(info.get("last"), c, info.get("level"))
     if late:
         plan["late_check"] = late["check"]
         warnings.extend(late["warnings"])

@@ -103,7 +103,8 @@ FRESH_MINUTES = 15
 # trader-exit's late_check statuses that mean the plan must not be entered (exit.py late_entry_check)
 LATE_REFUSED = {"at_or_below_stop": "at or below the stop: the setup has already failed",
                 "at_or_past_target": "at or past the target: the planned move is spent",
-                "inside_noise": "so close to the stop that it sits inside ordinary bar-to-bar noise"}
+                "inside_noise": "so close to the stop that it sits inside ordinary bar-to-bar noise",
+                "below_level": "back below the breakout level: the breakout has not held"}
 SETUP_WORDS = {"orb": "opening-range breakout", "flag": "flag", "bounce": "oversold bounce"}
 
 

@@ -113,8 +113,9 @@ sizes it: a $50 max loss per trade buys floor(50 / 5.86) = 8 shares.
 - **Late entries are checked.** When trader-entry's file records a last close
   that has moved off the trigger price, the plan restates the risk and
   reward:risk at that last close. It warns LATE when the price is at or below the
-  stop (the setup failed), at or past the target (the move is spent), or less
-  than a quarter of the planned risk above the stop (a stop inside the noise).
+  stop (the setup failed), at or past the target (the move is spent), back
+  below the breakout level (the breakout has not held), or less than a quarter
+  of the planned risk above the stop (a stop inside the noise).
 
 - The stop and the target are set before the entry, never after.
 - Never move a stop further from the entry once the trade is on.

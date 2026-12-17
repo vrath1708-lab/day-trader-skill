@@ -388,6 +388,19 @@ class LateEntryCheck(unittest.TestCase):
         self.assertIn("LATE: only", text)
         self.assertIn("not a better trade", text)
 
+    def test_price_back_below_the_breakout_level_has_not_held(self):
+        # TCS, 17 Dec 2026: triggered 2556.40 over the 2551.00 range high, 2539.50 by 10:15
+        late = exitp.late_entry_check({"close": 411.00, "bar_start": "10:10"}, self.plan(), level=412.45)
+        self.assertEqual(late["check"]["status"], "below_level")
+        self.assertIn("back below the breakout level", late["warnings"][0])
+        self.assertIn("has not held", late["warnings"][0])
+        # above the level it is an ordinary late entry
+        late = exitp.late_entry_check({"close": 412.90, "bar_start": "10:10"}, self.plan(), level=412.45)
+        self.assertEqual(late["check"]["status"], "open")
+        # the stop and the target are checked first
+        late = exitp.late_entry_check({"close": 410.00}, self.plan(), level=412.45)
+        self.assertEqual(late["check"]["status"], "at_or_below_stop")
+
     def test_price_at_or_below_the_stop_means_the_setup_failed(self):
         late = exitp.late_entry_check({"close": 410.00, "bar_start": "10:10"}, self.plan())
         self.assertEqual(late["check"]["status"], "at_or_below_stop")

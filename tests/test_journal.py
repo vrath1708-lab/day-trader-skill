@@ -350,6 +350,18 @@ class EmptyAndIndia(_Temp):
         self.assertIn("No closed trades", out)
         self.assertIn("not financial advice", out)
 
+    def test_now_works_like_today(self):
+        # every other tool pins the clock with --now; the journal takes it too (the date part)
+        base = ["--config", os.path.join(self.root, "none.json"), "--paper-state", self.paper_path,
+                "--broker-state", self.broker_path, "--json"]
+        _, with_today, _ = run_main(["--today", "2026-10-31"] + base)
+        code, with_now, _ = run_main(["--now", "2026-10-31 16:00"] + base)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(with_now)["period"], json.loads(with_today)["period"])
+        code, _, err = run_main(["--now", "2026-10-30 16:00", "--today", "2026-10-31"] + base)
+        self.assertNotEqual(code, 0)
+        self.assertIn("disagree", err)
+
     def test_india_costs_and_inr_formatting(self):
         india = market_config.configure({"market": "IN"})
         paper.initialize(2000000, india, "2026-10-19T09:15:00", project_root=self.root)

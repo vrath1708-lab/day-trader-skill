@@ -15,7 +15,7 @@ FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 CHART = os.path.join(FIXTURES, "trader-india", "INFY.NS-60d5m.json.gz")
 NEWS_FIXTURES = os.path.join(FIXTURES, "trader-news")
 DATE = "2026-12-15"
-TRADE_TIME = DATE + " 11:35"
+TRADE_TIME = DATE + " 11:30"   # the 11:25 bar has just closed above the range high
 NEWS_TIME = DATE + " 16:00"
 
 

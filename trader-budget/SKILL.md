@@ -94,8 +94,8 @@ under the minimum, reward:risk is under `min_reward_risk`, the stop is not
 below the entry, the target is not above it (the move already happened), the
 plan is for another day, the ticker is blocked, or the plan is a short. It
 also refuses when the plan's `late_check` from trader-exit says LATE (the last
-close is at or below the stop, at or past the target, or inside the noise
-just above the stop), when a market order is asked for a plan with no entry
+close is at or below the stop, at or past the target, back below the
+breakout level, or inside the noise just above the stop), when a market order is asked for a plan with no entry
 time (a plan-ahead price, not a triggered entry: re-run after it triggers),
 and when today is a weekend, a holiday, a year with an unverified holiday
 calendar, or the clock is at or after the flat-by time (or the close). When

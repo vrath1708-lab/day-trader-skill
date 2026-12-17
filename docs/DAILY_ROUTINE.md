@@ -26,7 +26,7 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
 5. **Pick one chart yourself.** The tools never pick for you.
 6. **Entry, exit plan, replay.**
    - `python3 trader-entry/entry.py check SYMBOL` until it says triggered (or expired).
-   - `python3 trader-exit/exit.py plan --write`. Read any LATE warning: a late entry leaves the stop inside noise.
+   - `python3 trader-exit/exit.py plan --write`. Read any LATE warning: a late entry can leave the stop inside noise, or the price back below the breakout level (the breakout has not held; sizing refuses it).
    - `python3 trader-timemachine/timemachine.py run`. Read the evidence verdict and the after-costs line. Pass
      `--variants-tried N` honestly if you have tried other stops, targets or symbols.
 7. **Size and check.**
@@ -46,7 +46,8 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
 
 11. **Evening wrap-up.** `python3 scripts/daily.py evening` (after 15:30). It lists today's paper trades, FAILs
     on any paper position still open (close it yourself with `paper.py close` at the price you would have got),
-    and writes a dated journal snapshot to `trader/journal/` (never overwriting one).
+    and writes a dated journal snapshot to `trader/journal/` (never overwriting one). Run later that night, before
+    the next open, or on a weekend or holiday, it wraps up the last session that closed and says which one.
 12. **Journal.** `python3 trader-journal/journal.py --days 7`. Look at "Setups compared" and "By time of day":
     every group carries a confidence label (under 30 trades = noise, 30 to 99 weak, 100+ usable), and even a
     usable positive number needs checking against random entries (the Time Machine's benchmarks).
