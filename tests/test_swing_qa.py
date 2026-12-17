@@ -156,3 +156,66 @@ class EmptySymbolsAreRefused(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LastCloseIsRecheckedForSwing(Base):
+    """Seen live on 17 Dec 2026: Yahoo's long daily series had the last session's bar with no
+    close after the NSE close; its 1-day chart had it. Swing asks the 1-day chart, stock and
+    benchmark alike, and uses a bar only when it is dated that session."""
+
+    def series_to(self, end, count=240, slope=0.2, start=100):
+        days, day = [], end
+        while len(days) < count:
+            if day.weekday() < 5:
+                days.append(day)
+            day -= datetime.timedelta(days=1)
+        days.reverse()
+        out = {"t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+        for index, d in enumerate(days):
+            close = start + index * slope
+            out["t"].append(self.stamp(datetime.datetime.combine(d, datetime.time(9, 15))))
+            for key, value in (("o", close), ("h", close + 1), ("l", close - 1), ("c", close), ("v", 1000)):
+                out[key].append(value)
+        out["c"][-1] = None   # the bar is there, its close is not
+        return out
+
+    def chart(self, symbol, series):
+        return {"meta": {"symbol": symbol}, "timestamp": series["t"],
+                "indicators": {"quote": [{"open": series["o"], "high": series["h"], "low": series["l"],
+                                          "close": series["c"], "volume": series["v"]}]}}
+
+    def test_stock_and_benchmark_closes_come_from_the_one_day_chart(self):
+        end = datetime.date(2026, 12, 17)
+        long = {"INFY.NS": self.series_to(end), "^NSEI": self.series_to(end, slope=0.1, start=200)}
+        one_day_stamp = self.stamp(datetime.datetime(2026, 12, 17, 15, 39))
+        asked = []
+
+        def fake(path):
+            asked.append(path)
+            sym = path.split("/v8/finance/chart/")[1].split("?")[0].replace("%5E", "^")
+            if "range=1d" in path:
+                one = {"t": [one_day_stamp], "o": [150.0], "h": [152.0], "l": [149.0], "c": [151.0], "v": [5000]}
+                return json.dumps({"chart": {"result": [self.chart(sym, one)], "error": None}})
+            return json.dumps({"chart": {"result": [self.chart(sym, long[sym])], "error": None}})
+        old_get, old_sleep = swing._SCANNER.yahoo_get, swing._SCANNER.SLEEP
+        swing._SCANNER.yahoo_get, swing._SCANNER.SLEEP = fake, (lambda s: None)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                config = os.path.join(directory, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"market": "IN", "swing": {"min_history_bars": 200}}, fh)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    code = swing.main(["--config", config, "--symbols", "INFY", "--as-of", "2026-12-17 20:00",
+                                       "--no-write", "--pause", "0", "--json"])
+        finally:
+            swing._SCANNER.yahoo_get, swing._SCANNER.SLEEP = old_get, old_sleep
+        doc = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(doc["last_close_recheck"]["recovered"]), ["INFY", "^NSEI"])
+        self.assertEqual(str(doc["last_bar_date"])[:10], "2026-12-17")
+        self.assertNotIn("stale", doc)
+        self.assertEqual(sum("range=1d&" in p for p in asked), 2)   # one full 1-day bar each
+        infy = [c for c in doc["candidates"] if c["symbol"] == "INFY"][0]
+        self.assertEqual(infy["close"], 151.0)
+        self.assertEqual(infy["bar_date"][:10], "2026-12-17")

@@ -289,3 +289,95 @@ class SmallFixes(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def spark_doc(charts):
+    """{YAHOO_SYM: v8 chart doc} -> a spark answer carrying each chart's result."""
+    return {"spark": {"result": [{"symbol": sym, "response": [doc["chart"]["result"][0]]}
+                                 for sym, doc in charts.items()], "error": None}}
+
+
+def one_day_chart(day, close, hhmm=(10, 9)):
+    """Yahoo's range=1d answer after the close: one complete bar stamped at the last trade."""
+    stamp = int((DT.combine(day, datetime.time(*hhmm)) - DT(1970, 1, 1)).total_seconds())
+    return {"chart": {"result": [{
+        "meta": {"regularMarketPrice": close, "regularMarketVolume": 7000000},
+        "timestamp": [stamp],
+        "indicators": {"quote": [{"open": [close - 1], "high": [close + 2], "low": [close - 2],
+                                  "close": [close], "volume": [7000000]}]}}], "error": None}}
+
+
+class LastCloseIsRecheckedOnTheOneDayChart(Base):
+    """Seen live on 17 Dec 2026: after the NSE close Yahoo's 3-month daily series carried the
+    17 Dec bar with no close for hours, while its 1-day chart already had the complete bar.
+    The scan asks the 1-day chart for those symbols and uses that bar only when it is dated
+    the missing session; it never derives or fills a close."""
+
+    NOW = "2026-12-17 20:00"   # Thursday evening IST, after the 17 Dec close
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.write("config.json", {"market": "IN"})
+        self.asked = []
+        self.series = {"INFY.NS": daily_chart(D(2026, 12, 17), last_none=True),
+                       "TCS.NS": daily_chart(D(2026, 12, 17), last_none=True, start_price=300.0)}
+
+    def answer(self, one_day):
+        def fake(path):
+            self.asked.append(path)
+            if "range=1d" in path:
+                return json.dumps(spark_doc(one_day))
+            return json.dumps(spark_doc(self.series))
+        scan.yahoo_get = fake
+
+    def test_the_missing_close_comes_from_the_one_day_chart(self):
+        self.answer({"INFY.NS": one_day_chart(D(2026, 12, 17), 1095.2),
+                     "TCS.NS": one_day_chart(D(2026, 12, 17), 2495.0)})
+        code, text, err = run(["daily", "--config", self.cfg, "--symbols", "INFY,TCS", "--now", self.NOW, "--no-write",
+                               "--min-volume", "0", "--json"])
+        doc = json.loads(text)
+        self.assertEqual(doc["as_of"], "2026-12-17 close", err)
+        self.assertNotIn("stale", doc)
+        self.assertEqual(doc["last_close_recheck"]["recovered"], ["INFY", "TCS"])
+        self.assertEqual(doc["last_close_recheck"]["still_missing"], [])
+        self.assertEqual(sum("range=1d" in p for p in self.asked), 1)   # one batch of 20
+
+    def test_text_names_where_the_close_came_from(self):
+        self.answer({"INFY.NS": one_day_chart(D(2026, 12, 17), 1095.2),
+                     "TCS.NS": one_day_chart(D(2026, 12, 17), 2495.0)})
+        code, text, _ = run(["daily", "--config", self.cfg, "--symbols", "INFY,TCS", "--now", self.NOW, "--no-write",
+                             "--min-volume", "0"])
+        self.assertIn("2 of 2", text)
+        self.assertIn("1-day chart", text)
+        self.assertNotIn("STALE", text)
+
+    def test_a_one_day_bar_from_another_day_is_not_used(self):
+        self.answer({"INFY.NS": one_day_chart(D(2026, 12, 16), 1127.8),
+                     "TCS.NS": one_day_chart(D(2026, 12, 17), 2495.0)})
+        code, text, _ = run(["daily", "--config", self.cfg, "--symbols", "INFY,TCS", "--now", self.NOW, "--no-write",
+                             "--min-volume", "0", "--json"])
+        doc = json.loads(text)
+        self.assertEqual(doc["last_close_recheck"]["still_missing"], ["INFY"])
+        self.assertEqual(doc["behind"], {"INFY": "2026-12-16"})
+
+    def test_still_missing_everywhere_keeps_the_stale_warning(self):
+        self.answer({})
+        code, text, _ = run(["daily", "--config", self.cfg, "--symbols", "INFY,TCS", "--now", self.NOW, "--no-write",
+                             "--min-volume", "0"])
+        self.assertIn("STALE", text)
+        self.assertIn("still missing", text)
+
+    def test_no_recheck_when_the_close_is_there(self):
+        self.series = {"INFY.NS": daily_chart(D(2026, 12, 17)), "TCS.NS": daily_chart(D(2026, 12, 17))}
+        self.answer({})
+        code, text, _ = run(["daily", "--config", self.cfg, "--symbols", "INFY,TCS", "--now", self.NOW, "--no-write",
+                             "--min-volume", "0", "--json"])
+        self.assertNotIn("last_close_recheck", json.loads(text))
+        self.assertFalse(any("range=1d" in p for p in self.asked))
+
+    def test_offline_never_rechecks(self):
+        path = self.write("daily.json", {"INFY": daily_chart(D(2026, 12, 17), last_none=True)})
+        self.no_network()
+        code, text, err = run(["daily", "--config", self.cfg, "--offline", path, "--now", self.NOW, "--no-write",
+                               "--min-volume", "0"])
+        self.assertIn("STALE", text, err)

@@ -278,6 +278,8 @@ def yahoo_get(path):
 
 
 def to_yahoo(sym):
+    if str(sym).startswith("^"):
+        return str(sym).upper()   # an index (^NSEI, ^GSPC) is sent as it is
     return market_config.yahoo_symbol(sym)
 
 
@@ -1031,6 +1033,81 @@ def fetch_spark(symbols, rng, interval, pause, a=None):
     return data, failed
 
 
+def recheck_last_close(data, symbols, now_utc, pause, full_bars=False):
+    """Yahoo's multi-day daily series can carry the last session's bar with no close for hours
+    after the close, while its 1-day chart already has that bar complete (seen on NSE on
+    17 Dec 2026). For each symbol missing the close of the last completed session, ask the
+    1-day spark (20 symbols a request) and use its bar only when it is dated that session and
+    has a close. Nothing is derived or filled: the bar is Yahoo's own. Spark carries closes
+    only; with full_bars (swing needs OHLCV) each symbol's 1-day v8 chart is asked instead,
+    one request each. Changes `data` in place.
+    -> {"date", "rechecked", "recovered", "still_missing"} or None."""
+    expected = market_config.last_completed_session(now_utc)
+    if expected is None:
+        return None
+    need = []
+    for sym in symbols:
+        s = data.get(sym)
+        if not s or not s.get("t"):
+            continue
+        if any(c is not None and ts_to_eastern(t).date() == expected for t, c in zip(s["t"], s["c"])):
+            continue
+        if ts_to_eastern(s["t"][-1]).date() < expected - datetime.timedelta(days=10):
+            continue   # a long-dead series: a one-day recheck would not make it current
+        need.append(sym)
+    if not need:
+        return None
+    if full_bars:
+        got = {}
+        for k, sym in enumerate(need):
+            if k and pause:
+                SLEEP(pause)
+            try:
+                got[sym] = parse_chart(yahoo_get(chart_path(sym, "1d", "1d")), sym)
+            except (ScanError, ValueError):
+                continue
+    else:
+        got, _ = fetch_spark(need, "1d", "1d", pause)
+    recovered = []
+    for sym in need:
+        g = got.get(sym) or {}
+        for i, (t, c) in enumerate(zip(g.get("t") or [], g.get("c") or [])):
+            if c is None or ts_to_eastern(t).date() != expected:
+                continue
+            s = data[sym]
+            at = next((j for j, tt in enumerate(s["t"]) if ts_to_eastern(tt).date() == expected), None)
+            for key in ("o", "h", "l", "v"):
+                col = s.get(key)
+                if not isinstance(col, list):
+                    continue
+                value = (g.get(key) or [None] * len(g["t"]))[i]
+                if at is None:
+                    s[key] = list(col) + [value]
+                else:
+                    col[at] = value
+            if at is None:
+                s["t"], s["c"] = list(s["t"]) + [t], list(s["c"]) + [c]
+            else:
+                s["c"][at] = c
+            recovered.append(sym)
+            break
+    return {"date": expected.isoformat(), "rechecked": len(need), "recovered": recovered,
+            "still_missing": [sym for sym in need if sym not in recovered]}
+
+
+def recheck_line(info):
+    """One plain line on a last-close recheck, or None."""
+    if not info:
+        return None
+    line = ("%s closes: %d of %d came from Yahoo's 1-day chart (its longer daily series had no %s "
+            "close yet)." % (info["date"], len(info["recovered"]), info["rechecked"], info["date"]))
+    if info["still_missing"]:
+        line += " Not in either, still missing: %s%s." % (", ".join(info["still_missing"][:10]),
+                                           " and %d more" % (len(info["still_missing"]) - 10)
+                                           if len(info["still_missing"]) > 10 else "")
+    return line
+
+
 def load_context(a, symbols, now_utc):
     """Optional --sectors / --news inputs -> (per-symbol context function, output summary)."""
     if not (getattr(a, "sectors", None) or getattr(a, "news", None)):
@@ -1361,6 +1438,9 @@ def cmd_daily(a):
         progress(a, "Fetching daily closes for %s symbols (%s)..."
                  % ("{:,}".format(len(symbols)), _requests((len(symbols) + SPARK_MAX - 1) // SPARK_MAX)))
         data, failed = fetch_spark(symbols, "3mo", "1d", a.pause, a)
+    recheck = None
+    if not a.offline and not using_broker(a):
+        recheck = recheck_last_close(data, symbols, now, a.pause)
     hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume, context)
     nfailed = len(symbols) - counts["fetched"]
     failures = {sym: (failed or {}).get(sym) or "no data" for sym in symbols if not data.get(sym)}
@@ -1380,6 +1460,8 @@ def cmd_daily(a):
     stale = market_config.stale_close_note(last_date, now)
     if stale:
         doc["stale"] = stale
+    if recheck:
+        doc["last_close_recheck"] = recheck
     if counts["behind"]:
         doc["behind"] = counts["behind"]
     if partial_volume:
@@ -1408,6 +1490,8 @@ def cmd_daily(a):
         source_name(a, "Yahoo spark")))
     if stale:
         print(stale)
+    if recheck_line(recheck):
+        print(recheck_line(recheck))
     if partial_volume:
         print(partial_volume)
     print("Fetched %s of %s charts%s. %s passed the liquidity filter (%s+ and %s+ shares)%s; "

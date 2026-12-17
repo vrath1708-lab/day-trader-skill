@@ -887,6 +887,11 @@ def main(argv=None):
                 [symbol for symbol in symbols if symbol not in data],
                 settings, args.timeframe, config, args.pause)
             data.update(stocks)
+        recheck = None
+        if (TIMEFRAMES[args.timeframe][0] == "1d" and not args.offline
+                and market_data.selected_provider(config) == "yahoo"):
+            recheck = _SCANNER.recheck_last_close(data, [benchmark_symbol] + list(symbols),
+                                                  as_of_utc, args.pause, full_bars=True)
         stock_data = {symbol: data.get(symbol) for symbol in symbols}
         result = analyze(stock_data, symbols, {benchmark_symbol: data.get(benchmark_symbol)},
                          config, as_of_utc, as_of_local, args.timeframe, fundamentals)
@@ -918,6 +923,8 @@ def main(argv=None):
                 datetime.date.fromisoformat(str(result["last_bar_date"])[:10]), as_of_utc, config)
             if stale:
                 result["stale"] = stale
+        if recheck:
+            result["last_close_recheck"] = recheck
         if not args.no_write:
             _write_json(args.out, result)
         if args.json:
@@ -929,6 +936,8 @@ def main(argv=None):
             stale = result.get("stale")
             if stale:
                 print(stale)
+            if _SCANNER.recheck_line(recheck):
+                print(_SCANNER.recheck_line(recheck))
             if result["universe"] < result["requested_universe"]:
                 print("LIMITED: selected %d of %d symbols (--limit or swing.max_symbols)."
                       % (result["universe"], result["requested_universe"]))
