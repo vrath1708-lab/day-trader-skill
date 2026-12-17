@@ -554,6 +554,8 @@ def bracket_order(s):
     if tag:
         o["plan"]["setup_params"] = tag["setup_params"]
         o["plan"]["setup_version"] = tag["setup_version"]
+        if tag.get("data_provider"):
+            o["plan"]["data_provider"] = tag["data_provider"]
     if "gross_max_loss" in s:
         o["plan"].update(gross_max_loss=s["gross_max_loss"],
                          estimated_cost_at_stop=s["estimated_cost_at_stop"],

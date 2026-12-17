@@ -11,6 +11,8 @@ Shape, stored flat on a record:
 """
 
 SETUP_VERSION = 1
+# data providers a record may name (market_config.DATA_PROVIDERS plus offline files)
+KNOWN_PROVIDERS = ("yahoo", "groww", "angelone", "offline")
 
 # the plan fields that change what a setup is; anything else is left out of the tag
 PARAM_KEYS = ("interval", "or_minutes", "stop_rule", "target_r")
@@ -50,9 +52,20 @@ def from_plan(plan):
     if "or_minutes" not in params and isinstance(rng, dict) and rng.get("minutes") is not None:
         params["or_minutes"] = rng.get("minutes")
     version = plan.get("setup_version")
-    return {"setup": name, "setup_params": _clean_params(params),
-            "setup_version": version if isinstance(version, int) and not isinstance(version, bool)
-            else SETUP_VERSION}
+    out = {"setup": name, "setup_params": _clean_params(params),
+           "setup_version": version if isinstance(version, int) and not isinstance(version, bool)
+           else SETUP_VERSION}
+    if provider(plan):
+        out["data_provider"] = provider(plan)
+    return out
+
+
+def provider(record):
+    """The data provider a record names ("data_provider"), or None when absent or unknown."""
+    if not isinstance(record, dict):
+        return None
+    name = record.get("data_provider")
+    return name if name in KNOWN_PROVIDERS else None
 
 
 def read(record):

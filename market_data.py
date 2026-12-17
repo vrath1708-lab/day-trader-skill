@@ -300,6 +300,15 @@ def fetch_text(symbol, interval, lookback_days, yahoo_fetch, config=None, warn=N
 PROVIDER_LABELS = {"groww": "Groww Trade API", "angelone": "Angel One SmartAPI"}
 
 
+def provider_for(symbol):
+    """The provider that last served `symbol` in this run (from FETCH_LOG), or None."""
+    want = str(symbol or "").upper()
+    for sym, name, _, _ in reversed(FETCH_LOG):
+        if str(sym).upper() == want:
+            return name
+    return None
+
+
 def source_label(yahoo_label, config=None):
     """What supplied this run's data: the providers in FETCH_LOG, else the selected one."""
     used = []

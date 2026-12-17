@@ -86,3 +86,16 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
   commit, test added).
 - Tests added: 16. Suite: 704 OK.
 - Next: journal analytics.
+
+## 09:45 Task 7: journal analytics (about 40 min)
+- Done: by time of day (first hour, midday, last 90 minutes) with average R
+  and max drawdown in R; max drawdown in R and a confidence label on every
+  group; streak report (longest win and loss runs, the run the period ends
+  on); overall confidence (under 30 noise, 30 to 99 weak, 100+ usable).
+- Done: `data_provider` recorded per trade, carried entry.json -> plan ->
+  order plan -> broker approval / paper position -> journal; "By data
+  provider" group; old records read as "not recorded".
+- Bug found and fixed: trader/entry.json always said `"source": "yahoo"`,
+  even when Groww supplied the bars. It now names the provider used.
+- Tests added: 9 journal, 1 trade-setup. Suite: 713 OK.
+- Next: failure-mode drills.

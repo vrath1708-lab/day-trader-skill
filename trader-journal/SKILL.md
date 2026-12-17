@@ -119,3 +119,19 @@ changes or cancels an order. Past results, paper or real, are not a forecast.
   is the record that counts.
 - The broker stop is the planned stop from the approval, not proof that a stop
   order was resting or where it filled.
+
+## Time of day, streaks, confidence and data provider
+
+- **By time of day**: the session in three parts by entry time: the first
+  hour, midday, and the last 90 minutes (09:15 to 10:15, 10:15 to 14:00 and
+  14:00 to 15:30 for NSE), with average R and max drawdown in R. R is after
+  costs when every trade in the group has costs recorded (paper trades).
+- **Streaks**: the longest winning and losing runs and the run the period
+  ends on; a breakeven trade ends a run.
+- **Confidence** on the period and on every group: under 30 trades is
+  noise, 30 to 99 is weak, 100+ is usable (and still needs a check against
+  random entry in the Time Machine).
+- **By data provider**: which provider's data each trade's plan was built
+  on (`data_provider`, carried from trader-entry through trader-exit,
+  trader-budget, trader-broker approvals and trader-paper `--from-plan`).
+  Older records show "not recorded".

@@ -532,12 +532,14 @@ def entry_doc(res, now_utc):
     """trader/entry.json, the contract shape (plus a plain-words reason)."""
     t = res.get("trigger") or {}
     orr = res.get("opening_range")
+    provider = res.get("data_provider") or market_data.provider_for(res["symbol"])
     return {"created_by": "trader-entry", "symbol": res["symbol"], "setup": res["setup"], "side": "buy",
             "date": res["date"], "status": res["status"], "time": t.get("time"), "bar_start": t.get("bar_start"),
             "bar_index": t.get("bar_index"), "price": t.get("price"), "level": res.get("level"),
             "interval": res["interval"],
             "opening_range": {"high": orr["high"], "low": orr["low"], "minutes": orr["minutes"]} if orr else None,
-            "source": "yahoo", "checked_at": iso(now_utc), "reason": res.get("reason"),
+            "source": provider or "yahoo", "data_provider": provider,
+            "checked_at": iso(now_utc), "reason": res.get("reason"),
             "last": ({"close": res["last"]["close"], "bar_start": res["last"]["bar_start"]}
                      if res.get("last") else None)}
 

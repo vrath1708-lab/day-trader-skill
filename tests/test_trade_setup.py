@@ -26,6 +26,23 @@ class Tag(unittest.TestCase):
         self.assertEqual(trade_setup.label(tag["setup"], tag["setup_params"], tag["setup_version"]),
                          "orb 5m OR15 stop=or_mid 2R v1")
 
+    def test_the_provider_rides_along_with_the_tag(self):
+        tag = trade_setup.from_plan(dict(PLAN, data_provider="groww"))
+        self.assertEqual(tag["data_provider"], "groww")
+        budget = load("trader-budget", "size")
+        india = market_config.configure({"market": "IN"})
+        try:
+            cfg = {"market": "IN", "budget": 50000, "cash_buffer_pct": 0, "max_position_pct": 100,
+                   "max_order_inr": 50000, "min_order_inr": 1, "max_loss_per_trade_inr": 500,
+                   "min_reward_risk": 0}
+            plan = dict(PLAN, data_provider="angelone", stop=410.35, target=419.2, date="2026-12-16")
+            s = budget.size_trade(plan, cfg, today="2026-12-16")
+            order = budget.bracket_order(s)
+            self.assertEqual(order["plan"]["data_provider"], "angelone")
+            self.assertNotIn("data_provider", {k for k in order if k != "plan"})   # never sent with an order
+        finally:
+            market_config.configure({"market": "US"})
+
     def test_no_setup_no_tag(self):
         self.assertEqual(trade_setup.from_plan({"entry": 10}), {})
         self.assertEqual(trade_setup.from_plan(None), {})

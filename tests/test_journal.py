@@ -8,6 +8,7 @@ from contextlib import redirect_stdout, redirect_stderr
 
 from _load import load, ROOT, FIX
 import market_config
+import trade_setup
 
 journal = load("trader-journal", "journal")
 paper = load("trader-paper", "paper")
@@ -23,6 +24,51 @@ def run_main(argv):
     with redirect_stdout(out), redirect_stderr(err):
         code = journal.main(argv)
     return code, out.getvalue(), err.getvalue()
+
+
+class Confidence(unittest.TestCase):
+    def test_bands(self):
+        f = journal.confidence_label
+        self.assertEqual(f(29), "under 30 trades = noise")
+        self.assertEqual(f(30), "weak (30 to 99 trades)")
+        self.assertEqual(f(99), "weak (30 to 99 trades)")
+        self.assertTrue(f(100).startswith("usable (100+ trades"))
+
+    def test_streaks_with_breakeven(self):
+        self.assertEqual(journal.streaks([1, 1, 0, -1]),
+                         {"longest_win": 2, "longest_loss": 1, "current": {"kind": "loss", "length": 1}})
+        self.assertEqual(journal.streaks([1, 0])["current"], {"kind": None, "length": 0})
+        self.assertEqual(journal.streaks([])["longest_win"], 0)
+
+
+class ProviderRecorded(unittest.TestCase):
+    def setUp(self):
+        self.saved = market_config.current()
+        self.root = tempfile.mkdtemp()
+        self.india = market_config.configure({"market": "IN"})
+        paper.initialize(50000, self.india, "2026-12-16T09:00:00", project_root=self.root)
+
+    def tearDown(self):
+        market_config.configure(self.saved)
+        shutil.rmtree(self.root)
+
+    def test_paper_trade_keeps_the_provider_from_the_plan(self):
+        plan = {"symbol": "INFY", "setup": "orb", "interval": "5m", "data_provider": "angelone"}
+        tag = trade_setup.from_plan(plan)
+        self.assertEqual(tag["data_provider"], "angelone")
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T09:40:00",
+                         project_root=self.root, setup=tag)
+        paper.close_trade("INFY", 1490, self.india, "2026-12-16T10:40:00", project_root=self.root)
+        s, e = journal.resolve_period(date_from="2026-12-16", date_to="2026-12-16")
+        rep = journal.build(self.india, "paper", s, e, os.path.join(self.root, "trader", "paper", "state.json"))
+        self.assertEqual(rep["trades"][0]["data_provider"], "angelone")
+        self.assertEqual(rep["metrics"]["by_data_provider"][0]["name"], "angelone")
+        self.assertEqual(rep["metrics"]["by_time_of_day"][0]["name"], "open (first hour)")   # 09:40 IST
+        self.assertIn("; data angelone", journal.render(rep, self.india))
+
+    def test_unknown_provider_names_are_not_trusted(self):
+        self.assertIsNone(trade_setup.provider({"data_provider": "zerodha"}))
+        self.assertNotIn("data_provider", trade_setup.from_plan({"setup": "orb", "data_provider": "zerodha"}))
 
 
 class _Temp(unittest.TestCase):
@@ -61,6 +107,38 @@ class PaperMetrics(_Temp):
             paper.update_bar(symbol, bar[0], bar[1], bar[2], bar[3], self.us, at, project_root=self.root)
         else:
             paper.close_trade(symbol, close, self.us, at, project_root=self.root)
+
+    def test_streaks_drawdown_in_r_and_confidence(self):
+        m = self.report(self.us, "paper")["metrics"]
+        # L W W L L
+        self.assertEqual(m["streaks"], {"longest_win": 2, "longest_loss": 2,
+                                        "current": {"kind": "loss", "length": 2}})
+        self.assertEqual(m["max_drawdown_r"], 2.0)           # R curve -1, +1, +1.5, +0.5, -0.5
+        self.assertEqual(m["confidence"], "under 30 trades = noise")
+
+    def test_time_of_day_in_r(self):
+        m = self.report(self.us, "paper")["metrics"]
+        rows = {r["name"]: r for r in m["by_time_of_day"]}
+        # US session 09:30 to 16:00: open is before 10:30, last 90 minutes from 14:30
+        self.assertEqual(rows["open (first hour)"]["trades"], 2)       # 10:01 and 09:45, both -1R
+        self.assertAlmostEqual(rows["open (first hour)"]["avg_r"], -1.0)
+        self.assertEqual(rows["open (first hour)"]["max_drawdown_r"], 2.0)
+        self.assertEqual(rows["midday"]["trades"], 3)                  # 10:30, 11:00, 14:00
+        self.assertAlmostEqual(rows["midday"]["avg_r"], 0.5)
+        self.assertEqual([r["name"] for r in m["by_time_of_day"]], ["open (first hour)", "midday"])
+
+    def test_old_records_have_no_provider_and_still_load(self):
+        m = self.report(self.us, "paper")["metrics"]
+        self.assertEqual([(r["name"], r["trades"]) for r in m["by_data_provider"]], [("not recorded", 5)])
+
+    def test_text_shows_streaks_confidence_and_new_groups(self):
+        code, out, _ = run_main(["--paper-state", self.paper_path, "--broker-state", self.broker_path,
+                                 "--from", "2026-10-01", "--to", "2026-10-31", "--source", "paper"])
+        self.assertIn("Streaks: longest 2 wins, longest 2 losses; ends on 2 losses in a row", out)
+        self.assertIn("Confidence: under 30 trades = noise (5 trades)", out)
+        self.assertIn("By time of day:", out)
+        self.assertIn("By data provider:", out)
+        self.assertIn("max DD 2.00R", out)
 
     def test_the_numbers(self):
         r = self.report(self.us, "paper")

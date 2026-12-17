@@ -276,6 +276,8 @@ def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, 
     if name is not None:
         position.update({"setup": name, "setup_params": params,
                          "setup_version": version if version is not None else trade_setup.SETUP_VERSION})
+    if trade_setup.provider(setup or {}):
+        position["data_provider"] = trade_setup.provider(setup)
     state["cash"] = round(state["cash"] - debit, 2)
     state["positions"].append(position)
     state["next_trade_id"] += 1

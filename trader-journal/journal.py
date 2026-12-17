@@ -123,6 +123,11 @@ def _finish(trade):
     trade["r_net"] = _r(trade["net_pnl"], risk)
     trade["close_date"], _ = _local_parts(trade["closed_at"])
     _, trade["entry_hour"] = _local_parts(trade["opened_at"])
+    try:
+        trade["entry_minute"] = datetime.datetime.fromisoformat(
+            str(trade["opened_at"]).strip().replace("Z", "+00:00")).minute
+    except (TypeError, ValueError):
+        trade["entry_minute"] = None
     return trade
 
 
@@ -165,6 +170,7 @@ def paper_trades(path, profile):
             "exit_reason_raw": reason,
             "exit_reason": EXIT_GROUPS.get(reason, reason),
             "setup": setup,
+            "data_provider": trade_setup.provider(raw) or NOT_RECORDED,
             "gross_pnl": round(gross, 2),
             "costs": round(costs, 2) if costs is not None else None,
             "net_pnl": round(net, 2),
@@ -207,6 +213,7 @@ def broker_trades(path):
             lots.setdefault(symbol, []).append({
                 "qty": qty, "price": price, "at": rec.get("at"),
                 "setup": _entry_setup(records, index, symbol, day),
+                "data_provider": _entry_setup(records, index, symbol, day, trade_setup.provider),
                 "stop": _num(plan.get("stop")) if plan else None,
                 "max_loss": _num(plan.get("max_loss")) if plan else None})
             continue
@@ -232,6 +239,7 @@ def broker_trades(path):
                 "exit_reason_raw": None,
                 "exit_reason": NOT_RECORDED,
                 "setup": lot["setup"],
+                "data_provider": lot["data_provider"] or NOT_RECORDED,
                 "gross_pnl": gross,
                 "costs": None,
                 "net_pnl": None,
@@ -276,15 +284,16 @@ def _entry_decision(records, fill_index, symbol, day):
     return found.get("placed") or found.get("approved")
 
 
-def _entry_setup(records, fill_index, symbol, day):
-    """The setup label from the latest placed or approved buy record that carries one, else None."""
+def _entry_setup(records, fill_index, symbol, day, value=None):
+    """The setup label (or value(rec)) from the latest placed or approved buy record that carries one."""
+    value = value or (lambda rec: trade_setup.label(*trade_setup.read(rec)))
     found = None
     for rec in records[:fill_index]:
         if (isinstance(rec, dict) and str(rec.get("symbol") or "").upper() == symbol
                 and str(rec.get("side") or "").lower() == "buy"
                 and str(rec.get("date") or str(rec.get("at", ""))[:10]) == day
                 and rec.get("status") in ("placed", "approved")):
-            name = trade_setup.label(*trade_setup.read(rec))
+            name = value(rec)
             if name:
                 found = name
     return found
@@ -339,7 +348,9 @@ def _group(trades, key):
         rows.append({"name": name, "trades": len(items), "wins": sum(1 for p in pnls if p > 0),
                      "losses": sum(1 for p in pnls if p < 0),
                      "win_rate": _ratio(sum(1 for p in pnls if p > 0), len(items)),
-                     "pnl": round(sum(pnls), 2), "avg_r": _avg(rs), "r_trades": len(rs)})
+                     "pnl": round(sum(pnls), 2), "avg_r": _avg(rs), "r_trades": len(rs),
+                     "max_drawdown_r": _drawdown(rs, 4) if len(rs) == len(items) else None,
+                     "confidence": confidence_label(len(items))})
     rows.sort(key=lambda row: (-row["trades"], str(row["name"])))
     return rows
 
@@ -404,15 +415,68 @@ def compute(trades):
         streak = streak + 1 if p < 0 else 0
         best_streak = max(best_streak, streak)
     out["longest_losing_streak"] = best_streak
+    out["streaks"] = streaks(pnls)
+    out["confidence"] = confidence_label(n)
     out["by_setup"] = _group(trades, lambda t: t["setup"] or NOT_RECORDED)
     out["setup_comparison"] = compare_setups(trades)
     out["by_symbol"] = _group(trades, lambda t: t["symbol"])
     out["by_exit_reason"] = _group(trades, lambda t: t["exit_reason"])
     out["by_entry_hour"] = sorted(_group(trades, _hour_bucket), key=lambda row: row["name"])
+    out["by_time_of_day"] = sorted(_group(trades, _time_of_day), key=lambda row: TIME_OF_DAY_ORDER.get(row["name"], 9))
+    out["by_data_provider"] = _group(trades, lambda t: t.get("data_provider") or NOT_RECORDED)
     return out
 
 
+# Indian session thirds by entry time (market-local); a US session gets the same three labels.
+TIME_OF_DAY_ORDER = {"open (first hour)": 0, "midday": 1, "last 90 minutes": 2, NOT_RECORDED: 3}
+
+
+def _time_of_day(trade):
+    hour, minute = trade.get("entry_hour"), trade.get("entry_minute")
+    if hour is None:
+        return NOT_RECORDED
+    minutes = hour * 60 + (minute or 0)
+    profile = market_config.current()
+    try:
+        oh, om = (int(x) for x in str(profile["open_time"]).split(":"))
+        ch, cm = (int(x) for x in str(profile["close_time"]).split(":"))
+    except (KeyError, ValueError):
+        return NOT_RECORDED
+    opening, closing = oh * 60 + om, ch * 60 + cm
+    if minutes < opening + 60:
+        return "open (first hour)"
+    if minutes >= closing - 90:
+        return "last 90 minutes"
+    return "midday"
+
+
+def streaks(pnls):
+    """Longest winning and losing runs, and the run the period ends on (breakeven ends a run)."""
+    longest_win = longest_loss = run = 0
+    kind = None
+    for p in pnls:
+        now = "win" if p > 0 else "loss" if p < 0 else None
+        run = run + 1 if now is not None and now == kind else (1 if now else 0)
+        kind = now
+        if kind == "win":
+            longest_win = max(longest_win, run)
+        elif kind == "loss":
+            longest_loss = max(longest_loss, run)
+    return {"longest_win": longest_win, "longest_loss": longest_loss,
+            "current": {"kind": kind, "length": run} if kind else {"kind": None, "length": 0}}
+
+
+def confidence_label(n):
+    """How much a trade count can say: under 30 noise, 30 to 99 weak, 100+ usable."""
+    if n < NOISE_TRADES:
+        return NOISE_NOTE
+    if n < USABLE_TRADES:
+        return "weak (30 to 99 trades)"
+    return "usable (100+ trades; still check against random entry)"
+
+
 NOISE_TRADES = 30
+USABLE_TRADES = 100
 NOISE_NOTE = "under 30 trades = noise"
 
 
@@ -438,7 +502,7 @@ def compare_setups(trades):
             "win_rate": _ratio(sum(1 for t in items if t["pnl"] > 0), n),
             "avg_win_r": _avg(wins), "avg_loss_r": _avg(losses),
             "expectancy_r": _avg(rs) if len(rs) == n else None,
-            "confidence": NOISE_NOTE if n < NOISE_TRADES else "%d trades: still check against random entry" % n,
+            "confidence": confidence_label(n),
         })
     rows.sort(key=lambda row: (-row["trades"], str(row["setup"])))
     return rows
@@ -591,16 +655,27 @@ def render(report, profile):
             money(m["max_drawdown"]),
             ("%.2fR" % m["max_drawdown_r"]) if m["max_drawdown_r"] is not None else "R n/a",
             m["longest_losing_streak"]),
+        "Streaks: longest %d win%s, longest %d loss%s; ends on %s" % (
+            m["streaks"]["longest_win"], "" if m["streaks"]["longest_win"] == 1 else "s",
+            m["streaks"]["longest_loss"], "" if m["streaks"]["longest_loss"] == 1 else "es",
+            ("%d %s%s in a row" % (m["streaks"]["current"]["length"], m["streaks"]["current"]["kind"],
+                                   "" if m["streaks"]["current"]["length"] == 1 else
+                                   ("s" if m["streaks"]["current"]["kind"] == "win" else "es"))
+             if m["streaks"]["current"]["kind"] else "a breakeven trade")),
+        "Confidence: %s (%d trade%s)" % (m["confidence"], m["trades"], "" if m["trades"] == 1 else "s"),
     ]
     for title, key in (("By setup", "by_setup"), ("By symbol", "by_symbol"),
-                       ("By exit reason", "by_exit_reason"), ("By entry hour", "by_entry_hour")):
+                       ("By exit reason", "by_exit_reason"), ("By entry hour", "by_entry_hour"),
+                       ("By time of day", "by_time_of_day"), ("By data provider", "by_data_provider")):
         lines.append("")
         lines.append(title + ":")
         for row in m[key]:
-            lines.append("  %-16s %3d trade%s  %d W / %d L  win rate %-4s  P&L %s  avg R %s" % (
+            lines.append("  %-16s %3d trade%s  %d W / %d L  win rate %-4s  P&L %s  avg R %s  max DD %s  [%s]" % (
                 row["name"], row["trades"], " " if row["trades"] == 1 else "s", row["wins"], row["losses"],
                 _pct_text(row["win_rate"]),
-                money(row["pnl"]), _r_text(row["avg_r"])))
+                money(row["pnl"]), _r_text(row["avg_r"]),
+                ("%.2fR" % row["max_drawdown_r"]) if row.get("max_drawdown_r") is not None else "R n/a",
+                row["confidence"].split(" (")[0].split(";")[0]))
     if m.get("setup_comparison"):
         lines.append("")
         lines.append("Setups compared (%s):" % NOISE_NOTE)
@@ -617,7 +692,8 @@ def render(report, profile):
             money(t["entry_price"]), money(t["exit_price"]), str(t["opened_at"])[:16].replace("T", " "),
             str(t["closed_at"])[:16].replace("T", " "), t["exit_reason_raw"] or NOT_RECORDED,
             money(t["gross_pnl"]), money(t["costs"]), money(t["net_pnl"]),
-            _r_text(t["r_net"] if t["r_net"] is not None else t["r_gross"])))
+            _r_text(t["r_net"] if t["r_net"] is not None else t["r_gross"])) +
+            ("" if t.get("data_provider") in (None, NOT_RECORDED) else "; data %s" % t["data_provider"]))
     lines.append("")
     lines.append("Findings:")
     for finding in report["findings"]:
