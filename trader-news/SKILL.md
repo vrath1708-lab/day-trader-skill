@@ -4,7 +4,7 @@ description: >-
   News Monitor. Tracks breaking news on every stock you watch and flags what
   moves it: Yahoo Finance headlines per ticker, US-company 8-K filings on
   SEC EDGAR (earnings, CEO changes, deals, restatements, bankruptcy) and how
-  far each stock is from yesterday's close. Shows only what is new since the
+  far each stock is from the previous close. Shows only what is new since the
   last check, newest first, in the configured market timezone, tags each item (earnings,
   analyst, deal, halt, regulatory, macro...) and never repeats one. Use when
   the user says "any news on TSLA", "why is this moving", "what's the news on
@@ -37,7 +37,7 @@ python3 "${CLAUDE_SKILL_DIR}/news.py" --no-sec --json
 | `trader/plan.json` | the trade you are planning (trader-exit) |
 | `trader/portfolio.json` | what you hold (trader-broker records fills there) |
 | Yahoo Finance headline RSS | Market-aware symbol, region and language from `trader/config.json` (`.NS`, `IN`, `en-IN` for India) |
-| Yahoo Finance chart endpoint | the last price against yesterday's close (unofficial, can lag) |
+| Yahoo Finance chart endpoint | the last price against the previous close (unofficial, can lag) |
 | SEC EDGAR company Atom feed | 8-K by default (`--forms 8-K,10-Q` for more); needs `sec_user_agent` in `trader/config.json` or `SEC_USER_AGENT`, else filings are skipped with a note |
 | NSE announcements RSS | [Public NSE feed](https://nsearchives.nseindia.in/content/RSS/Online_announcements.xml), matched using the configured universe CSV |
 | BSE announcements RSS | [Official BSE RSS feed](https://www.bseindia.com/rss-feed), matched using the configured universe CSV; attachment URLs are restricted to `bseindia.com` |
@@ -88,10 +88,10 @@ the truth of the rumour.
   results (2.02), an officer change (5.02), an impairment (2.06), a delisting
   notice (3.01), past financials no longer reliable (4.02), bankruptcy (1.03)
   or a cyber incident (1.05).
-- **MOVING** marks a stock 3 % or more from yesterday's close (`--move-pct`).
+- **MOVING** marks a stock 3 % or more from the previous close (`--move-pct`).
   A move with no headline is worth saying out loud too.
 - **No predictions.** Report what was published and how far the price is from
-  yesterday's close. Never say what the stock will do next.
+  the previous close. Never say what the stock will do next.
 
 ## Steps
 
@@ -124,7 +124,7 @@ Wall Street Ahead of Earnings" (8:04, earnings, deal), "Tech Stock Rebound
 Nudges US Equity Futures Mostly Higher Pre-Bell" (8:02, macro). The brief:
 "Tesla reports this week, so the stock can gap overnight; today's trade is
 in and out before the close. No new 8-K." At 10:52 the price line reads
-`TSLA 366.48 +3.31% vs yesterday's close 354.72 at 10:52 ET  MOVING`. When a
+`TSLA 366.48 +3.31% vs the previous close 354.72 at 10:52 ET  MOVING`. When a
 ticker has no news, say so rather than padding the brief.
 
 ## What it never does

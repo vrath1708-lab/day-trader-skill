@@ -301,10 +301,24 @@ class Candles(Base):
             self.fetch_rows(bars("2026-12-16", start="09:10", count=2))
         self.assertIn("before the 09:15 session open", str(ctx.exception))
 
-    def test_candle_at_the_close_is_refused(self):
+    def test_after_close_candles_are_left_out_and_said(self):
+        # live, 14 Dec 2026: a 5-minute candle labelled 15:35, after the 15:30 close. Candles are
+        # labelled by their start, so it is after-close trading: left out, counted, never merged
+        rows = bars("2026-12-16") + bars("2026-12-16", start="15:35", count=1)
+        result = self.fetch_rows(rows)
+        chart = json.loads(result.text)["chart"]["result"][0]
+        self.assertEqual(len(chart["timestamp"]), 75)            # 09:15 to 15:25, nothing after
+        last = market_config.to_local(datetime.datetime.fromtimestamp(chart["timestamp"][-1],
+                                      datetime.timezone.utc).replace(tzinfo=None), market_config.current())
+        self.assertEqual(last.strftime("%H:%M"), "15:25")
+        notes = " ".join(result.metadata["quality"])
+        self.assertIn("left out 1 Angel One candle labelled at or after the 15:30 session close", notes)
+        self.assertIn("2026-12-16", notes)
+
+    def test_only_after_close_candles_is_no_data(self):
         with self.assertRaises(market_data.ProviderError) as ctx:
             self.fetch_rows(bars("2026-12-16", start="15:30", count=1))
-        self.assertIn("session close", str(ctx.exception))
+        self.assertIn("no candles", str(ctx.exception))
 
     def test_zero_volume_opening_bar_is_flagged_not_changed(self):
         result = self.fetch_rows(bars("2026-12-16", first_volume=0))
@@ -361,6 +375,24 @@ class Cache(Base):
         result = self.provider(net2, interval="1m", days=40).fetch("INFY")
         self.assertEqual(len(net2.requests), 1)                # only the window that reaches today
         self.assertEqual(result.metadata["cached_windows"], 1)
+
+    def test_an_expired_token_in_a_200_answer_says_log_in_again(self):
+        # live, 18 Dec 2026 after midnight: HTTP 200, status false, "Invalid Token", empty errorcode
+        net = FakeNet([(200, json.dumps({"status": False, "message": "Invalid Token", "errorcode": "",
+                                         "data": None}))])
+        with self.assertRaises(market_data.ProviderError) as ctx:
+            self.provider(net, interval="1d", days=10).fetch("INFY")
+        text = str(ctx.exception)
+        self.assertIn("rejected the session token", text)
+        self.assertIn("expire every day", text)
+        self.assertIn("ANGELONE_JWT_TOKEN", text)
+        self.assertNotIn("  ", text)
+
+    def test_another_error_in_a_200_answer_is_shown_as_it_is(self):
+        net = FakeNet([(200, json.dumps({"status": False, "message": "busy", "errorcode": "X"}))])
+        with self.assertRaises(market_data.ProviderError) as ctx:
+            self.provider(net, interval="1d", days=10).fetch("INFY")
+        self.assertIn("returned an error for INFY-EQ: X busy", str(ctx.exception))
 
     def test_an_error_is_never_cached(self):
         net = FakeNet([(200, json.dumps({"status": False, "message": "busy", "errorcode": "X"})),

@@ -193,16 +193,24 @@ gives "Angel One provider not configured" with nothing fetched.
   limits (1-minute 30 days, 5-minute 100, daily 2000) from SmartAPI's docs;
   15-minute 200 days as you supplied it. Hourly candles are requested 30 days
   at a time because their limit could not be read.
-- Not documented anywhere readable: the timestamp format, the rate limit and
-  the error codes. A timestamp without an explicit offset stops the fetch,
+- Seen live on 17-18 Dec 2026 (not documented anywhere readable): timestamps
+  carry an explicit IST offset (`2026-12-16T09:15:00+05:30`); candles are
+  labelled by their start (the first 5-minute candle is 09:15) and the one
+  still forming is returned; the 09:15 candle has real volume; rate limiting
+  comes back as HTTP 403 "Access denied because of exceeding access rate" in
+  bursts, and refused requests seem to extend the block; an expired session
+  token comes back as HTTP 200 with "Invalid Token" (tokens expire every day:
+  log in again). A timestamp without an explicit offset stops the fetch,
   requests are paced at 1 a second (`angelone_requests_per_second`), and one
-  HTTP 429 gets one wait-and-retry.
+  rate-limit answer (HTTP 429, or that 403) gets one wait-and-retry.
 - Symbols map through Angel One's public scrip master, cached in
   `trader/cache/` and refreshed weekly: only an NSE `-EQ` listing is used, and an
   unknown or ambiguous symbol is an error. Indices and BSE are not mapped.
-- Past request windows are cached; today's never is. Future-dated, pre-open
-  and at-close candles are refused; the zero-volume 09:15 bar, missing bars
-  and frozen prices are flagged, never filled.
+- Past request windows are cached; today's never is. Future-dated and
+  pre-open candles are refused. Candles labelled at or after the 15:30 close
+  (after-close trading, such as a 15:35 candle seen on 14 Dec 2026) are left
+  out of the series and counted in a data note. A zero-volume 09:15 bar,
+  missing bars and frozen prices are flagged, never filled.
 - The no-order test allows exactly one POST in the codebase (this candle
   endpoint) and fails on any SmartAPI order, GTT, position, e-DIS, margin,
   login or logout route or SDK method name.

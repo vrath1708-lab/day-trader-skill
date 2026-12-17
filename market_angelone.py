@@ -36,6 +36,7 @@ CANDLE_URL = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical
 SCRIP_MASTER_URL = "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json"
 API_KEY_ENV = "ANGELONE_API_KEY"
 JWT_ENV = "ANGELONE_JWT_TOKEN"
+TOKEN_ERRORS = {"AG8001", "AG8002", "AG8003"}   # SmartAPI: invalid, expired, missing token
 DEFAULT_REQUESTS_PER_SECOND = 1.0
 BACKOFF = 5.0                      # seconds to wait once after an HTTP 429
 RATE_LIMIT_TEXT = "exceeding access rate"   # Angel One's 403 body when rate limiting
@@ -202,6 +203,7 @@ class AngelOneProvider:
         self._cache_dir = cache_dir if cache_dir is not None else self.config.get(
             "angelone_cache_dir", DEFAULT_CACHE_DIR)
         self.notes = []
+        self._after_close = []
 
     # -- network --------------------------------------------------------------
     def _headers(self, key, jwt):
@@ -259,8 +261,16 @@ class AngelOneProvider:
         if not isinstance(doc, dict):
             raise market_data.ProviderError("Angel One returned an unexpected document for %s" % label)
         if doc.get("status") is not True:
-            raise market_data.ProviderError("Angel One returned an error for %s: %s %s" % (
-                label, doc.get("errorcode") or doc.get("error_type") or "", doc.get("message") or ""))
+            code = str(doc.get("errorcode") or doc.get("error_type") or "").strip()
+            message = str(doc.get("message") or "").strip()
+            if code in TOKEN_ERRORS or "token" in message.lower():
+                # seen live on 18 Dec 2026: HTTP 200, status false, "Invalid Token", no errorcode
+                raise market_data.ProviderError(
+                    "Angel One rejected the session token for %s (%s): SmartAPI tokens expire every day; "
+                    "log in again and update %s" % (label, " ".join(x for x in (code, message) if x) or "no detail",
+                                                    JWT_ENV))
+            raise market_data.ProviderError("Angel One returned an error for %s: %s" % (
+                label, " ".join(x for x in (code, message) if x) or "no detail"))
         data = doc.get("data")
         if data is None:
             return []
@@ -300,10 +310,11 @@ class AngelOneProvider:
                     "Angel One candle for %s is labelled %s, before the %s session open; refusing to guess "
                     "what it covers" % (label, local.isoformat(sep=" "), bounds[0].strftime("%H:%M")))
             if bounds is not None and local.time() >= bounds[1]:
-                raise market_data.ProviderError(
-                    "Angel One candle for %s is labelled %s, at or after the %s session close; refusing to "
-                    "guess whether candles are labelled by start or end"
-                    % (label, local.isoformat(sep=" "), bounds[1].strftime("%H:%M")))
+                # Candles are labelled by their start time (verified live on 17 Dec 2026: the first
+                # 5-minute candle is 09:15), so one labelled 15:30 or later starts after the regular
+                # session: NSE's after-close period (a 15:35 candle on 14 Dec 2026). Left out and counted.
+                self._after_close.append(local)
+                return None
         return int((utc.replace(tzinfo=datetime.timezone.utc) - market_data.EPOCH).total_seconds())
 
     @staticmethod
@@ -358,6 +369,7 @@ class AngelOneProvider:
         end = now_local.replace(second=0, microsecond=0)
         start = (end - datetime.timedelta(days=self.lookback_days)).replace(hour=0, minute=0)
         rows, requests, cached = {}, 0, 0
+        self._after_close = []
         window_start = start
         while window_start < end:
             window_end = min(end, window_start + datetime.timedelta(days=max_days))
@@ -369,6 +381,8 @@ class AngelOneProvider:
                     raise market_data.ProviderError("Angel One candle for %s is not [timestamp, open, high, "
                                                     "low, close, volume]" % label)
                 stamp = self._timestamp(candle[0], label)
+                if stamp is None:
+                    continue
                 values = tuple(self._number(candle[i], what, label)
                                for i, what in enumerate(("open", "high", "low", "close", "volume"), 1))
                 if stamp in rows and rows[stamp] != values:
@@ -393,6 +407,13 @@ class AngelOneProvider:
         }
         chart = {"chart": {"result": [result], "error": None}}
         notes = list(self.notes)
+        if self._after_close:
+            days = sorted({moment.date().isoformat() for moment in self._after_close})
+            notes.append("left out %d Angel One candle%s labelled at or after the %s session close (after-close "
+                         "trading, outside the regular session) on %s" % (
+                             len(self._after_close), "" if len(self._after_close) == 1 else "s",
+                             self.config.get("close_time", "15:30"),
+                             ", ".join(days[:5]) + (" and %d more days" % (len(days) - 5) if len(days) > 5 else "")))
         if INTERVALS[self.interval][1]:
             notes += missing_bar_notes(stamps, INTERVALS[self.interval][1], self.config, label)
             notes += market_yahoo.quality_notes(chart, self.config.get("open_time"),

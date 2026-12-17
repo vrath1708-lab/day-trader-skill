@@ -388,7 +388,7 @@ class Check(unittest.TestCase):
         # the price line, from the chart fetched at 10:52
         code, out, err = run(["--tickers", "TSLA", "--hours", "6", "--no-sec", "--dry-run",
                               "--now", "2026-10-19T10:52:00-04:00"] + self.base[:4])
-        self.assertRegex(out, r"TSLA\s+366\.4[78] \+3\.31% vs yesterday's close 354\.72 at 10:52 ET  MOVING")
+        self.assertRegex(out, r"TSLA\s+366\.4[78] \+3\.31% vs the previous close 354\.72 at 10:52 ET  MOVING")
 
     def test_moves(self):
         m = news.parse_chart(raw("chart-TSLA.json"), "TSLA")
@@ -398,11 +398,14 @@ class Check(unittest.TestCase):
         quiet = dict(m, pct=1.2)
         self.assertNotIn("MOVING", news.render_moves([quiet])[0])
         self.assertIn("MOVING", news.render_moves([quiet], move_pct=1.0)[0])
+        # after midnight the price is the previous session's: its date is shown
+        line = news.render_moves([quiet], now=m["time"] + news._dt.timedelta(hours=14))[0]
+        self.assertIn("vs the previous close 354.72 at Mon 19 Oct 10:52 ET", line)
         with self.assertRaises(news.NewsError):
             news.parse_chart(b'{"chart": {"result": null}}', "ZZZZ")
         # no chart file offline: no move line, no error note
         code, out, _ = run(["--tickers", "KO", "--hours", "24", "--dry-run"] + self.base)
-        self.assertNotIn("vs yesterday's close", out)
+        self.assertNotIn("vs the previous close", out)
         self.assertNotIn("note:", out)
 
     def test_new_york_time_follows_daylight_saving(self):

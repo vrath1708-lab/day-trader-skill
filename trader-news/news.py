@@ -28,7 +28,7 @@ Sources:
     and the tool says so; headlines still run.
 
   - The move: Yahoo Finance's chart endpoint (unofficial, can lag), the last
-    price against yesterday's close:
+    price against the previous close:
     https://query2.finance.yahoo.com/v8/finance/chart/<TICKER>?range=1d&interval=5m
 
 Times print in the configured market timezone. State: trader/state/news.json remembers
@@ -77,7 +77,7 @@ BROWSER_UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com
 # answers this plain, still self-identifying product token at once (checked 2026-12-16).
 NSE_UA = "day-trader-skill/2.0 (RSS reader)"
 KEEP_DAYS = 30
-MOVE_PCT = 3.0  # a stock this far from yesterday's close is flagged as moving
+MOVE_PCT = 3.0  # a stock this far from the previous close is flagged as moving
 POSITIVE_SENTIMENT = re.compile(
     r"\b(?:beat|beats|growth|profit|approval|approved|award|raise|raises|raised|"
     r"upgrade|upgraded|surge|surges|gain|gains|record high|dividend|buyback)\b", re.I)
@@ -876,13 +876,20 @@ def remember(items, state, now):
     state["last_check"] = stamp
 
 
-def render_moves(moves, move_pct=MOVE_PCT):
+def render_moves(moves, move_pct=MOVE_PCT, now=None):
+    """One line a ticker. The price's date is shown when it is not today's (after midnight the
+    last price is the previous session's, and its previous close is the session before that)."""
     out = []
+    today = to_eastern(now).date() if now is not None else None
     for m in moves:
         flag = "MOVING" if abs(m["pct"]) >= move_pct else ""
-        when = (" at %s %s" % (to_eastern(m["time"]).strftime("%H:%M"),
-                                market_config.current()["timezone_label"])) if m.get("time") else ""
-        out.append("%-6s %s %+.2f%% vs yesterday's close %s%s  %s" % (
+        when = ""
+        if m.get("time"):
+            local = to_eastern(m["time"])
+            when = " at %s %s" % (local.strftime("%H:%M") if today is None or local.date() == today
+                                  else local.strftime("%a %d %b %H:%M"),
+                                  market_config.current()["timezone_label"])
+        out.append("%-6s %s %+.2f%% vs the previous close %s%s  %s" % (
             m["ticker"], format_move_price(m["price"]), m["pct"],
             format_move_price(m["prev_close"]), when, flag))
     return out
@@ -908,7 +915,7 @@ def _quiet_line(hours, include_seen, hidden=None):
 
 
 def render(items, errors, now, moves=None, move_pct=MOVE_PCT, hours=None, include_seen=False, hidden=None):
-    out = render_moves(moves or [], move_pct)
+    out = render_moves(moves or [], move_pct, now)
     if out:
         out.append("")
     if not items:
