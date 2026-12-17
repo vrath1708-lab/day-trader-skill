@@ -121,3 +121,12 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
   switch from a broker feed to Yahoo.
 - Suite: 729 OK. India smoke test passed.
 - Next: docs and final pass.
+
+## 10:50 Task 9: docs and final pass (about 25 min)
+- Done: docs/DAILY_ROUTINE.md (morning/evening, COST-DOMINATED, provider
+  switching), README Angel One and provider-switch sections, a "Data
+  provider" section in the scanner, swing, entry, exit and Time Machine
+  SKILL.md files (above Safety, which those tests require to stay last).
+- Final: 729 tests OK, India smoke test passed. Merge still deletes only
+  the 8 stray .pyc files against main. main and overnight-daytrader
+  untouched. Morning report written.

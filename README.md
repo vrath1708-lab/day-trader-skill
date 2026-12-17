@@ -163,9 +163,54 @@ portfolio or account endpoint is used, and India stays ticket-only.
   exchange. Only the NIFTY 50 (`^NSEI` -> `NSE-NIFTY`) and SENSEX (`^BSESN` ->
   `BSE-SENSEX`) benchmarks are mapped; other sector indices are reported as
   unavailable in `--sector-rotation`.
-- There is no automatic fall back to Yahoo when Groww fails; the Time Machine
-  still honours an explicit `--fallback-csv`. `--offline` runs never call
-  Groww. Alerts and news still read Yahoo for prices.
+- There is no automatic fall back to Yahoo when Groww fails unless you turn on
+  `data_fallback` (below); the Time Machine still honours an explicit
+  `--fallback-csv`. `--offline` runs never call Groww. Alerts and news still
+  read Yahoo for prices.
+
+### Optional Angel One SmartAPI data (India)
+
+`"data_provider": "angelone"` (India only) reads read-only candles from Angel
+One SmartAPI's historical endpoint. Set two environment variables yourself:
+`ANGELONE_API_KEY` (your SmartAPI app's API key) and `ANGELONE_JWT_TOKEN` (the
+JWT from your own SmartAPI login). The tool has no login code, so it never
+handles your PIN or TOTP; the values are never printed, and a missing one
+gives "Angel One provider not configured" with nothing fetched.
+
+- What is verified: the candle route, headers and body fields from the
+  official Python SDK; intervals, the `yyyy-MM-dd hh:mm` date format, the
+  `[timestamp, open, high, low, close, volume]` candle shape and the per-request
+  limits (1-minute 30 days, 5-minute 100, daily 2000) from SmartAPI's docs;
+  15-minute 200 days as you supplied it. Hourly candles are requested 30 days
+  at a time because their limit could not be read.
+- Not documented anywhere readable: the timestamp format, the rate limit and
+  the error codes. A timestamp without an explicit offset stops the fetch,
+  requests are paced at 1 a second (`angelone_requests_per_second`), and one
+  HTTP 429 gets one wait-and-retry.
+- Symbols map through Angel One's public scrip master, cached in
+  `trader/cache/` and refreshed weekly: only an NSE `-EQ` listing is used, and an
+  unknown or ambiguous symbol is an error. Indices and BSE are not mapped.
+- Past request windows are cached; today's never is. Future-dated, pre-open
+  and at-close candles are refused; the zero-volume 09:15 bar, missing bars
+  and frozen prices are flagged, never filled.
+- The no-order test allows exactly one POST in the codebase (this candle
+  endpoint) and fails on any SmartAPI order, GTT, position, e-DIS, margin,
+  login or logout route or SDK method name.
+
+### Switching providers and fallback
+
+- `--provider yahoo|groww|angelone` on scan, swing, entry, exit, the Time
+  Machine and `scripts/daily.py` overrides `data_provider` for one run. An
+  unknown name stops with an error.
+- `"data_fallback": ["yahoo"]` (off by default) lets entry, exit, swing and
+  the Time Machine refetch a symbol's whole series from the next provider when
+  the first fails. Each fallback prints `FALLBACK: ...`, results are labelled
+  with the provider that supplied them, and a run that used more than one says
+  `MIXED PROVIDERS`. A series is never spliced from two providers. The scanner
+  does not fall back: a failed symbol is listed as failed.
+- `scripts/compare_providers.py` compares two providers (or two saved chart
+  files) bar by bar: missing bars, OHLC and volume differences beyond a
+  tolerance, and a consistent timestamp offset.
 
 The Time Machine also compares the fixed historical rule across earlier and
 later chronological periods (the later holdout is divided into sequential

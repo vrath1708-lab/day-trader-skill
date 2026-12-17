@@ -304,6 +304,17 @@ and limits.
 - The India universe is a CSV snapshot that you must keep current; BSE is not
   included.
 
+## Data provider (Yahoo, Groww, Angel One)
+
+`data_provider` in `trader/config.json` picks the candle source: `yahoo`
+(default), or for India `groww` or `angelone` (read-only historical candles;
+Angel One needs `ANGELONE_API_KEY` and `ANGELONE_JWT_TOKEN` in the
+environment). `--provider NAME` overrides it for one run; an unknown name stops
+with an error. `data_fallback` (off by default) does not apply to scans: a symbol the broker fails on is listed as failed, so a scan never mixes providers. Each fallback prints a
+`FALLBACK:` line and a run that used more than one provider says `MIXED
+PROVIDERS`; a series is never spliced from two providers. See the README's
+"Switching providers and fallback".
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
