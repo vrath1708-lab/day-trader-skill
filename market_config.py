@@ -56,7 +56,8 @@ US_EARLY_CLOSES = {
     "2028-11-24": "day after Thanksgiving",
 }
 
-DATA_PROVIDERS = ("yahoo", "groww")
+DATA_PROVIDERS = ("yahoo", "groww", "angelone")
+INDIA_ONLY_PROVIDERS = ("groww", "angelone")
 
 SWING_DEFAULTS = {
     "history_period": "2y",
@@ -468,11 +469,23 @@ def configure(values: Optional[MarketProfile] = None) -> MarketProfile:
                 or not isinstance(value, (int, float)) or not 0 <= value <= 100):
             raise MarketConfigError("trade_scoring.context.event_risk_scores.%s must be a number "
                                     "from 0 to 100" % label)
-    provider = profile.get("data_provider", "yahoo")
-    if provider not in DATA_PROVIDERS:
-        raise MarketConfigError("data_provider must be one of: %s" % ", ".join(DATA_PROVIDERS))
-    if provider == "groww" and market != "IN":
-        raise MarketConfigError("data_provider 'groww' is available only for market 'IN'")
+    provider = check_provider(profile.get("data_provider", "yahoo"), market, "data_provider")
+    fallback = profile.get("data_fallback", [])
+    if fallback is None:
+        fallback = []
+    if isinstance(fallback, str) or not isinstance(fallback, (list, tuple)):
+        raise MarketConfigError("data_fallback must be a list of provider names, like [\"yahoo\"] "
+                                "(empty, the default, means no fallback)")
+    seen = [provider]
+    for name in fallback:
+        check_provider(name, market, "data_fallback")
+        if name in seen:
+            raise MarketConfigError("data_fallback lists %r twice or repeats data_provider" % name)
+        seen.append(name)
+    profile["data_fallback"] = list(fallback)
+    rate = profile.get("angelone_requests_per_second", 1.0)
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 < rate <= 10:
+        raise MarketConfigError("angelone_requests_per_second must be a number above 0 and at most 10")
     if "holiday_calendar_available" not in overrides and overrides.get("holidays"):
         profile["holiday_calendar_available"] = True
         if "calendar_years" not in overrides:
@@ -574,6 +587,15 @@ def trading_day(day: datetime.date, config: Optional[MarketProfile] = None) -> T
     if name:
         return False, "%s holiday: %s" % (cfg.get("exchange_name", cfg["market"]), name)
     return True, calendar_note(day, cfg)
+
+
+def check_provider(name, market, field="data_provider"):
+    """A known provider available for the market, or a loud MarketConfigError (never a silent default)."""
+    if name not in DATA_PROVIDERS:
+        raise MarketConfigError("%s must be one of: %s (got %r)" % (field, ", ".join(DATA_PROVIDERS), name))
+    if name in INDIA_ONLY_PROVIDERS and market != "IN":
+        raise MarketConfigError("%s %r is available only for market 'IN'" % (field, name))
+    return name
 
 
 def session(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[Tuple[datetime.time, datetime.time]]:

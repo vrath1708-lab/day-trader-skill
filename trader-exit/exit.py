@@ -348,23 +348,26 @@ def load_chart(sym, interval, day, offline=None):
             text = read_text(path)
         except (OSError, ValueError) as e:
             raise PlanError("could not read %s: %s" % (path, e))
-    elif market_data.selected_provider() == "groww":
+    else:
         now = utc_now()
         today = to_eastern(now).date()
-        # Groww sends no last-trade time; the fetch time keeps a still-forming bar out.
-        fetched_at = int((now - datetime.datetime(1970, 1, 1)).total_seconds())
+
+        def yahoo():
+            back = (to_eastern(utc_now()).date() - day).days
+            rng = "1d" if back <= 0 else "5d" if back <= 6 else "1mo" if back <= 28 else "60d"
+            if interval == "1m" and back > 6:
+                raise PlanError("Yahoo keeps 1-minute bars for about a week")
+            return yahoo_get("/v8/finance/chart/%s?range=%s&interval=%s"
+                             % (market_config.yahoo_url_symbol(sym), rng, interval))
         try:
-            text = market_data.GrowwProvider(
-                interval, market_data.groww_days_back(day or today, today)).fetch(sym).text
+            result = market_data.fetch_text(sym, interval, market_data.groww_days_back(day or today, today),
+                                            yahoo, yahoo_errors=(PlanError,))
         except market_data.ProviderError as e:
             raise PlanError(str(e))
-    else:
-        back = (to_eastern(utc_now()).date() - day).days
-        rng = "1d" if back <= 0 else "5d" if back <= 6 else "1mo" if back <= 28 else "60d"
-        if interval == "1m" and back > 6:
-            raise PlanError("Yahoo keeps 1-minute bars for about a week")
-        text = yahoo_get("/v8/finance/chart/%s?range=%s&interval=%s"
-                         % (market_config.yahoo_url_symbol(sym), rng, interval))
+        text = result.text
+        if result.provider != "yahoo":
+            # Broker candles carry no last-trade time; the fetch time keeps a still-forming bar out.
+            fetched_at = int((now - datetime.datetime(1970, 1, 1)).total_seconds())
     try:
         data = json.loads(text)
         res = data["chart"]["result"]
@@ -721,7 +724,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--plan", default="trader/plan.json")
     p.add_argument("--now")
     p.add_argument("--json", action="store_true")
+    market_data.add_provider_argument(ap)
     a = ap.parse_args(argv)
+    market_data.start_run(a)
     if not a.cmd:
         ap.print_help()
         return 1

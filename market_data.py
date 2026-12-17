@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -165,6 +166,11 @@ class ProviderChain:
             metadata["fallback_used"] = bool(failures)
             if failures:
                 metadata["fallback_attempts"] = failures
+                print("FALLBACK: %s data came from %s because %s"
+                      % (symbol, result.provider, "; ".join(failures)), file=sys.stderr)
+            FETCH_LOG.append((str(symbol), result.provider,
+                              failures[0].split(":", 1)[0] if failures else None,
+                              "; ".join(failures) or None))
             return ProviderResult(result.provider, result.text, metadata)
         raise ProviderError("no historical data provider returned data for %s (%s)"
                             % (symbol, "; ".join(failures)))
@@ -188,10 +194,138 @@ GROWW_INTERVALS = {
 GROWW_INDEX_SYMBOLS = {"^NSEI": "NSE-NIFTY", "^BSESN": "BSE-SENSEX"}
 
 
+_OVERRIDE = {"provider": None}
+FETCH_LOG = []          # (symbol, provider, fallback_from or None, reason or None), one per fetch this run
+
+
 def selected_provider(config=None):
-    """The configured historical-data provider name: 'yahoo' (default) or 'groww'."""
+    """The historical-data provider for this run: --provider if given, else data_provider (default 'yahoo')."""
     cfg = config or market_config.current()
-    return cfg.get("data_provider", "yahoo")
+    return _OVERRIDE["provider"] or cfg.get("data_provider", "yahoo")
+
+
+def set_provider_override(name, config=None):
+    """Apply a --provider value; an unknown or wrong-market name stops with ProviderError."""
+    if name is None:
+        _OVERRIDE["provider"] = None
+        return None
+    cfg = config or market_config.current()
+    try:
+        market_config.check_provider(name, cfg.get("market"), "--provider")
+    except market_config.MarketConfigError as exc:
+        raise ProviderError(str(exc))
+    _OVERRIDE["provider"] = name
+    return name
+
+
+def add_provider_argument(parser):
+    """Add --provider to a parser and to every subcommand parser it has."""
+    import argparse
+    targets = [parser]
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            targets.extend(action.choices.values())
+    for target in targets:
+        if any("--provider" in a.option_strings for a in target._actions):
+            continue
+        target.add_argument("--provider", choices=market_config.DATA_PROVIDERS, default=None,
+                            help="data provider for this run, overriding data_provider in the config "
+                                 "(%s); an India-only provider refuses other markets"
+                                 % ", ".join(market_config.DATA_PROVIDERS))
+    return parser
+
+
+def start_run(args=None):
+    """Start one tool run: apply --provider (or clear it) and empty FETCH_LOG."""
+    del FETCH_LOG[:]
+    _OVERRIDE["provider"] = getattr(args, "provider", None) if args is not None else None
+
+
+def broker_provider(interval, lookback_days, config=None, name=None):
+    """A provider object for a non-Yahoo source, or None when the source is Yahoo (each tool
+    keeps its own Yahoo request code)."""
+    cfg = config or market_config.current()
+    name = name or selected_provider(cfg)
+    if name == "groww":
+        return GrowwProvider(interval, lookback_days, cfg)
+    if name == "angelone":
+        import market_angelone
+        return market_angelone.AngelOneProvider(interval, lookback_days, cfg)
+    if name == "yahoo":
+        return None
+    raise ProviderError("unknown data provider %r" % name)
+
+
+def fetch_text(symbol, interval, lookback_days, yahoo_fetch, config=None, warn=None, yahoo_errors=()):
+    """One symbol's whole chart from the selected provider, with the optional fallback chain.
+
+    yahoo_fetch() is the calling tool's own Yahoo request (returns chart text); the
+    error classes it raises go in yahoo_errors.
+    The fallback order (data_fallback, empty by default) is tried only when the
+    provider before it fails; each fallback is written to warn (stderr by
+    default) and recorded in FETCH_LOG and in the result's metadata. One
+    symbol's series always comes from exactly one provider: results are never
+    spliced together.
+    """
+    cfg = config or market_config.current()
+    chain = [selected_provider(cfg)] + [n for n in (cfg.get("data_fallback") or []) if n != selected_provider(cfg)]
+    warn = warn or (lambda line: print(line, file=sys.stderr))
+    errors = []
+    for name in chain:
+        try:
+            provider = broker_provider(interval, lookback_days, cfg, name)
+            if provider is None:
+                result = ProviderResult("yahoo", yahoo_fetch(), {"provider": "yahoo"})
+            else:
+                result = provider.fetch(symbol)
+        except (ProviderError,) + tuple(yahoo_errors) as exc:
+            if not chain[1:] and not isinstance(exc, ProviderError):
+                raise                     # no fallback configured: the tool's own error, unchanged
+            errors.append((name, str(exc)))
+            continue
+        fallback_from = errors[0][0] if errors else None
+        reason = "; ".join("%s: %s" % e for e in errors) if errors else None
+        result.metadata.update({"provider": name, "fallback_used": bool(errors),
+                                "fallback_from": fallback_from, "fallback_reason": reason})
+        if errors:
+            warn("FALLBACK: %s data came from %s because %s" % (symbol, name, reason))
+        FETCH_LOG.append((str(symbol), name, fallback_from, reason))
+        return result
+    if len(errors) == 1:
+        raise ProviderError(errors[0][1])
+    raise ProviderError("every provider failed for %s: %s" % (symbol, "; ".join("%s: %s" % e for e in errors)))
+
+
+
+PROVIDER_LABELS = {"groww": "Groww Trade API", "angelone": "Angel One SmartAPI"}
+
+
+def source_label(yahoo_label, config=None):
+    """What supplied this run's data: the providers in FETCH_LOG, else the selected one."""
+    used = []
+    for _, name, _, _ in FETCH_LOG:
+        if name not in used:
+            used.append(name)
+    names = used or [selected_provider(config)]
+    return " + ".join(PROVIDER_LABELS.get(n, yahoo_label) for n in names)
+
+
+def provider_summary(log=None):
+    """One line on which providers supplied this run's data, flagging fallbacks and a mix."""
+    log = FETCH_LOG if log is None else log
+    if not log:
+        return None
+    counts = {}
+    for _, name, _, _ in log:
+        counts[name] = counts.get(name, 0) + 1
+    parts = ["%s %d" % (name, n) for name, n in sorted(counts.items(), key=lambda kv: -kv[1])]
+    line = "Data providers: " + ", ".join(parts) + "."
+    fell = [sym for sym, _, src, _ in log if src]
+    if fell:
+        line += " FALLBACK used for %s." % ", ".join(fell[:10]) + (" ..." if len(fell) > 10 else "")
+    if len(counts) > 1:
+        line += " MIXED PROVIDERS: compare these charts with care (each chart is from one provider)."
+    return line
 
 
 def period_days(period):

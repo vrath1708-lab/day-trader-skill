@@ -299,14 +299,13 @@ def get_chart(sym, interval, day=None, offline=None, today=None):
             raise EntryError("could not read %s: %s" % (f, e))
     else:
         today = today or to_eastern(utc_now()).date()
-        if market_data.selected_provider() == "groww":
-            try:
-                text = market_data.GrowwProvider(
-                    interval, market_data.groww_days_back(day or today, today)).fetch(sym).text
-            except market_data.ProviderError as e:
-                raise EntryError(str(e))
-        else:
-            text = yahoo_get(chart_path(sym, chart_range(day or today, today, interval), interval))
+        try:
+            text = market_data.fetch_text(
+                sym, interval, market_data.groww_days_back(day or today, today),
+                lambda: yahoo_get(chart_path(sym, chart_range(day or today, today, interval), interval)),
+                yahoo_errors=(EntryError,)).text
+        except market_data.ProviderError as e:
+            raise EntryError(str(e))
     ch = parse_chart(text, sym)
     try:
         ch["quality"] = market_yahoo.quality_notes(json.loads(text), market_config.current()["open_time"])
@@ -566,7 +565,7 @@ def setup_name(res):
 
 
 def data_label():
-    return "Groww Trade API" if market_data.selected_provider() == "groww" else "Yahoo, free, can lag"
+    return market_data.source_label("Yahoo, free, can lag")
 
 
 def describe(res):
@@ -904,9 +903,10 @@ def cmd_watchlist(a):
                 + ("  back below the level" if t and (last.get("vs_level_pct") or 0) < 0 else "")))
         n = sum(1 for _, r, _ in rows if r and r["status"] == "triggered")
         print("%d of %d triggered. Pick one, then: entry.py check <TICKER> --write, and /trader-exit." % (n, len(rows)))
-        print("%s. Nothing was placed." % ("Groww Trade API bars (read-only)"
-                                           if market_data.selected_provider() == "groww"
-                                           else "Free Yahoo bars, unofficial and can lag"))
+        label = market_data.source_label("Free Yahoo bars, unofficial and can lag")
+        print("%s%s. Nothing was placed." % (label, "" if label.startswith("Free Yahoo") else " bars (read-only)"))
+        if market_data.provider_summary():
+            print(market_data.provider_summary())
     return 0 if any(r and r["status"] == "triggered" for _, r, _ in rows) else 1
 
 
@@ -941,7 +941,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     common(p)
     p.add_argument("--watchlist", default="trader/watchlist.json")
     p.add_argument("--json", action="store_true")
+    market_data.add_provider_argument(ap)
     a = ap.parse_args(argv)
+    market_data.start_run(a)
     if not a.cmd:
         ap.print_help()
         return 1

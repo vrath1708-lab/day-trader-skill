@@ -503,17 +503,13 @@ def yahoo_chart_path(symbol, interval, period, config):
 
 
 def fetch_chart(symbol, interval, period, config):
-    if market_data.selected_provider(config) == "groww":
-        try:
-            result = market_data.GrowwProvider(
-                interval, market_data.period_days(period), config).fetch(symbol)
-            return _SCANNER.parse_chart(result.text, symbol)
-        except (market_data.ProviderError, _SCANNER.ScanError) as exc:
-            raise SwingError(str(exc))
     try:
-        return _SCANNER.parse_chart(
-            _SCANNER.yahoo_get(yahoo_chart_path(symbol, interval, period, config)), symbol)
-    except (_SCANNER.ScanError, ValueError) as exc:
+        result = market_data.fetch_text(
+            symbol, interval, market_data.period_days(period),
+            lambda: _SCANNER.yahoo_get(yahoo_chart_path(symbol, interval, period, config)),
+            config, yahoo_errors=(_SCANNER.ScanError, ValueError))
+        return _SCANNER.parse_chart(result.text, symbol)
+    except (market_data.ProviderError, _SCANNER.ScanError, ValueError) as exc:
         raise SwingError(str(exc))
 
 
@@ -821,7 +817,9 @@ def main(argv=None):
     parser.add_argument("--out", default="trader/swing-watchlist.json")
     parser.add_argument("--no-write", action="store_true")
     parser.add_argument("--json", action="store_true")
+    market_data.add_provider_argument(parser)
     args = parser.parse_args(argv)
+    market_data.start_run(args)
     try:
         config = market_config.load_config(args.config)
         settings = validate_swing_config(config)
@@ -870,11 +868,16 @@ def main(argv=None):
         result["requested_universe"] = requested_universe
         result["universe_cap"] = min(limit, settings["max_symbols"])
         result["created_by"] = "trader-swing"
-        groww = market_data.selected_provider(config) == "groww" and not args.offline
-        result["source"] = "Groww Trade API" if groww else "Yahoo Finance"
-        if groww:
-            result["notes"][0] = ("Groww Trade API candles (read-only); Groww does not document the candle "
-                                  "timezone or delay, so data may be delayed, incomplete, or corrected.")
+        broker = market_data.selected_provider(config) != "yahoo" and not args.offline
+        result["source"] = market_data.source_label("Yahoo Finance", config) if not args.offline else "Yahoo Finance"
+        if broker:
+            result["notes"][0] = ("%s candles (read-only); the provider does not document the candle "
+                                  "timezone or delay, so data may be delayed, incomplete, or corrected."
+                                  % result["source"])
+        summary = market_data.provider_summary()
+        if summary and not args.offline:
+            result["notes"].append(summary)
+            result["data_providers"] = summary
         result["fundamentals_source"] = source
         if args.offline:
             result["offline"] = os.path.basename(args.offline.rstrip("\\/"))

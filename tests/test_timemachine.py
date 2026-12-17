@@ -929,7 +929,7 @@ class Cli(unittest.TestCase):
         class FakeGroww:
             name = "groww"
 
-            def __init__(self, interval, days):
+            def __init__(self, interval, days, config=None):
                 built.append((interval, days))
 
             def fetch(self, symbol):

@@ -623,7 +623,7 @@ class GrowwScan(unittest.TestCase):
         self.install({"INFY": self.daily_chart("INFY.NS"),
                       "NOPE": market_data.ProviderError("Groww returned FAILURE for NSE-NOPE: GA004"),
                       "TCS": self.daily_chart("TCS.NS")})
-        data, failed = scan.fetch_groww(["INFY", "NOPE", "TCS"], "1d", 93)
+        data, failed = scan.fetch_broker(["INFY", "NOPE", "TCS"], "1d", 93)
         self.assertEqual(sorted(data), ["INFY", "TCS"])
         self.assertIn("GA004", failed["NOPE"])
         self.assertEqual(self.built, [("1d", 93)] * 3)
@@ -632,7 +632,7 @@ class GrowwScan(unittest.TestCase):
     def test_a_refused_account_stops_the_run_after_one_request(self):
         scan.market_config.configure({"market": "IN", "data_provider": "groww"})
         self.install({"INFY": market_data.ProviderError("Groww refused historical candles (HTTP 403)")})
-        data, failed = scan.fetch_groww(["INFY", "TCS", "SBIN"], "5m", 1)
+        data, failed = scan.fetch_broker(["INFY", "TCS", "SBIN"], "5m", 1)
         self.assertEqual(data, {})
         self.assertEqual(len(self.built), 1)
         self.assertTrue(failed["TCS"].startswith("not requested: "))

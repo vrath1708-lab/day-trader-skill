@@ -1905,10 +1905,13 @@ def compute(a):
             metadata = result.metadata
         source = "offline"
     else:
-        if market_data.selected_provider() == "groww":
-            providers = [market_data.GrowwProvider("5m", 60)]
-        else:
-            providers = [YahooChartProvider()]
+        cfg = market_config.current()
+        names = [market_data.selected_provider(cfg)]
+        names += [n for n in cfg.get("data_fallback") or [] if n not in names]
+        try:
+            providers = [market_data.broker_provider("5m", 60, cfg, n) or YahooChartProvider() for n in names]
+        except market_data.ProviderError as exc:
+            raise TMError(str(exc))
         if a.fallback_csv:
             providers.append(market_data.LocalCSVProvider(a.fallback_csv))
         try:
@@ -1994,7 +1997,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     common(p)
     p.add_argument("--from", dest="from_file", nargs="?", const="trader/timemachine.json", metavar="PATH",
                    help="draw a saved result instead of running again")
+    market_data.add_provider_argument(ap)
     a = ap.parse_args(argv)
+    market_data.start_run(a)
     if not a.cmd:
         ap.print_help()
         return 1
