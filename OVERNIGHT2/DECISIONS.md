@@ -21,3 +21,26 @@ Each one picks the safer option; tell me if you want it the other way.
    accordingly; it never rewrites your value.
 6. **Fee-arithmetic tests pin slippage to 0** so they keep checking the tax
    arithmetic alone; separate tests check the 7 bps default.
+7. **No Angel One login code.** The provider needs a JWT you obtain yourself
+   (SmartAPI's login takes your PIN and TOTP; the rules say never to handle
+   those). Set ANGELONE_API_KEY and ANGELONE_JWT_TOKEN. Cost: you log in
+   outside the tool each day.
+8. **Environment variables only, no .env reading.** The prompt allowed "env
+   or .env by name"; I picked the narrower option so the tool never opens a
+   .env file.
+9. **Hourly candles in 30-day windows.** ONE_HOUR's per-request limit was
+   not readable in any source; 30 days is the smallest documented limit, so
+   it cannot exceed whatever the real one is.
+10. **Timestamps must carry an offset.** The candle timestamp format is not
+    documented; an offset-free timestamp stops the fetch instead of being
+    read as IST.
+11. **Placeholder client headers.** The SDK sends local IP, public IP and
+    MAC headers; I send 127.0.0.1 and 00:00:00:00:00:00 rather than this
+    machine's details. If Angel One rejects that, the first live test will
+    show it (see the checklist in the morning report).
+12. **NSE equities only.** No index or BSE token mapping is verified, so
+    both are refused with a message; use Yahoo for NIFTY charts.
+13. **The scanner has no per-symbol fallback.** A broker failure is listed
+    as failed instead of quietly switching that one symbol to Yahoo, so a
+    scan is never a mix. Entry, exit, swing and the Time Machine honour
+    data_fallback per symbol, with a FALLBACK line each time.

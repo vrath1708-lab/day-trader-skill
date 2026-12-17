@@ -43,3 +43,22 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
 - Tests updated (each value re-derived by hand): replay, budget (8 shares
   fit, not 9), scanner cost filter, cost tests. Suite: 628 OK.
 - Next: Angel One provider.
+
+## 08:05 Task 4: Angel One provider and provider switch (about 85 min)
+- Docs: SmartAPI's docs pages render only with JavaScript, so a reading agent
+  got the endpoint, headers, body fields and order routes from the official
+  SDK source on GitHub, and a web search found SmartAPI's documented
+  intervals, date format, candle shape and per-request day limits, plus
+  staff forum posts for the scrip master URL and fields. Not documented
+  anywhere readable: timestamp format, rate limit, error codes.
+- Done: `market_angelone.py` (read-only candles, credentials from env only,
+  no login, rate limiter, 429 retry, past-window cache, scrip master cache,
+  unknown and ambiguous symbol errors, strict timestamp checks, quality and
+  missing-bar notes). Provider switch with `--provider`, `data_fallback` (off
+  by default, logged, labelled, mixed providers flagged). No-order test
+  extended to SmartAPI. `scripts/compare_providers.py` (file and live modes).
+- Bug found and fixed: a second HTTP 429 from Angel One gave a generic
+  message instead of "rate limiting" (regression test added).
+- Tests added: 45 Angel One and switch tests, 8 comparison tests, 2 static
+  guard tests. Suite: 675 OK.
+- Next: COST-DOMINATED marking.
