@@ -1,0 +1,186 @@
+"""scripts/daily.py: the morning check and the evening wrap-up, on temp folders and fake charts."""
+
+import datetime
+import io
+import json
+import os
+import runpy
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+from _load import ROOT, load
+
+paper = load("trader-paper", "paper")
+daily = runpy.run_path(os.path.join(ROOT, "scripts", "daily.py"))
+
+import market_config  # noqa: E402
+import market_data  # noqa: E402
+
+
+def chart(days, close=100.0):
+    """A Yahoo-shaped daily chart with one bar per date (09:15 IST stamps)."""
+    stamps = []
+    for d in days:
+        local = datetime.datetime.combine(d, datetime.time(9, 15))
+        utc = local - datetime.timedelta(hours=5, minutes=30)
+        stamps.append(int(utc.replace(tzinfo=datetime.timezone.utc).timestamp()))
+    n = len(stamps)
+    return json.dumps({"chart": {"result": [{"meta": {"symbol": "INFY.NS"}, "timestamp": stamps,
+                                             "indicators": {"quote": [{"open": [close] * n, "high": [close] * n,
+                                                                       "low": [close] * n, "close": [close] * n,
+                                                                       "volume": [1000] * n}]}}],
+                                 "error": None}})
+
+
+D = datetime.date
+
+
+class Daily(unittest.TestCase):
+    def setUp(self):
+        self.saved = market_config.current()
+        self.root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.root, "trader"))
+        with open(os.path.join(self.root, "trader", "config.json"), "w") as fh:
+            json.dump({"market": "IN"}, fh)
+        self.india = market_config.configure({"market": "IN"})
+        paper.initialize(50000, self.india, "2026-12-15T09:00:00", project_root=self.root)
+
+    def tearDown(self):
+        market_config.configure(self.saved)
+        market_data.start_run(None)
+        shutil.rmtree(self.root)
+
+    def run_daily(self, argv, yahoo=None):
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                code = daily["main"](argv + ["--root", self.root], yahoo=yahoo)
+        finally:
+            os.chdir(cwd)
+        return code, out.getvalue(), err.getvalue()
+
+    def morning(self, now, yahoo, *extra):
+        return self.run_daily(["morning", "--now", now] + list(extra), yahoo=yahoo)
+
+    # ---- morning
+    def test_healthy_morning(self):
+        code, out, err = self.morning("2026-12-17 08:30", lambda: chart([D(2026, 12, 15), D(2026, 12, 16)]))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("2026-12-17 is a trading day (09:15 to 15:30 IST)", out)
+        self.assertIn("healthy: INFY closes through 2026-12-16", out)
+        self.assertIn("no open paper positions", out)
+        self.assertIn("No proven edge: paper trade first.", out)
+
+    def test_stale_close_fails_loudly(self):
+        # the 16 Dec night: Yahoo had no close for the session that had just ended
+        code, out, _ = self.morning("2026-12-17 08:30", lambda: chart([D(2026, 12, 14), D(2026, 12, 15)]))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  STALE: yahoo (Yahoo, free, can lag)'s last INFY close is 2026-12-15, but the "
+                      "2026-12-16 session has closed", out)
+
+    def test_after_the_close_today_is_expected(self):
+        code, out, _ = self.morning("2026-12-16 16:00", lambda: chart([D(2026, 12, 15)]))
+        self.assertEqual(code, 1)
+        self.assertIn("the 2026-12-16 session has closed", out)
+
+    def test_provider_failure_fails_loudly(self):
+        def broken():
+            raise market_data.ProviderError("Yahoo is down")
+        code, out, _ = self.morning("2026-12-17 08:30", broken)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  data provider yahoo: Yahoo is down", out)
+
+    def test_angelone_without_credentials_fails_loudly(self):
+        env = {k: os.environ.pop(k) for k in ("ANGELONE_API_KEY", "ANGELONE_JWT_TOKEN") if k in os.environ}
+        self.addCleanup(os.environ.update, env)
+        code, out, _ = self.morning("2026-12-17 08:30", lambda: self.fail("Yahoo must not be called"),
+                                    "--provider", "angelone")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  data provider angelone: Angel One provider not configured", out)
+
+    def test_unverified_year_fails(self):
+        code, out, _ = self.morning("2027-01-04 08:30", lambda: chart([D(2026, 12, 31)]), "--offline")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  holiday calendar:", out)
+        self.assertIn("2027 is not verified", out)
+
+    def test_december_warns_about_the_calendar_end(self):
+        _, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertIn("WARN  WARNING: the verified NSE holiday calendar ends on 31 Dec 2026", out)
+
+    def test_holiday_is_reported_not_failed(self):
+        code, out, _ = self.morning("2026-12-25 08:30", None, "--offline")
+        self.assertEqual(code, 0)
+        self.assertIn("market closed (NSE holiday: Christmas)", out)
+
+    def test_open_position_overnight_is_a_warning(self):
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T10:00:00",
+                         project_root=self.root)
+        _, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertIn("WARN  OPEN overnight: INFY 5 shares", out)
+
+    def test_stale_watchlist_is_a_warning(self):
+        with open(os.path.join(self.root, "trader", "watchlist.json"), "w") as fh:
+            json.dump({"as_of": "2026-12-15 close", "hits": [{"symbol": "INFY"}]}, fh)
+        _, out, _ = self.morning("2026-12-17 08:30", None, "--offline", "--watchlist",
+                                 os.path.join(self.root, "trader", "watchlist.json"))
+        self.assertIn("is built on 2026-12-15 data (2026-12-15 close); the 2026-12-16 close is due", out)
+
+    def test_yesterdays_journal_with_confidence(self):
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T10:00:00",
+                         project_root=self.root)
+        paper.close_trade("INFY", 1490, self.india, "2026-12-16T11:00:00", project_root=self.root)
+        _, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
+        self.assertIn("Journal, last session (2026-12-16):", out)
+        self.assertIn("1 trade, net P&L", out)
+        self.assertIn("confidence: noise (under 30 trades)", out)
+
+    # ---- evening
+    def test_evening_before_the_close_fails(self):
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-16 14:00"])
+        self.assertEqual(code, 1)
+        self.assertIn("still open until 15:30", out)
+
+    def test_evening_with_a_position_still_open_fails_and_closes_nothing(self):
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T10:00:00",
+                         project_root=self.root)
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-16 16:00"])
+        self.assertEqual(code, 1)
+        self.assertIn("STILL OPEN after the close: INFY 5 shares", out)
+        _, state = paper._read_state(self.india, self.root)
+        self.assertEqual(len(state["positions"]), 1)           # nothing was closed for you
+
+    def test_evening_writes_a_snapshot_and_never_overwrites_one(self):
+        paper.open_trade("INFY", 5, 1500, 1480, 1540, "market", self.india, "2026-12-16T10:00:00",
+                         project_root=self.root)
+        paper.close_trade("INFY", 1490, self.india, "2026-12-16T11:00:00", project_root=self.root)
+        code, out, _ = self.run_daily(["evening", "--now", "2026-12-16 16:00"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("INFY x 5: manual at 1490", out)
+        first = os.path.join(self.root, "trader", "journal", "2026-12-16.json")
+        with open(first) as fh:
+            self.assertEqual(json.load(fh)["today"]["metrics"]["trades"], 1)
+        self.run_daily(["evening", "--now", "2026-12-16 16:30"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "trader", "journal", "2026-12-16-2.json")))
+        with open(first) as fh:
+            self.assertIn("16:00", json.load(fh)["written_at"])
+
+    def test_evening_no_write(self):
+        self.run_daily(["evening", "--now", "2026-12-16 16:00", "--no-write"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "trader", "journal")))
+
+
+class Labels(unittest.TestCase):
+    def test_confidence_bands(self):
+        f = daily["confidence_label"]
+        self.assertEqual((f(0), f(29), f(30), f(99), f(100)),
+                         ("noise (under 30 trades)", "noise (under 30 trades)", "weak (30 to 99 trades)",
+                          "weak (30 to 99 trades)", "usable (100+ trades)"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,368 @@
+"""The day's bookends: `morning` before the open, `evening` after the close.
+
+    python3 scripts/daily.py morning              # holiday status, data health, open paper positions,
+                                                  # yesterday's journal
+    python3 scripts/daily.py evening              # today's paper trades, a dated journal snapshot
+
+Both read your own files (trader/config.json, trader/watchlist.json,
+trader/paper/state.json, trader/state/broker.json) and, in the morning, fetch
+one daily chart to check the data provider. Neither talks to a broker or sends
+anything anywhere else. A problem is printed as FAIL and makes the exit code
+1; a WARN is printed but does not.
+"""
+
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import market_config  # noqa: E402
+import market_data  # noqa: E402
+
+HEALTH_SYMBOL = {"IN": "INFY", "US": "SPY"}
+JOURNAL_DIR = os.path.join("trader", "journal")
+
+
+def _load(folder, name):
+    spec = importlib.util.spec_from_file_location("daily_" + name, os.path.join(_ROOT, folder, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Check:
+    """Collects OK / WARN / FAIL lines; FAIL makes the exit code 1."""
+
+    def __init__(self):
+        self.lines, self.fails, self.warns = [], 0, 0
+
+    def ok(self, text):
+        self.lines.append("  ok    " + text)
+
+    def warn(self, text):
+        self.warns += 1
+        self.lines.append("  WARN  " + text)
+
+    def fail(self, text):
+        self.fails += 1
+        self.lines.append("  FAIL  " + text)
+
+    def info(self, text):
+        self.lines.append("        " + text)
+
+
+def previous_session(day, cfg):
+    """The last trading day before `day`, or None if the calendar cannot say (unknown year)."""
+    d = day - datetime.timedelta(days=1)
+    for _ in range(15):
+        if cfg["market"] == "IN" and not market_config.calendar_known(d, cfg):
+            return None
+        if market_config.trading_day(d, cfg)[0]:
+            return d
+        d -= datetime.timedelta(days=1)
+    return None
+
+
+def expected_last_close(now_local, cfg):
+    """The session whose daily close should be available now: today after the close, else the one before."""
+    today = now_local.date()
+    bounds = market_config.session(today, cfg) if market_config.trading_day(today, cfg)[0] else None
+    if bounds is not None and now_local.time() >= bounds[1]:
+        return today
+    return previous_session(today, cfg)
+
+
+def calendar_check(chk, today, cfg):
+    trading, reason = market_config.trading_day(today, cfg)
+    note = market_config.calendar_note(today, cfg)
+    if cfg["market"] == "IN" and not market_config.calendar_known(today, cfg):
+        chk.fail("holiday calendar: %s" % note)
+        return False
+    if trading:
+        bounds = market_config.session(today, cfg)
+        chk.ok("%s is a trading day (%s to %s %s)" % (today.isoformat(), bounds[0].strftime("%H:%M"),
+                                                      bounds[1].strftime("%H:%M"), cfg["timezone_label"]))
+    else:
+        chk.ok("%s: market closed (%s)" % (today.isoformat(), reason))
+    expiry = market_config.calendar_expiry_note(today, cfg)
+    if expiry:
+        chk.warn(expiry)
+    return trading
+
+
+def _default_yahoo(symbol, cfg):
+    import time
+    import urllib.request
+    import market_cache
+    import market_yahoo
+
+    def open_url(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read().decode("utf-8", "replace")
+    return market_yahoo.get("/v8/finance/chart/%s?range=10d&interval=1d" % market_config.yahoo_url_symbol(
+        symbol, cfg), open_url, time.sleep, market_data.ProviderError, market_cache.CACHE_DIR, 5.0)
+
+
+def provider_check(chk, now_local, cfg, symbol=None, yahoo=None):
+    """Fetch one daily chart from the active provider; FAIL if it fails or its last close is stale."""
+    name = market_data.selected_provider(cfg)
+    symbol = symbol or HEALTH_SYMBOL.get(cfg["market"], "SPY")
+    yahoo = yahoo or (lambda: _default_yahoo(symbol, cfg))
+    try:
+        result = market_data.fetch_text(symbol, "1d", 10, yahoo, cfg, warn=chk.warn)
+        res = json.loads(result.text)["chart"]["result"][0]
+        q = res["indicators"]["quote"][0]
+        stamps = [t for t, c in zip(res.get("timestamp") or [], q.get("close") or []) if c is not None]
+    except (market_data.ProviderError, ValueError, KeyError, IndexError, TypeError) as exc:
+        chk.fail("data provider %s: %s" % (name, exc))
+        return None
+    if not stamps:
+        chk.fail("data provider %s returned no closes for %s" % (name, symbol))
+        return None
+    last = market_config.to_local(datetime.datetime.fromtimestamp(stamps[-1], datetime.timezone.utc)
+                                  .replace(tzinfo=None), cfg).date()
+    expected = expected_last_close(now_local, cfg)
+    label = "%s (%s)" % (result.provider, market_data.PROVIDER_LABELS.get(result.provider, "Yahoo, free, can lag"))
+    if expected is None:
+        chk.warn("data provider %s answered; last %s close %s (the calendar cannot say which session to expect)"
+                 % (label, symbol, last))
+    elif last < expected:
+        chk.fail("STALE: %s's last %s close is %s, but the %s session has closed; do not scan on it yet"
+                 % (label, symbol, last, expected))
+    elif last > expected:
+        chk.warn("%s's last %s bar is %s, a session still in progress (expected the %s close)"
+                 % (label, symbol, last, expected))
+    else:
+        chk.ok("data provider %s healthy: %s closes through %s" % (label, symbol, last))
+    for note in result.metadata.get("quality") or []:
+        chk.warn("data note: %s" % note)
+    return last
+
+
+def watchlist_check(chk, path, now_local, cfg):
+    """The watchlist's data date (the first 10 characters of as_of, as both scans write it) against
+    the session whose close should be available now."""
+    if not os.path.exists(path):
+        chk.info("no watchlist at %s yet (run the scanner)" % path)
+        return
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        as_of = str(doc.get("as_of") or "")
+        data_day = datetime.date.fromisoformat(as_of[:10])
+    except (OSError, ValueError) as exc:
+        chk.warn("watchlist %s is unreadable or undated: %s" % (path, exc))
+        return
+    expected = expected_last_close(now_local, cfg)
+    hits = len(doc.get("hits") or [])
+    if expected is not None and data_day < expected and data_day != now_local.date():
+        chk.warn("watchlist %s is built on %s data (%s); the %s close is due: rescan before acting on it"
+                 % (path, data_day, as_of, expected))
+    else:
+        chk.ok("watchlist %s: %s, %d hit%s" % (path, as_of, hits, "" if hits == 1 else "s"))
+
+
+def paper_positions(cfg, root):
+    paper = _load("trader-paper", "paper")
+    try:
+        _, state = paper._read_state(cfg, root)
+    except paper.PaperError as exc:
+        return None, str(exc), []
+    return state.get("positions") or [], None, state.get("closed_trades") or []
+
+
+def journal_summary(cfg, day_from, day_to):
+    journal = _load("trader-journal", "journal")
+    try:
+        rep = journal.build(cfg, "all", day_from, day_to)
+    except journal.JournalError as exc:
+        return None, str(exc)
+    return rep, None
+
+
+def _journal_lines(rep, cfg):
+    m = rep["metrics"]
+    n = m.get("trades", 0)
+    if not n:
+        return ["no completed trades"]
+    money = lambda v: market_config.format_money(v, cfg)  # noqa: E731
+    pnl = sum(t["pnl"] for t in rep["trades"])
+    r_values = [t.get("r_basis") for t in rep["trades"] if t.get("r_basis") is not None]
+    line = "%d trade%s, %s P&L %s" % (n, "" if n == 1 else "s", m.get("pnl_basis", "net"), money(round(pnl, 2)))
+    if r_values:
+        line += ", average %+.2fR" % (sum(r_values) / len(r_values))
+    return [line, "confidence: %s" % confidence_label(n)]
+
+
+def confidence_label(n):
+    if n < 30:
+        return "noise (under 30 trades)"
+    if n < 100:
+        return "weak (30 to 99 trades)"
+    return "usable (100+ trades)"
+
+
+def cmd_morning(a, cfg, now_local, yahoo=None):
+    chk = Check()
+    today = now_local.date()
+    print("Morning check, %s %s (%s market)." % (now_local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
+                                                 cfg["market"]))
+    print("Calendar:")
+    calendar_check(chk, today, cfg)
+    print("\n".join(chk.lines)); chk.lines = []
+    print("Data:")
+    if a.offline:
+        chk.info("provider check skipped (--offline)")
+    else:
+        provider_check(chk, now_local, cfg, a.symbol, yahoo)
+    watchlist_check(chk, a.watchlist, now_local, cfg)
+    print("\n".join(chk.lines)); chk.lines = []
+    print("Paper account:")
+    positions, err, _ = paper_positions(cfg, a.root)
+    if err:
+        chk.info(err)
+    elif positions:
+        for p in positions:
+            chk.warn("OPEN overnight: %s %s shares from %s, stop %s, target %s (a day trade should be flat)"
+                     % (p.get("symbol"), p.get("quantity"), p.get("entry_price"), p.get("stop_loss"),
+                        p.get("target")))
+    else:
+        chk.ok("no open paper positions")
+    print("\n".join(chk.lines)); chk.lines = []
+    prev = previous_session(today, cfg)
+    print("Journal, last session (%s):" % (prev or "unknown"))
+    if prev is None:
+        chk.warn("cannot tell the previous session from the calendar")
+    else:
+        rep, err = journal_summary(cfg, prev, prev)
+        if err:
+            chk.info(err)
+        else:
+            for line in _journal_lines(rep, cfg):
+                chk.info(line)
+    print("\n".join(chk.lines)); chk.lines = []
+    return finish(chk)
+
+
+def cmd_evening(a, cfg, now_local):
+    chk = Check()
+    today = now_local.date()
+    print("Evening wrap-up, %s %s (%s market)." % (now_local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
+                                                   cfg["market"]))
+    if cfg["market"] == "IN" and not market_config.calendar_known(today, cfg):
+        chk.fail("holiday calendar: %s" % market_config.calendar_note(today, cfg))
+        print("\n".join(chk.lines))
+        return finish(chk)
+    trading = market_config.trading_day(today, cfg)[0]
+    bounds = market_config.session(today, cfg) if trading else None
+    if bounds is not None and now_local.time() < bounds[1] and not a.force:
+        chk.fail("the %s session is still open until %s; run evening after the close (or --force)"
+                 % (today, bounds[1].strftime("%H:%M")))
+        print("\n".join(chk.lines))
+        return finish(chk)
+    positions, err, closed = paper_positions(cfg, a.root)
+    print("Paper trades today:")
+    if err:
+        chk.info(err)
+    else:
+        todays = [t for t in closed if str(t.get("closed_at", ""))[:10] == today.isoformat()]
+        for t in todays:
+            chk.info("%s %s x %s: %s at %s, net %s" % (
+                t.get("trade_id"), t.get("symbol"), t.get("quantity"), t.get("exit_reason"), t.get("exit_price"),
+                market_config.format_money(t.get("net_pnl") or 0, cfg)))
+        if not todays:
+            chk.info("no paper trades closed today")
+        for p in positions or []:
+            chk.fail("STILL OPEN after the close: %s %s shares. Record the exit with paper.py close (at the price "
+                     "you would have got) or paper.py bars --flat-by; nothing was closed for you"
+                     % (p.get("symbol"), p.get("quantity")))
+    print("\n".join(chk.lines)); chk.lines = []
+    print("Journal:")
+    rep, jerr = journal_summary(cfg, today, today)
+    if jerr:
+        chk.info(jerr)
+    else:
+        for line in _journal_lines(rep, cfg):
+            chk.info("today: " + line)
+        start = today - datetime.timedelta(days=27)
+        month, _ = journal_summary(cfg, start, today)
+        if month:
+            for line in _journal_lines(month, cfg):
+                chk.info("last 4 weeks: " + line)
+        if not a.no_write:
+            path = snapshot_path(a.root, today)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"date": today.isoformat(), "today": rep,
+                           "last_4_weeks": month, "written_at": now_local.isoformat(sep=" ")}, fh, indent=2)
+            chk.ok("wrote %s" % os.path.relpath(path, a.root))
+    print("\n".join(chk.lines)); chk.lines = []
+    return finish(chk)
+
+
+def snapshot_path(root, day):
+    """trader/journal/YYYY-MM-DD.json; an existing snapshot is never overwritten (-2, -3 ... instead)."""
+    base = os.path.join(root, JOURNAL_DIR, day.isoformat())
+    path, n = base + ".json", 2
+    while os.path.exists(path):
+        path, n = "%s-%d.json" % (base, n), n + 1
+    return path
+
+
+def finish(chk):
+    if chk.lines:
+        print("\n".join(chk.lines))
+    if chk.fails:
+        print("%d problem%s (FAIL above). Fix before trading." % (chk.fails, "" if chk.fails == 1 else "s"))
+        return 1
+    print("No failures%s. No proven edge: paper trade first." % (
+        "" if not chk.warns else " (%d warning%s)" % (chk.warns, "" if chk.warns == 1 else "s")))
+    return 0
+
+
+def main(argv=None, yahoo=None):
+    ap = argparse.ArgumentParser(description="Morning check and evening wrap-up. Read-only; no broker calls.")
+    sub = ap.add_subparsers(dest="cmd")
+    for name in ("morning", "evening"):
+        p = sub.add_parser(name)
+        p.add_argument("--config", default="trader/config.json")
+        p.add_argument("--now", default=None, help='pin the market-local time, "YYYY-MM-DD HH:MM"')
+        p.add_argument("--root", default=".", help="the folder holding trader/ (default: here)")
+    sub.choices["morning"].add_argument("--offline", action="store_true", help="skip the provider check")
+    sub.choices["morning"].add_argument("--symbol", default=None, help="the chart used to check the provider")
+    sub.choices["morning"].add_argument("--watchlist", default=os.path.join("trader", "watchlist.json"))
+    sub.choices["evening"].add_argument("--force", action="store_true", help="run before the close")
+    sub.choices["evening"].add_argument("--no-write", action="store_true", help="do not write the journal snapshot")
+    market_data.add_provider_argument(ap)
+    a = ap.parse_args(argv)
+    market_data.start_run(a)
+    if not a.cmd:
+        ap.print_help()
+        return 1
+    try:
+        cfg = market_config.load_config(os.path.join(a.root, a.config) if not os.path.isabs(a.config) else a.config)
+    except market_config.MarketConfigError as exc:
+        print("daily.py: FAIL config: %s" % exc, file=sys.stderr)
+        return 1
+    if a.now:
+        try:
+            now_local = datetime.datetime.strptime(a.now, "%Y-%m-%d %H:%M")
+        except ValueError:
+            print("daily.py: --now wants YYYY-MM-DD HH:MM", file=sys.stderr)
+            return 1
+    else:
+        now_local = market_config.to_local(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None), cfg)
+    if a.cmd == "morning":
+        return cmd_morning(a, cfg, now_local, yahoo)
+    return cmd_evening(a, cfg, now_local)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

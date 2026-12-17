@@ -72,3 +72,17 @@ Times are IST, 17 Dec 2026. Branch `overnight-2`, made from
   with the label on or off. Risk limits untouched.
 - Tests added: 5 cost, 2 sizing, scanner assertions. Suite: 688 OK.
 - Next: morning and evening commands.
+
+## 09:05 Task 6: morning and evening commands (about 30 min)
+- Done: `scripts/daily.py morning` (calendar status and end-of-calendar
+  warning; one daily chart from the active provider with a STALE check
+  against the session that should have closed; watchlist data date; open
+  paper positions; last session's journal with a confidence label) and
+  `evening` (refuses before the close; today's paper trades; FAIL for a
+  position still open, which it never closes for you; today and 4-week
+  journal; dated snapshot in trader/journal/ that never overwrites).
+- Tried on the scratch workspace with live Yahoo: worked; it found that
+  the daily scan's as_of is "2026-12-15 close", not ISO (fixed before
+  commit, test added).
+- Tests added: 16. Suite: 704 OK.
+- Next: journal analytics.

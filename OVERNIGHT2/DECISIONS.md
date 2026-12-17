@@ -48,3 +48,8 @@ Each one picks the safer option; tell me if you want it the other way.
     skip" and "do not change my risk limits", so sizing still writes the
     order and the risk check is unchanged; the label is printed above the
     order. The threshold reuses the existing `max_cost_share` (0.10).
+15. **morning/evening live in scripts/daily.py**, not a new skill folder,
+    so the 14-skill layout stays as it is. "Record the day's paper trades"
+    means listing what the paper tool already recorded and failing loudly
+    on any position still open; it never closes a position for you, since
+    that would invent an exit price.
