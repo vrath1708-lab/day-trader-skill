@@ -27,7 +27,11 @@ plan's entry, or the price in trader/prices.json if that is fresh (under 15
 minutes old) and higher, because a price that ran up since the plan means a
 bigger loss at the same stop. Zero shares (the stop is too far away for your
 max loss) is a plain refusal: no order is written. So is a reward:risk under
-min_reward_risk (the price ran toward the target since the plan).
+min_reward_risk (the price ran toward the target since the plan). So is a plan
+trader-exit marked LATE (its late_check), a market order for a plan with no
+entry time (a plan-ahead price), and a weekend, holiday, unverified-calendar
+day or a clock at or after the flat-by time. A higher last close recorded in
+the plan's late_check is sized like a fresh higher price.
 
 Weights mode (kept from v1, no longer the headline): split a budget across a
 list of stocks by weight.
@@ -96,6 +100,10 @@ DEFAULTS = {
 }
 EPS = 1e-9
 FRESH_MINUTES = 15
+# trader-exit's late_check statuses that mean the plan must not be entered (exit.py late_entry_check)
+LATE_REFUSED = {"at_or_below_stop": "at or below the stop: the setup has already failed",
+                "at_or_past_target": "at or past the target: the planned move is spent",
+                "inside_noise": "so close to the stop that it sits inside ordinary bar-to-bar noise"}
 SETUP_WORDS = {"orb": "opening-range breakout", "flag": "flag", "bounce": "oversold bounce"}
 
 
@@ -382,6 +390,21 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     blocked = {str(b).upper() for b in (c.get("blocked") or [])}
     if sym in blocked:
         raise SizeError("%s is on your blocked list" % sym)
+    late = plan.get("late_check") if isinstance(plan.get("late_check"), dict) else {}
+    late_status = str(late.get("status") or "")
+    if late_status in LATE_REFUSED:
+        raise SizeError("the plan's late check says %s: the last close %s is %s. No order is sized: "
+                        "do not enter on this plan" % (late_status, _price(late.get("last_close") or 0),
+                                                       LATE_REFUSED[late_status]))
+    if late_status and late_status != "open":
+        raise SizeError("the plan's late check has an unknown status %r: make a new plan with trader-exit"
+                        % late_status)
+    late_close = _f(late.get("last_close")) if late_status == "open" else None
+    if limit is None and not plan.get("entry_time"):
+        raise SizeError("the plan has no entry time, so its entry %s is a plan-ahead price, not a triggered "
+                        "entry: a market order could fill anywhere, even under the stop. Re-run trader-entry "
+                        "and trader-exit after the entry triggers (or give exit.py plan --time), then size it"
+                        % _price(entry_plan))
 
     budget = float(budget if budget is not None else (c.get("budget") or 0))
     if not math.isfinite(budget) or budget <= 0:
@@ -392,10 +415,12 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
 
     if limit is not None:
         ref, ref_from = round_cent(limit), "limit"
-    elif price is not None and round_cent(price) > round_cent(entry_plan):
-        ref, ref_from = round_cent(price), "price"
     else:
         ref, ref_from = round_cent(entry_plan), "plan"
+        if late_close is not None and round_cent(late_close) > ref:
+            ref, ref_from = round_cent(late_close), "late"
+        if price is not None and round_cent(price) > ref:
+            ref, ref_from = round_cent(price), "price"
     stop, target = round_cent(stop), round_cent(target)
     if stop >= ref:
         raise SizeError("the stop %s is not below the entry %s; a long trade needs its stop underneath"
@@ -469,19 +494,26 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     loss = net_loss if cost_model else gross_loss
     refusal = None
     if qty == 0:
-        if bound[0] == "max loss":
+        if bound[0] == "max loss" and cost_model:
+            one_cost = market_costs.round_trip(ref, adverse_exit, 1, cost_model)["total"]
+            refusal = ("one share risks %s (entry %s minus stop %s) plus about %s of estimated round-trip "
+                       "costs = %s, more than your %s max loss per trade. Skip this trade, or plan a closer "
+                       "stop with trader-exit."
+                       % (money(risk), _price(ref), _price(stop), money(one_cost),
+                          money(round(risk + one_cost, 2)), money(max_loss)))
+        elif bound[0] == "max loss":
             refusal = ("one share risks %s (entry %s minus stop %s), more than your %s max loss per trade. "
-                       "No order. Skip this trade, or plan a closer stop with trader-exit."
+                       "Skip this trade, or plan a closer stop with trader-exit."
                        % (money(risk), _price(ref), _price(stop), money(max_loss)))
         else:
-            refusal = ("one share of %s costs %s, more than your %s limit (%s). No order."
+            refusal = ("one share of %s costs %s, more than your %s limit (%s)."
                        % (sym, money(ref), bound[0], limits[[l["name"] for l in limits].index(bound[0])]["how"]))
     elif _f(c.get("min_reward_risk")) and reward_c < _f(c["min_reward_risk"]) * risk_c - EPS:
         refusal = ("reward:risk %.2f (target %s, entry %s, stop %s) is under your minimum %s, so trader-risk "
-                   "would block it. No order. Skip it, or make a new plan with trader-exit."
+                   "would block it. Skip it, or make a new plan with trader-exit."
                    % (reward_c / float(risk_c), _price(target), _price(ref), _price(stop), _num(c["min_reward_risk"])))
     elif cost < float(configured_amount(c, "min_order_usd", profile["market"]) or 0) - 0.005:
-        refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
+        refusal = ("%d share%s of %s is %s, under your %s minimum order."
                    % (qty, "" if qty == 1 else "s", sym, money(cost),
                       money(configured_amount(c, "min_order_usd", profile["market"]))))
     result = {
@@ -548,6 +580,8 @@ def bracket_order(s):
                  "risk_per_share": s["risk_per_share"], "max_loss": s["max_loss"], "setup": s["setup"],
                  "entry_time": s["entry_time"], "flat_by": s["flat_by"]},
     })
+    if s.get("date"):
+        o["plan"]["date"] = s["date"]       # trader-risk blocks an order whose plan is not today's
     if s.get("atr") is not None:
         o["plan"]["atr"] = s["atr"]
     tag = s.get("setup_tag") or {}
@@ -579,6 +613,7 @@ def plan_report(s, order, notes=()):
     for n in notes:
         lines.append(n)
     src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
+           "late": "the plan's late-check last close, above its entry",
            "limit": "your limit price"}[s["entry_from"]]
     lines.append("Sized at %s (%s). Risk %s a share (entry %s minus stop %s). Reward:risk %.2f."
                  % (_price(s["entry"]), src, _price(s["risk_per_share"]), _price(s["entry"]), _price(s["stop"]),
@@ -916,10 +951,44 @@ def write_orders(path, orders, cfg, source="", now_utc=None):
 
 # ---------------------------------------------------------------- main
 
+def session_refusal(now_utc, flat_by=None):
+    """Why no day-trade order may be sized at this market-local moment, or None.
+
+    Refuses a weekend, a holiday, a year whose holiday calendar is not verified, and any time at or
+    after the flat-by time (or the close, if that comes first)."""
+    local = to_eastern(now_utc)
+    day = local.date()
+    tz = market_config.current()["timezone_name"]
+    if not market_config.calendar_known(day):
+        return ("the %s holiday calendar for %d is not verified, so %s cannot be confirmed as a trading day: "
+                "no order is sized" % (market_config.current()["market"], day.year, day.isoformat()))
+    ok, why = market_config.trading_day(day)
+    if not ok:
+        return "%s is not a trading day (%s): no order is sized" % (day.isoformat(), why)
+    hours = market_config.session(day)
+    if not hours:
+        return "%s has no trading session: no order is sized" % day.isoformat()
+    cutoff, what = hours[1], "the %s close" % hours[1].strftime("%H:%M")
+    if flat_by:
+        try:
+            fb = market_config.parse_time(flat_by, "flat_by")
+        except market_config.MarketConfigError:
+            raise SizeError("the plan's flat_by %r is not a time like 15:55" % flat_by)
+        if fb < cutoff:
+            cutoff, what = fb, "your flat-by %s" % fb.strftime("%H:%M")
+    if local.time() >= cutoff:
+        return ("it is %s %s, at or after %s: a day trade opened now has no time left. No order is sized"
+                % (local.strftime("%H:%M"), tz, what))
+    return None
+
+
 def run_plan(a, cfg):
     now = parse_now(a.now)
     today = to_eastern(now).date().isoformat()
     plan = read_json(a.plan, "plan (run trader-exit first, or use --weights for a split)")
+    gate = session_refusal(now, (plan.get("flat_by") if isinstance(plan, dict) else None) or cfg.get("flat_by"))
+    if gate:
+        raise SizeError(gate)
     limit = None
     if a.limit is not None:
         if a.limit == "plan":

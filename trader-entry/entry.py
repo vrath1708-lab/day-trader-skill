@@ -431,7 +431,11 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
                                    "catches up (a minute at most)" % (to_eastern(utc_of(dt)).strftime("%H:%M:%S"),
                                                                        short(b["et"])))
         elif b["et"] <= local:
-            res["forming"] = {"bar_start": hm(b["et"]), "closes": ampm(b["end"]), "price": r2(b["c"])}
+            # In a replay (--now before the data's own time) this bar's close is its FINAL close, a price
+            # from after --now: show no price rather than look ahead.
+            replay = dt is None or dt > now_ts + SETTLE
+            res["forming"] = {"bar_start": hm(b["et"]), "closes": ampm(b["end"]),
+                              "price": None if replay else r2(b["c"])}
     res["_bars"] = bars
     res["bars_closed"] = len(bars)
 
@@ -632,8 +636,12 @@ def describe(res):
         if res.get("lag_note") and res["status"] == "waiting":
             out.append(res["lag_note"] + ".")
         elif f and res["status"] == "waiting" and res["phase"] in ("open", "forming"):
-            out.append("The %s bar is still forming (%s so far, closes %s); it does not count until it closes." % (
-                f["bar_start"].lstrip("0"), money(f["price"]), f["closes"]))
+            if f.get("price") is None:
+                out.append("The %s bar is still forming (closes %s); it does not count until it closes." % (
+                    f["bar_start"].lstrip("0"), f["closes"]))
+            else:
+                out.append("The %s bar is still forming (%s so far, closes %s); it does not count until it closes."
+                           % (f["bar_start"].lstrip("0"), money(f["price"]), f["closes"]))
         if res["status"] == "expired":
             out.append("No entry on this setup today. Nothing was placed.")
         if res.get("next_open"):

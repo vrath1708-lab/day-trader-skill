@@ -167,7 +167,7 @@ class TheReel(unittest.TestCase):
             "plan": {"entry": 364.18, "stop": 358.32, "target": 370.04, "risk_per_share": 5.86,
                      "max_loss": 46.88, "setup": "orb", "entry_time": "10:15 AM", "flat_by": "15:55",
                      "setup_params": {"interval": "5m", "or_minutes": 15, "stop_rule": "or_mid", "target_r": 1.0},
-                     "setup_version": 1}})
+                     "setup_version": 1, "date": "2026-10-19"}})
         self.assertIn("bound by your $50 max loss", why)
         self.assertIn("$46.88", why)
 
@@ -178,6 +178,7 @@ class TheReel(unittest.TestCase):
         # the fixture predates setup tags and is kept as an old-format record: other tests load it unchanged
         order["plan"].pop("setup_params")
         order["plan"].pop("setup_version")
+        self.assertEqual(order["plan"].pop("date"), "2026-10-19")   # added later for trader-risk's stale check
         self.assertEqual(order, fixture)
 
     def test_a_limit_order(self):
@@ -533,6 +534,83 @@ class WeightsMode(unittest.TestCase):
             code, _, err = run(["--targets", "/nonexistent/targets.json", "--config", c])
             self.assertEqual(code, 1)
             self.assertIn("no weights file", err)
+
+
+class LateAndClosedPlans(unittest.TestCase):
+    """QA: size.py wrote orders for plans exit.py marked LATE, for plan-ahead prices, on holidays and after flat-by."""
+
+    INDIA = dict(market="IN", budget=50000, cash_buffer_pct=0, max_position_pct=100, max_order_inr=50000,
+                 min_order_inr=1, max_loss_per_trade_inr=500, min_reward_risk=0)
+
+    def eternal(self, **over):
+        p = plan(symbol="ETERNAL", date="2026-12-16", entry=413.30, stop=410.35, target=419.20,
+                 entry_time="09:35", flat_by="15:15")
+        p.update(over)
+        return p
+
+    def cli(self, p, now, config=None):
+        with tempfile.TemporaryDirectory() as d:
+            pl, c, out = os.path.join(d, "plan.json"), os.path.join(d, "config.json"), os.path.join(d, "orders.json")
+            with open(pl, "w") as fh:
+                json.dump(p, fh)
+            with open(c, "w") as fh:
+                json.dump(config or cfg(**self.INDIA), fh)
+            code, text, err = run(["--plan", pl, "--config", c, "--portfolio", os.path.join(d, "none"),
+                                   "--now", now, "--write", out])
+            return code, text, err, os.path.exists(out)
+
+    def test_late_check_failed_or_noise_or_spent_is_refused(self):
+        for status, close, word in (("inside_noise", 410.65, "noise"), ("at_or_below_stop", 410.0, "failed"),
+                                    ("at_or_past_target", 420.0, "spent")):
+            p = self.eternal(late_check={"last_close": close, "bar_start": "10:10", "status": status})
+            with self.assertRaises(size.SizeError) as e:
+                size.size_trade(p, cfg(**self.INDIA), today="2026-12-16")
+            self.assertIn(word, str(e.exception))
+            code, _, err, wrote = self.cli(p, "2026-12-16 10:15")
+            self.assertEqual(code, 1)
+            self.assertIn("late check", err)
+            self.assertFalse(wrote)
+
+    def test_open_late_check_sizes_at_the_higher_last_close(self):
+        p = self.eternal(late_check={"last_close": 414.00, "status": "open"})
+        s = size.size_trade(p, cfg(**self.INDIA), today="2026-12-16")
+        self.assertEqual((s["entry"], s["entry_from"], s["risk_per_share"]), (414.00, "late", 3.65))
+        self.assertIn("late-check last close", size.plan_report(s, size.bracket_order(s)))
+        lower = size.size_trade(self.eternal(late_check={"last_close": 412.0, "status": "open"}),
+                                cfg(**self.INDIA), today="2026-12-16")
+        self.assertEqual(lower["entry"], 413.30)
+
+    def test_plan_ahead_price_gets_no_market_bracket(self):
+        p = self.eternal(entry_time=None)
+        with self.assertRaises(size.SizeError) as e:
+            size.size_trade(p, cfg(**self.INDIA), today="2026-12-16")
+        self.assertIn("after the entry triggers", str(e.exception))
+        code, _, err, wrote = self.cli(p, "2026-12-16 10:15")
+        self.assertEqual((code, wrote), (1, False))
+
+    def test_no_order_on_a_closed_day_an_unverified_year_or_after_flat_by(self):
+        for date, now, word in (("2026-12-19", "2026-12-19 10:15", "not a trading day"),
+                                ("2027-01-04", "2027-01-04 10:15", "not verified"),
+                                ("2026-12-16", "2026-12-16 15:20", "flat-by 15:15")):
+            code, _, err, wrote = self.cli(self.eternal(date=date), now)
+            self.assertEqual(code, 1, now)
+            self.assertIn(word, err)
+            self.assertFalse(wrote)
+        code, _, err, wrote = self.cli(self.eternal(), "2026-12-16 10:15")
+        self.assertEqual((code, wrote), (0, True), err)
+        code, _, err, wrote = self.cli(plan(), "2026-10-19 16:00", cfg())     # US: at the close
+        self.assertEqual((code, wrote), (1, False))
+        self.assertIn("at or after", err)
+
+    def test_cost_refusal_states_risk_plus_costs_and_says_no_order_once(self):
+        india = cfg(**dict(self.INDIA, max_loss_per_trade_inr=50))
+        s = size.size_trade(self.eternal(stop=364.00, target=600.0), india, today="2026-12-16")
+        self.assertEqual((s["qty"], s["risk_per_share"]), (0, 49.30))
+        self.assertIn("one share risks INR 49.30", s["refusal"])
+        self.assertIn("estimated round-trip costs = INR ", s["refusal"])
+        self.assertNotIn("No order", s["refusal"])
+        report = size.plan_report(s, None)
+        self.assertEqual(report.count("No order"), 1)
 
 
 if __name__ == "__main__":

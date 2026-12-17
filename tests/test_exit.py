@@ -407,5 +407,50 @@ class LateEntryCheck(unittest.TestCase):
         self.assertIsNone(exitp.late_entry_check(None, self.plan()))
         self.assertIsNone(exitp.late_entry_check({"close": 413.30}, self.plan()))
 
+class QaRegressions(unittest.TestCase):
+    """QA: plans written for closed days or after flat-by; a raw stop shown already rounded."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.cwd = os.getcwd()
+        os.chdir(self.d)
+        os.mkdir("trader")
+        with open(os.path.join("trader", "config.json"), "w") as fh:
+            json.dump({"market": "IN"}, fh)
+        self.old = exitp.market_config.current()
+
+    def tearDown(self):
+        exitp.market_config.configure(self.old)
+        os.chdir(self.cwd)
+        shutil.rmtree(self.d)
+
+    def plan(self, now, *extra):
+        return run(exitp, ["plan", "--symbol", "ETERNAL", "--entry", "413.3", "--or-high", "412.45",
+                           "--or-low", "408.25", "--now", now, "--write"] + list(extra))
+
+    def test_no_plan_on_a_closed_day_an_unverified_year_or_after_flat_by(self):
+        for now, word in (("2027-01-04 10:15", "not verified"), ("2026-12-19 10:15", "not a trading day"),
+                          ("2026-12-16 15:20", "at or after the flat-by 15:15")):
+            code, text, err = self.plan(now)
+            self.assertEqual(code, 1, now)
+            self.assertIn(word, err)
+            self.assertFalse(os.path.exists(os.path.join("trader", "plan.json")), now)
+        code, _, err = self.plan("2026-12-16 10:15", "--date", "2026-12-15")      # yesterday's session is over
+        self.assertEqual(code, 1)
+        self.assertIn("flat-by", err)
+        code, _, err = self.plan("2026-12-16 10:15")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.exists(os.path.join("trader", "plan.json")))
+
+    def test_the_raw_stop_shows_enough_decimals_to_be_rounded_down(self):
+        exitp.market_config.configure({"market": "US"})
+        got = c(413.30, "or-mid", oh=410.33, ol=408.00)
+        self.assertEqual(got["stop"], Decimal("409.16"))
+        self.assertIn("= $409.165, rounded down", got["stop_detail"])
+        self.assertIn("= $358.325, rounded down", c(364.18, "or-mid")["stop_detail"])
+        self.assertIn("= $409.167, rounded down", c(413.30, "pct:1")["stop_detail"])
+        self.assertNotIn("rounded", c(413.30, "or-mid", oh=412.45, ol=408.25)["stop_detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

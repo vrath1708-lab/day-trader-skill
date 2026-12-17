@@ -1040,7 +1040,8 @@ class Cli(unittest.TestCase):
         code, text, _ = run(["chart", "--from", self.out])
         self.assertEqual(code, 0)
         lines = text.splitlines()
-        self.assertIn("2,000 replay paths from the 10:15 AM entry (seed 19)", lines[0])
+        self.assertTrue(lines[0].startswith("STALE: the plan's entry (10:15 AM on 2026-10-19) is 35 minutes old"))
+        self.assertIn("2,000 replay paths from the 10:15 AM entry (seed 19)", lines[1])
         self.assertTrue(any(l.startswith("   370.04 |") and l.endswith("  target") for l in lines))
         self.assertTrue(any(l.startswith("   358.32 |") and l.endswith("  stop") for l in lines))
         self.assertTrue(any(l.startswith("   364.18 |*") and l.endswith("  entry") for l in lines))
@@ -1154,6 +1155,43 @@ class Evidence(unittest.TestCase):
                                "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
                                "--offline", TSLA, "--now", NOW, "--variants-tried", "0"])
         self.assertNotEqual(code, 0)
+
+
+class QaStaleAndIndiaClock(unittest.TestCase):
+    """QA: a LATE or hours-old plan replayed without a word; the India chart axis in 12-hour time."""
+
+    def test_a_late_plan_says_so_at_the_top_and_in_the_json(self):
+        doc = machine(plan(late_check={"last_close": 359.0, "bar_start": "10:40", "status": "inside_noise"}))
+        self.assertTrue(doc["stale"][0].startswith("LATE: trader-exit's late check says the last close 359.00"))
+        self.assertIn("inside ordinary bar-to-bar noise", doc["stale"][0])
+        self.assertEqual(tm.report(doc)[0], doc["stale"][0])
+        failed = machine(plan(late_check={"last_close": 358.0, "status": "at_or_below_stop"}))
+        self.assertIn("Do not enter", failed["stale"][0])
+
+    def test_an_hours_old_entry_gets_an_age_note(self):
+        doc = machine(now=tm.parse_now("2026-10-19 13:45"))
+        self.assertEqual(len(doc["stale"]), 1)
+        self.assertIn("is 3.5 hours old", doc["stale"][0])
+        self.assertTrue(tm.report(doc)[0].startswith("STALE: "))
+        fresh = machine(now=tm.parse_now("2026-10-19 10:40"))
+        self.assertEqual(fresh["stale"], [])
+        self.assertFalse(tm.report(fresh)[0].startswith(("STALE", "LATE")))
+
+    def test_india_chart_axis_is_24_hour(self):
+        doc = machine(replays=200)
+        us_axis = tm.render_chart(doc)[-2]
+        self.assertIn("4:00", us_axis)
+        old = tm.market_config.current()
+        try:
+            tm.configure_market({"market": "IN"})
+            times = ["%02d:%02d" % divmod(9 * 60 + 30 + 5 * j, 60) for j in range(len(doc["mc"]["bands"]))]
+            self.assertEqual(times[-1], "15:15")
+            axis = tm.render_chart(dict(doc, mc=dict(doc["mc"], band_times=times)))[-2]
+            self.assertIn("15:15", axis)
+            self.assertIn("09:30", axis)
+            self.assertNotIn("3:15", axis.replace("15:15", ""))
+        finally:
+            tm.configure_market(old)
 
 
 if __name__ == "__main__":

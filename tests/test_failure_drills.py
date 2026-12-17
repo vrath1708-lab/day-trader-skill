@@ -201,7 +201,7 @@ class GapThroughStop(Drill):
         cfg = {"market": "IN", "budget": 50000, "cash_buffer_pct": 0, "max_position_pct": 100,
                "max_order_inr": 50000, "min_order_inr": 1, "max_loss_per_trade_inr": 500, "min_reward_risk": 0}
         plan = {"symbol": "INFY", "side": "buy", "setup": "orb", "date": "2026-12-16", "entry": 1500.0,
-                "stop": 1480.0, "target": 1540.0, "atr": 10.0}
+                "stop": 1480.0, "target": 1540.0, "atr": 10.0, "entry_time": "09:35"}
         plain = size.size_trade(plan, cfg, today="2026-12-16")
         gapped = size.size_trade(plan, dict(cfg, gap_risk_atr_multiple=1), today="2026-12-16")
         self.assertEqual(gapped["gap_buffer_per_share"], 10.0)

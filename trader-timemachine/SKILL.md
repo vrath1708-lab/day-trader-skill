@@ -201,15 +201,19 @@ target or time to move the verdict: every such try is another variant.
    is none, run that first, or pass the plan as flags.
 2. Run `timemachine.py run --write`. It uses India's configured `flat_by`
    (capped by the available history cutoff) or the US session close.
-3. Tell the user, in this order: the four odds, the median and the 5 to 95
+3. If the output starts with a `LATE:` or `STALE:` line (the plan's late check
+   failed, or its entry is more than 30 minutes old; also in the JSON as
+   `stale`), say that first: the odds are for the plan's entry, not for one
+   taken now.
+4. Tell the user, in this order: the four odds, the median and the 5 to 95
    range of the price at the close, the average R, the history line, then the
    verdict line and any line under it exactly as printed. Say the seed.
-4. If the verdict is a coin flip or close to break-even, say so plainly. Do
+5. If the verdict is a coin flip or close to break-even, say so plainly. Do
    not dress it up. If the history and the replays disagree, say that too.
-5. Say once that this is built from the last 60 days and is not a prediction.
+6. Say once that this is built from the last 60 days and is not a prediction.
    Earnings, news and halts can do things those 60 days never did. Check
    `/trader-news` for the stock before going on.
-6. If the user still wants the trade, hand off to `/trader-budget` to size it.
+7. If the user still wants the trade, hand off to `/trader-budget` to size it.
 
 ## Example: the reel
 

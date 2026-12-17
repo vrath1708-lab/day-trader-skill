@@ -35,7 +35,8 @@ class Tag(unittest.TestCase):
             cfg = {"market": "IN", "budget": 50000, "cash_buffer_pct": 0, "max_position_pct": 100,
                    "max_order_inr": 50000, "min_order_inr": 1, "max_loss_per_trade_inr": 500,
                    "min_reward_risk": 0}
-            plan = dict(PLAN, data_provider="angelone", stop=410.35, target=419.2, date="2026-12-16")
+            plan = dict(PLAN, data_provider="angelone", stop=410.35, target=419.2, date="2026-12-16",
+                        entry_time="09:35")
             s = budget.size_trade(plan, cfg, today="2026-12-16")
             order = budget.bracket_order(s)
             self.assertEqual(order["plan"]["data_provider"], "angelone")

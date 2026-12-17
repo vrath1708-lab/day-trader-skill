@@ -732,5 +732,24 @@ class VsLevelText(unittest.TestCase):
         self.assertEqual(entry._vs_level({"close": 410.65, "vs_level_pct": -0.44}, 412.45), "-0.44%")
         self.assertEqual(entry._vs_level({}, 1.0), "-")
 
+class ReplayLookAhead(unittest.TestCase):
+    """QA: a replay (--now before the data's time) showed the forming bar's FINAL close as "so far"."""
+
+    def test_replay_hides_the_forming_bar_price(self):
+        r = at("2026-10-19 10:12")                       # the file runs to 10:49:45: a replay
+        self.assertEqual(r["forming"]["bar_start"], "10:10")
+        self.assertIsNone(r["forming"]["price"])
+        text = "\n".join(entry.describe(r))
+        self.assertIn("The 10:10 bar is still forming (closes 10:15 AM)", text)
+        self.assertNotIn("so far", text)
+        self.assertNotIn("364.18", text)                 # the 10:10 bar's final close
+
+    def test_live_still_shows_the_forming_price(self):
+        c = chart()
+        r = entry.evaluate(c, entry.utc_of(c["data_time"]), setup="level", level=400.0)   # live: still waiting
+        self.assertIsNotNone(r["forming"]["price"])
+        self.assertIn("so far", "\n".join(entry.describe(r)))
+
+
 if __name__ == "__main__":
     unittest.main()

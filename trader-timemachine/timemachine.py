@@ -1351,7 +1351,45 @@ def normalize_plan(raw, src="flags"):
         "opening_range": dict(orng, minutes=or_min) if isinstance(orng, dict) else {"minutes": or_min},
         "stop_rule": str(raw.get("stop_rule") or "auto"), "interval": "5m",
         "flat_by": raw.get("flat_by"), "qty": quantity, "from": src,
+        "late_check": dict(raw["late_check"]) if isinstance(raw.get("late_check"), dict) else None,
     }
+
+
+STALE_MINUTES = 30      # an entry older than this is not the price you would get now
+LATE_STATUS = {"at_or_below_stop": "is at or below the stop: this setup has already failed. Do not enter on this plan",
+               "at_or_past_target": "is already at or past the target: the planned move is spent",
+               "inside_noise": "sits so close to the stop that the stop is inside ordinary bar-to-bar noise"}
+
+
+def _age(minutes):
+    if minutes < 120:
+        return "%d minutes" % minutes
+    if minutes < 48 * 60:
+        return "%.1f hours" % (minutes / 60.0)
+    return "%d days" % (minutes // (24 * 60))
+
+
+def staleness(plan, now_utc):
+    """Notes that the plan is LATE (trader-exit's late_check) or its entry is old, for the top of the output."""
+    notes = []
+    late = plan.get("late_check") or {}
+    status = late.get("status")
+    if status in LATE_STATUS or (status and status != "open"):
+        close = late.get("last_close")
+        notes.append("LATE: trader-exit's late check says the last close%s%s %s. These replays start at the "
+                     "plan's trigger price %.2f, not where the price is now."
+                     % ((" %.2f" % close) if isinstance(close, (int, float)) else "",
+                        (" (%s bar)" % late["bar_start"]) if late.get("bar_start") else "",
+                        LATE_STATUS.get(status, "has status %r" % status), plan["entry"]))
+    close_min = OPEN_MIN + 5 * (plan["entry_bar"] + 1)
+    entry_local = datetime.datetime.combine(datetime.date.fromisoformat(plan["date"]),
+                                            datetime.time(close_min // 60, close_min % 60))
+    age = int((to_eastern(now_utc) - entry_local).total_seconds() // 60)
+    if age > STALE_MINUTES:
+        notes.append("STALE: the plan's entry (%s on %s) is %s old. The odds below are for that entry; "
+                     "the price has moved since. Check where it is now before you act on them."
+                     % (plan["entry_time"], plan["date"], _age(age)))
+    return notes
 
 
 def resolve_rule(plan, entry_day):
@@ -1596,6 +1634,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         "verdict": verdict(mc),
         "verdict_notes": verdict_notes(mc, history),
         "warnings": warn,
+        "stale": staleness(plan, now_utc),
         "note": ("A simulation built from %s's own last %d full sessions. It is not a prediction: earnings, "
                  "news and halts can do things those sessions never did. Same seed, same numbers." % (sym, len(sessions))),
     }
@@ -1616,7 +1655,8 @@ def report(doc):
     until = clock12(int(m["until"][:2]) * 60 + int(m["until"][3:]))
     wd = WEEKDAYS[datetime.date.fromisoformat(p["date"]).weekday()]
     r = p["target_r"]
-    lines = [
+    lines = list(doc.get("stale") or [])
+    lines += [
         "%s %s, %s %s: entry %.2f at %s (bar %d), stop %.2f, target %.2f (%sR, risk %.2f a share)."
         % (p["symbol"], p["side"], wd, p["date"], p["entry"], p["entry_time"], p["entry_bar"], p["stop"],
            p["target"], ("%g" % r), p["risk_per_share"]),
@@ -1842,7 +1882,7 @@ def render_chart(doc, height=17):
     for j in sorted({0, len(bands) // 2, len(bands) - 1}):
         t = times[j]
         hh, mm = int(t[:2]), t[3:]
-        lab = "%d:%s" % (hh % 12 or 12, mm)
+        lab = t if market_config.current()["market"] == "IN" else "%d:%s" % (hh % 12 or 12, mm)
         s = max(0, min(j, len(bands) - len(lab)))
         axis[s:s + len(lab)] = list(lab)
     out.append("          +" + "-" * len(bands))
@@ -1951,7 +1991,7 @@ def cmd_chart(a):
             raise TMError("%s is not a time machine result" % a.from_file)
     else:
         doc = compute(a)
-    print("\n".join(render_chart(doc)))
+    print("\n".join(list(doc.get("stale") or []) + render_chart(doc)))
     print("\n".join([doc.get("verdict", "")] + list(doc.get("verdict_notes") or [])))
     return 0
 

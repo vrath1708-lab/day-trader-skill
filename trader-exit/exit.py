@@ -27,7 +27,8 @@ Targets (round half up to the cent):
 Refused, with the reason: a stop at or above the entry, a target at or below
 it, a risk under 0.05% of the price (too tight to survive the spread), an
 entry.json that has not triggered (unless you give --entry), a short (v2
-plans longs only).
+plans longs only), a weekend, holiday or unverified-calendar session date, and
+a clock (--now or real) at or after the session's flat-by time.
 
 flat_by (default 15:55, or "flat_by" in trader/config.json): out by then, win
 or lose. On a 1:00 p.m. early close it moves up with the close (12:55).
@@ -189,6 +190,17 @@ def money(x):
     return market_config.format_money(D(x), decimals=2)
 
 
+RAW_PLACES = Decimal("0.000001")
+
+
+def raw_money(x):
+    """An unrounded price, shown with the decimals it needs (2 to 6, cut down, never up), so that
+    "409.165, rounded down" to 409.16 reads true."""
+    d = D(x).quantize(RAW_PLACES, rounding=ROUND_FLOOR)
+    places = max(2, -d.normalize().as_tuple().exponent)
+    return market_config.format_money(d, decimals=places)
+
+
 def num(x):
     """1, 1.5, 2.25: a Decimal without trailing zeros."""
     s = format(D(x).normalize(), "f")
@@ -256,7 +268,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
         if stop_rule == "or_mid":
             raw = (oh + ol) / 2
             label = "opening-range midpoint"
-            detail = "(%s + %s) / 2 = %s" % (money(oh), money(ol), money(raw))
+            detail = "(%s + %s) / 2 = %s" % (money(oh), money(ol), raw_money(raw))
         else:
             raw, label = ol, "opening-range low"
     elif stop_rule == "price":
@@ -264,7 +276,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
     elif stop_rule == "pct":
         raw = e * (1 - stop_param / 100)
         label = "%s%% under the entry" % num(stop_param)
-        detail = "%s x (1 - %s%%) = %s" % (money(e), num(stop_param), money(raw))
+        detail = "%s x (1 - %s%%) = %s" % (money(e), num(stop_param), raw_money(raw))
     elif stop_rule == "atr":
         if atr is None:
             raise PlanError("an atr stop needs the session's bars")
@@ -278,7 +290,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
         raise PlanError("unknown stop rule %r" % stop_rule)
     stop = floor_cents(raw)
     if stop != D(raw):
-        detail = (detail + ", rounded down" if detail else "%s rounded down" % money(raw))
+        detail = (detail + ", rounded down" if detail else "%s rounded down" % raw_money(raw))
     if stop >= e:
         raise PlanError("the stop %s (%s) is at or above the entry %s: a long's stop goes under the entry"
                         % (money(stop), label, money(e)))
@@ -560,6 +572,26 @@ def late_entry_check(last, c):
     return {"check": check, "warnings": lines}
 
 
+def check_trading_day(day):
+    """Refuse a plan for a weekend, a holiday or a year whose holiday calendar is not verified."""
+    if not market_config.calendar_known(day):
+        raise PlanError("the %s holiday calendar for %d is not verified, so %s cannot be confirmed as a "
+                        "trading day: no plan is made" % (market_config.current()["market"], day.year, day))
+    ok, why = market_config.trading_day(day)
+    if not ok:
+        raise PlanError("%s is not a trading day (%s): no plan is made" % (day, why))
+
+
+def check_not_past_flat_by(day, flat_by, now_utc):
+    """Refuse a plan once its session's flat-by time has passed on the --now (or real) clock."""
+    cutoff = datetime.datetime.combine(day, parse_hhmm(flat_by, "flat_by"))
+    local = to_eastern(now_utc)
+    if local >= cutoff:
+        raise PlanError("it is %s %s, at or after the flat-by %s on %s: a day trade opened now has no time "
+                        "left, so no plan is made" % (local.strftime("%Y-%m-%d %H:%M"),
+                                                      market_config.current()["timezone_label"], flat_by, day))
+
+
 def build_plan(a, now_utc):
     info = gather(a)
     cfg = read_config(a.config)
@@ -579,6 +611,7 @@ def build_plan(a, now_utc):
             raise PlanError("date wants YYYY-MM-DD, not %r" % info["date"])
     else:
         day = to_eastern(now_utc).date()
+    check_trading_day(day)
     entry_time = parse_clock(info["entry_time"], "the entry time") if info["entry_time"] else None
     atr = atr_n = None
     if stop_rule == "atr":
@@ -591,6 +624,7 @@ def build_plan(a, now_utc):
     c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
                 atr, atr_n)
     flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
+    check_not_past_flat_by(day, flat_by, now_utc)
     orr = None
     if info["or_high"] is not None and info["or_low"] is not None:
         orr = {"high": float(cents(info["or_high"])), "low": float(cents(info["or_low"])),
