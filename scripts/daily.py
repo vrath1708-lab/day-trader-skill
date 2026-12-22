@@ -199,6 +199,63 @@ def watchlist_check(chk, path, now_local, cfg):
         chk.ok("watchlist %s: %s, %d hit%s" % (path, as_of, hits, "" if hits == 1 else "s"))
 
 
+PATHS = ("swing", "intraday")
+
+
+def default_path(cfg):
+    """"swing" (the default) or "intraday", from "default_path" in trader/config.json; anything else fails."""
+    value = cfg.get("default_path", "swing")
+    if value not in PATHS:
+        raise market_config.MarketConfigError("default_path must be one of %s (got %r)" % (", ".join(PATHS), value))
+    return value
+
+
+def swing_check(chk, path, now_local, cfg, show=5):
+    """The latest swing research (trader-swing's watchlist): its date, gaps and top names, never a pick."""
+    try:
+        which = default_path(cfg)
+    except market_config.MarketConfigError as exc:
+        chk.fail(str(exc))
+        return None
+    budget = cfg.get("budget")
+    money = (market_config.format_money(budget, cfg, 0) if isinstance(budget, (int, float)) and budget > 0
+             else "this budget")
+    if which == "swing":
+        chk.info("Default path at %s: swing research (weekly, daily, 4-hour or hourly bars, relative strength "
+                 "vs %s). Every tested day's 5-minute breakouts were COST-DOMINATED; an intraday trade needs a "
+                 "stop at least as wide as the scanner's (min X%%)." % (money, "NIFTY 50" if cfg["market"] == "IN" else "the market benchmark"))
+    else:
+        chk.info("Default path: intraday (\"default_path\": \"intraday\" in the config). Skip any row the "
+                 "scanner marks COST-DOMINATED.")
+    if not os.path.exists(path):
+        chk.info("no swing research at %s yet: python3 trader-swing/swing.py --timeframe daily "
+                 "(or weekly, 4h, 1h)" % path)
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        last = datetime.date.fromisoformat(str(doc.get("last_bar_date") or "")[:10])
+    except (OSError, ValueError) as exc:
+        chk.warn("swing research %s is unreadable or undated: %s" % (path, exc))
+        return None
+    expected = expected_last_close(now_local, cfg)
+    timeframe = doc.get("timeframe", "?")
+    if timeframe in ("daily", "weekly") and expected is not None and last < expected:
+        chk.warn("swing research %s (%s bars) ends %s; the %s close is due: rerun swing before using it"
+                 % (path, timeframe, last, expected))
+    else:
+        chk.ok("swing research %s: %s bars through %s, %s of %s charts scored"
+               % (path, timeframe, last, doc.get("scanned"), doc.get("universe")))
+    if doc.get("benchmark_behind"):
+        chk.warn(doc["benchmark_behind"])
+    ranked = sorted(doc.get("candidates") or [], key=lambda c: -(c.get("score") or 0))[:show]
+    if ranked:
+        chk.info("highest scores (research, not picks): " + ", ".join(
+            "%s %.0f (RS %+.1f%%)" % (c["symbol"], c.get("score") or 0, c.get("relative_strength_pct") or 0)
+            for c in ranked))
+    return doc
+
+
 def paper_positions(cfg, root):
     """-> (positions, error, closed trades). No paper account yet is not an error (positions None,
     error None); a corrupt or unreadable state file is, and the caller prints it as FAIL."""
@@ -265,6 +322,9 @@ def cmd_morning(a, cfg, now_local, yahoo=None, one_day=None, environ=None):
     else:
         provider_check(chk, now_local, cfg, a.symbol, yahoo, one_day)
     watchlist_check(chk, a.watchlist, now_local, cfg)
+    print("\n".join(chk.lines)); chk.lines = []
+    print("Research path:")
+    swing_check(chk, a.swing, now_local, cfg)
     print("\n".join(chk.lines)); chk.lines = []
     if cfg["market"] == "IN":
         print("Angel One token:")
@@ -442,6 +502,8 @@ def main(argv=None, yahoo=None, one_day=None, environ=None):
     sub.choices["morning"].add_argument("--offline", action="store_true", help="skip the provider check")
     sub.choices["morning"].add_argument("--symbol", default=None, help="the chart used to check the provider")
     sub.choices["morning"].add_argument("--watchlist", default=os.path.join("trader", "watchlist.json"))
+    sub.choices["morning"].add_argument("--swing", default=os.path.join("trader", "swing-watchlist.json"),
+                                        help="trader-swing's output (default trader/swing-watchlist.json)")
     sub.choices["morning"].add_argument("--dry-run", action="store_true",
                                         help="also replay a past session end to end from cached data "
                                              "(scan to journal), PASS/FAIL per stage; offline")

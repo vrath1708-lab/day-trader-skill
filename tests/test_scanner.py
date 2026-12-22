@@ -1003,6 +1003,19 @@ class IndiaOrbCostFilter(unittest.TestCase):
         self.assertLess(wide["cost_check"]["cost_share"], 0.10)
         self.assertIn("costs %.1f%% of risk" % (wide["cost_check"]["cost_share"] * 100), text)
 
+    def test_tradeable_and_cost_dominated_are_separated_with_the_minimum_stop(self):
+        _, text, _, doc = self.orb()
+        wide = doc["hits"][0]["cost_check"]
+        self.assertEqual(wide["stop_pct"], round((doc["hits"][0]["price"] - 102.5) / doc["hits"][0]["price"] * 100, 2))
+        self.assertIsNotNone(wide["min_stop_pct"])
+        self.assertLess(wide["min_stop_pct"], wide["stop_pct"])
+        self.assertIn("TRADEABLE", text)
+        self.assertIn("costs under 10% of the risk at the opening-range-midpoint stop (1)", text)
+        self.assertIn("stop %.2f%% (min %.2f%%)" % (wide["stop_pct"], wide["min_stop_pct"]), text)
+        eternal = doc["left_out_for_costs"][0]["cost_check"]
+        self.assertGreater(eternal["min_stop_pct"], eternal["stop_pct"])
+        self.assertLess(text.index("TRADEABLE"), text.index("COST-DOMINATED: skip"))
+
     def test_output_text_lists_the_left_out_symbol(self):
         _, text, _, doc = self.orb()
         share = doc["left_out_for_costs"][0]["cost_check"]["cost_share"]

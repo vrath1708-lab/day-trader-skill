@@ -365,3 +365,51 @@ class GoNoGo(unittest.TestCase):
         self.assertIn("FAIL  entry   entry broke", out)
         self.assertIn("SKIP  exit", out)
         self.assertIn("NO-GO", out)
+
+
+class ResearchPath(unittest.TestCase):
+    setUp, tearDown = Daily.setUp, Daily.tearDown
+    run_daily, morning = Daily.run_daily, Daily.morning
+
+    def write_swing(self, **over):
+        doc = {"timeframe": "daily", "last_bar_date": "2026-12-23", "scanned": 50, "universe": 50,
+               "benchmark_behind": None,
+               "candidates": [{"symbol": "TCS", "score": 61.2, "relative_strength_pct": 2.5},
+                              {"symbol": "INFY", "score": 72.9, "relative_strength_pct": 4.1}]}
+        doc.update(over)
+        with open(os.path.join(self.root, "trader", "swing-watchlist.json"), "w") as fh:
+            json.dump(doc, fh)
+
+    def test_swing_is_the_default_path_and_its_research_is_listed(self):
+        self.write_swing()
+        code, out, _ = self.morning("2026-12-24 08:45", None, "--offline")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Default path at", out)
+        self.assertIn("swing research (weekly, daily, 4-hour or hourly bars, relative strength vs NIFTY 50)", out)
+        self.assertIn("COST-DOMINATED", out)
+        self.assertIn("daily bars through 2026-12-23, 50 of 50 charts scored", out)
+        self.assertIn("highest scores (research, not picks): INFY 73 (RS +4.1%), TCS 61 (RS +2.5%)", out)
+
+    def test_stale_swing_research_and_a_behind_benchmark_warn(self):
+        self.write_swing(last_bar_date="2026-12-21", benchmark_behind="BENCHMARK BEHIND: ^NSEI ...")
+        _, out, _ = self.morning("2026-12-24 08:45", None, "--offline")
+        self.assertIn("WARN  swing research", out)
+        self.assertIn("the 2026-12-23 close is due", out)
+        self.assertIn("WARN  BENCHMARK BEHIND", out)
+
+    def test_missing_swing_research_says_how_to_make_it(self):
+        _, out, _ = self.morning("2026-12-24 08:45", None, "--offline")
+        self.assertIn("no swing research at", out)
+        self.assertIn("swing.py --timeframe daily", out)
+
+    def test_intraday_path_and_bad_value(self):
+        cfgp = os.path.join(self.root, "trader", "config.json")
+        with open(cfgp, "w") as fh:
+            json.dump({"market": "IN", "default_path": "intraday"}, fh)
+        _, out, _ = self.morning("2026-12-24 08:45", None, "--offline")
+        self.assertIn("Default path: intraday", out)
+        with open(cfgp, "w") as fh:
+            json.dump({"market": "IN", "default_path": "scalping"}, fh)
+        code, out, _ = self.morning("2026-12-24 08:45", None, "--offline")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  default_path must be one of swing, intraday", out)

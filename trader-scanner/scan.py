@@ -987,6 +987,10 @@ def apply_cost_filter(hits, limit, cfg):
             kept.append(h)
             continue
         h["cost_check"] = check
+        entry = float(h["price"])
+        check["stop_pct"] = round((entry - check["stop"]) / entry * 100.0, 2)
+        if limit > 0:
+            check["min_stop_pct"] = market_costs.cost_floor_pct(entry, check["qty"], model, limit)
         if limit > 0 and check["cost_share"] >= limit - 1e-12:
             dominated = market_costs.cost_dominated(float(h["price"]), check["stop"], check["qty"], model, limit)
             if dominated:
@@ -1688,12 +1692,20 @@ def cmd_orb(a):
                   % (len(hits), of_what, clock_label(cutoff)))
         if context_summary:
             print(context_summary_line(context_summary))
+        if india and cost_info and cost_info.get("enabled"):
+            budget = cfg.get("budget")
+            print("TRADEABLE%s: costs under %s of the risk at the opening-range-midpoint stop (%d). "
+                  "Minimum stop width shown as (min X%%)." % (
+                      (" at " + money(budget)) if isinstance(budget, (int, float)) and budget > 0 else "",
+                      _pct(cost_info["max_cost_share"]).replace(".0%", "%"), len(hits)))
         sw, pw = _widths(hits[:a.show])
         for h in hits[:a.show]:
             print("  %8s  %-*s %*s  range %s to %s  %+.2f%% over  score %.1f" % (
                 h["at"], sw, h["symbol"], pw, money(h["price"]), _p(h["or_low"]), _p(h["or_high"]),
                 h["pct_over"], h["score"]) + (
-                "  costs %s of risk" % _pct(h["cost_check"]["cost_share"]) if "cost_check" in h else ""))
+                "  costs %s of risk" % _pct(h["cost_check"]["cost_share"]) if "cost_check" in h else "") + (
+                "  stop %.2f%% (min %.2f%%)" % (h["cost_check"]["stop_pct"], h["cost_check"]["min_stop_pct"])
+                if h.get("cost_check", {}).get("min_stop_pct") is not None else ""))
             if context_note(h):
                 print("            " + context_note(h))
         if len(hits) > a.show:
