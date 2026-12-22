@@ -67,7 +67,7 @@ class Repo(unittest.TestCase):
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "market_config.py", "market_cache.py",
                                        "market_calendar_data.py", "market_context.py", "market_costs.py", "market_data.py",
                                        "market_indicators.py", "market_sectors.py", "trade_scoring.py", "trade_setup.py", "market_yahoo.py", "market_angelone.py", "scripts",
-                                       "tests", "OVERNIGHT", "OVERNIGHT2", "docs"] + SKILLS))
+                                       "tests", "OVERNIGHT", "OVERNIGHT2", "OVERNIGHT3", "docs"] + SKILLS))
 
     def test_local_handoff_and_data_are_ignored(self):
         names = {"SESSION_HANDOFF.txt", "trader"}
