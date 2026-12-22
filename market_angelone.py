@@ -94,6 +94,50 @@ def credentials(environ=None):
     return key, jwt
 
 
+REFRESH_HINT = ("refresh it before 09:15: run your Angel One login script, then restart the terminal so %s "
+                "is picked up" % JWT_ENV)
+
+
+def token_status(environ=None, now_utc=None, close_utc=None):
+    """Whether the saved session token looks valid, from its own expiry claim; never returns the token.
+
+    Returns {"state": "not_configured" | "valid" | "expires_today" | "expired" | "unknown",
+    "expires_utc": datetime or None, "text": one plain line}. Reading the expiry claim needs no
+    network request; "valid" only means the token has not expired yet, not that Angel One will
+    accept it (a live request is the real test). close_utc, when given, flags a token that expires
+    before the session ends.
+    """
+    import base64
+    now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        _, jwt = credentials(environ)
+    except NotConfigured:
+        return {"state": "not_configured", "expires_utc": None,
+                "text": "not configured (%s and %s are not both set)" % (API_KEY_ENV, JWT_ENV)}
+    parts = jwt.split(".")
+    exp = None
+    if len(parts) == 3:
+        try:
+            body = parts[1] + "=" * (-len(parts[1]) % 4)
+            exp = json.loads(base64.urlsafe_b64decode(body.encode("ascii")).decode("utf-8")).get("exp")
+        except (ValueError, UnicodeError, AttributeError, TypeError):
+            exp = None
+    if not isinstance(exp, (int, float)):
+        return {"state": "unknown", "expires_utc": None,
+                "text": "set, but its expiry cannot be read (not a standard JWT); only a live request can "
+                        "tell whether it still works. If in doubt, " + REFRESH_HINT}
+    expires = datetime.datetime.fromtimestamp(exp, datetime.timezone.utc)
+    when = expires.astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).strftime(
+        "%a %d %b %H:%M IST")
+    if expires <= now_utc:
+        return {"state": "expired", "expires_utc": expires, "text": "EXPIRED at %s: %s" % (when, REFRESH_HINT)}
+    if close_utc is not None and expires < close_utc:
+        return {"state": "expires_today", "expires_utc": expires,
+                "text": "expires at %s, before today's close: %s" % (when, REFRESH_HINT)}
+    return {"state": "valid", "expires_utc": expires,
+            "text": "not expired (expires %s); a live request is the real test" % when}
+
+
 def _urlopen(request, timeout=30):
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read().decode("utf-8", "replace")

@@ -1,7 +1,8 @@
 """The day's bookends: `morning` before the open, `evening` after the close.
 
-    python3 scripts/daily.py morning              # holiday status, data health, open paper positions,
-                                                  # yesterday's journal
+    python3 scripts/daily.py morning              # holiday status, data health, Angel One token expiry,
+                                                  # open paper positions, yesterday's journal, GO / NO-GO
+    python3 scripts/daily.py morning --dry-run    # also replay a past session scan-to-journal (offline)
     python3 scripts/daily.py evening              # today's paper trades, a dated journal snapshot
 
 Both read your own files (trader/config.json, trader/watchlist.json,
@@ -243,7 +244,7 @@ def confidence_label(n):
     return "usable (100+ trades)"
 
 
-def cmd_morning(a, cfg, now_local, yahoo=None, one_day=None):
+def cmd_morning(a, cfg, now_local, yahoo=None, one_day=None, environ=None):
     chk = Check()
     today = now_local.date()
     print("Morning check, %s %s (%s market)." % (now_local.strftime("%a %Y-%m-%d %H:%M"), cfg["timezone_label"],
@@ -258,6 +259,10 @@ def cmd_morning(a, cfg, now_local, yahoo=None, one_day=None):
         provider_check(chk, now_local, cfg, a.symbol, yahoo, one_day)
     watchlist_check(chk, a.watchlist, now_local, cfg)
     print("\n".join(chk.lines)); chk.lines = []
+    if cfg["market"] == "IN":
+        print("Angel One token:")
+        token_check(chk, now_local, cfg, environ)
+        print("\n".join(chk.lines)); chk.lines = []
     print("Paper account:")
     positions, err, _ = paper_positions(cfg, a.root)
     if err:
@@ -284,7 +289,43 @@ def cmd_morning(a, cfg, now_local, yahoo=None, one_day=None):
             for line in _journal_lines(rep, cfg):
                 chk.info(line)
     print("\n".join(chk.lines)); chk.lines = []
-    return finish(chk)
+    if getattr(a, "dry_run", False):
+        here = os.path.dirname(os.path.realpath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import dry_run
+        print("Pipeline:")
+        code, results = dry_run.run(out=lambda line: print("  " + line))
+        for stage, state, text in results:
+            if state != "PASS":
+                chk.fails += 1
+    return finish(chk, go_no_go=True)
+
+
+def token_check(chk, now_local, cfg, environ=None):
+    """The saved Angel One token's expiry, read locally; the token itself is never printed."""
+    import market_angelone
+    hours = market_config.session(now_local.date(), cfg)
+    close_utc = None
+    if hours:
+        close_utc = market_config.to_utc(datetime.datetime.combine(now_local.date(), hours[1]), cfg)
+        if close_utc.tzinfo is None:
+            close_utc = close_utc.replace(tzinfo=datetime.timezone.utc)
+    now_utc = market_config.to_utc(now_local, cfg)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=datetime.timezone.utc)
+    st = market_angelone.token_status(environ, now_utc, close_utc)
+    active = market_data.selected_provider(cfg) == "angelone"
+    if st["state"] == "valid":
+        chk.ok("Angel One token " + st["text"])
+    elif st["state"] == "not_configured":
+        (chk.fail if active else chk.info)("Angel One " + st["text"] + (
+            "" if active else "; only needed for --provider angelone"))
+    elif st["state"] == "expired" and active:
+        chk.fail("Angel One token " + st["text"])
+    else:
+        chk.warn("Angel One token " + st["text"] + ("" if active else " (only needed for --provider angelone)"))
+    return st
 
 
 def cmd_evening(a, cfg, now_local):
@@ -366,18 +407,24 @@ def snapshot_path(root, day):
     return path
 
 
-def finish(chk):
+def finish(chk, go_no_go=False):
     if chk.lines:
         print("\n".join(chk.lines))
     if chk.fails:
         print("%d problem%s (FAIL above). Fix before trading." % (chk.fails, "" if chk.fails == 1 else "s"))
+        if go_no_go:
+            print("NO-GO: do not start the session until every FAIL above is fixed.")
         return 1
+    if go_no_go:
+        print("GO for a supervised PAPER session%s. Tickets only; nothing is ever sent to a broker." % (
+            "" if not chk.warns else ", after reading the %d warning%s above" % (
+                chk.warns, "" if chk.warns == 1 else "s")))
     print("No failures%s. No proven edge: paper trade first." % (
         "" if not chk.warns else " (%d warning%s)" % (chk.warns, "" if chk.warns == 1 else "s")))
     return 0
 
 
-def main(argv=None, yahoo=None, one_day=None):
+def main(argv=None, yahoo=None, one_day=None, environ=None):
     ap = argparse.ArgumentParser(description="Morning check and evening wrap-up. Read-only; no broker calls.")
     sub = ap.add_subparsers(dest="cmd")
     for name in ("morning", "evening"):
@@ -388,6 +435,9 @@ def main(argv=None, yahoo=None, one_day=None):
     sub.choices["morning"].add_argument("--offline", action="store_true", help="skip the provider check")
     sub.choices["morning"].add_argument("--symbol", default=None, help="the chart used to check the provider")
     sub.choices["morning"].add_argument("--watchlist", default=os.path.join("trader", "watchlist.json"))
+    sub.choices["morning"].add_argument("--dry-run", action="store_true",
+                                        help="also replay a past session end to end from cached data "
+                                             "(scan to journal), PASS/FAIL per stage; offline")
     sub.choices["evening"].add_argument("--force", action="store_true", help="run before the close")
     sub.choices["evening"].add_argument("--no-write", action="store_true", help="do not write the journal snapshot")
     market_data.add_provider_argument(ap)
@@ -410,7 +460,7 @@ def main(argv=None, yahoo=None, one_day=None):
     else:
         now_local = market_config.to_local(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None), cfg)
     if a.cmd == "morning":
-        return cmd_morning(a, cfg, now_local, yahoo, one_day)
+        return cmd_morning(a, cfg, now_local, yahoo, one_day, environ)
     return cmd_evening(a, cfg, now_local)
 
 

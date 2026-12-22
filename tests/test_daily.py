@@ -53,20 +53,22 @@ class Daily(unittest.TestCase):
         market_data.start_run(None)
         shutil.rmtree(self.root)
 
-    def run_daily(self, argv, yahoo=None, one_day=None):
+    def run_daily(self, argv, yahoo=None, one_day=None, environ=None):
         out, err = io.StringIO(), io.StringIO()
         cwd = os.getcwd()
         os.chdir(self.root)
         one_day = one_day or (lambda: chart([]))   # Yahoo's 1-day chart has nothing either: never the network
         try:
             with redirect_stdout(out), redirect_stderr(err):
-                code = daily["main"](argv + ["--root", self.root], yahoo=yahoo, one_day=one_day)
+                code = daily["main"](argv + ["--root", self.root], yahoo=yahoo, one_day=one_day,
+                                     environ={} if environ is None else environ)   # never the real token
         finally:
             os.chdir(cwd)
         return code, out.getvalue(), err.getvalue()
 
-    def morning(self, now, yahoo, *extra, one_day=None):
-        return self.run_daily(["morning", "--now", now] + list(extra), yahoo=yahoo, one_day=one_day)
+    def morning(self, now, yahoo, *extra, one_day=None, environ=None):
+        return self.run_daily(["morning", "--now", now] + list(extra), yahoo=yahoo, one_day=one_day,
+                              environ=environ)
 
     # ---- morning
     def test_healthy_morning(self):
@@ -274,3 +276,85 @@ class Labels(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def fake_jwt(exp):
+    """A JWT-shaped string with only an expiry claim; not a real credential."""
+    import base64
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return "%s.%s.c2lnbmF0dXJl" % (enc({"alg": "HS512"}), enc({"exp": exp}))
+
+
+def ist_epoch(y, m, d, hh, mm):
+    return int((datetime.datetime(y, m, d, hh, mm) - datetime.timedelta(hours=5, minutes=30))
+               .replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+class GoNoGo(unittest.TestCase):
+    setUp, tearDown = Daily.setUp, Daily.tearDown
+    run_daily, morning = Daily.run_daily, Daily.morning
+
+    def env(self, exp):
+        return {"ANGELONE_API_KEY": "test-key", "ANGELONE_JWT_TOKEN": fake_jwt(exp)}
+
+    def test_go_line_and_token_not_configured_is_only_info_on_yahoo(self):
+        code, out, _ = self.morning("2026-12-24 08:45", None, "--offline")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Angel One not configured", out)
+        self.assertIn("GO for a supervised PAPER session", out)
+
+    def test_expired_token_warns_on_yahoo_and_never_prints_the_token(self):
+        env = self.env(ist_epoch(2026, 12, 24, 0, 0))
+        code, out, _ = self.morning("2026-12-24 08:45", None, "--offline", environ=env)
+        self.assertEqual(code, 0)
+        self.assertIn("WARN  Angel One token EXPIRED at Thu 24 Dec 00:00 IST", out)
+        self.assertIn("refresh it before 09:15", out)
+        self.assertNotIn(env["ANGELONE_JWT_TOKEN"], out)
+        self.assertNotIn("test-key", out)
+
+    def test_expired_token_is_no_go_when_angel_one_is_the_provider(self):
+        env = self.env(ist_epoch(2026, 12, 24, 0, 0))
+        code, out, _ = self.morning("2026-12-24 08:45", None, "--offline", "--provider", "angelone", environ=env)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  Angel One token EXPIRED", out)
+        self.assertIn("NO-GO", out)
+
+    def test_token_expiring_before_the_close_warns(self):
+        env = self.env(ist_epoch(2026, 12, 24, 12, 0))
+        _, out, _ = self.morning("2026-12-24 08:45", None, "--offline", environ=env)
+        self.assertIn("expires at Thu 24 Dec 12:00 IST, before today's close", out)
+
+    def test_valid_token(self):
+        env = self.env(ist_epoch(2026, 12, 25, 0, 0))
+        _, out, _ = self.morning("2026-12-24 08:45", None, "--offline", environ=env)
+        self.assertIn("ok    Angel One token not expired (expires Fri 25 Dec 00:00 IST)", out)
+
+    def test_unreadable_token_is_unknown_not_valid(self):
+        env = {"ANGELONE_API_KEY": "k", "ANGELONE_JWT_TOKEN": "opaque-session-string"}
+        _, out, _ = self.morning("2026-12-24 08:45", None, "--offline", environ=env)
+        self.assertIn("expiry cannot be read", out)
+        self.assertNotIn("opaque-session-string", out)
+
+    def test_dry_run_replays_every_stage(self):
+        code, out, _ = self.morning("2026-12-24 08:45", None, "--offline", "--dry-run")
+        self.assertEqual(code, 0, out)
+        for stage in ("scan", "news", "entry", "exit", "size", "risk", "ticket", "paper", "journal"):
+            self.assertRegex(out, r"PASS  %s " % stage)
+        self.assertIn("9 of 9 stages passed", out)
+
+    def test_dry_run_failure_is_no_go(self):
+        here = os.path.join(ROOT, "scripts")
+        import sys
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import dry_run
+        saved = dry_run.Replay.entry
+        dry_run.Replay.entry = lambda self: (_ for _ in ()).throw(RuntimeError("entry broke"))
+        try:
+            code, out, _ = self.morning("2026-12-24 08:45", None, "--offline", "--dry-run")
+        finally:
+            dry_run.Replay.entry = saved
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  entry   entry broke", out)
+        self.assertIn("SKIP  exit", out)
+        self.assertIn("NO-GO", out)
