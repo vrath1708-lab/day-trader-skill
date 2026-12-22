@@ -752,6 +752,15 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
                 item["lag"] = ("last bar %s is behind the others' last bar %s; ranked on older data, not filled"
                                % (label, newest_label))
     last_dates = [item["bar_date"] for item in candidates]
+    benchmark_behind = None
+    if benchmark_bars and last_dates:
+        bench_last, newest_date = benchmark_bars[-1]["date"].isoformat(), max(last_dates)
+        if bench_last < newest_date:
+            # seen 23 Dec 2026: Yahoo had no 22 Dec close for ^NSEI on any daily endpoint while every
+            # stock had one; relative strength then quietly ended a session earlier than the rest
+            benchmark_behind = ("BENCHMARK BEHIND: %s's last bar is %s, the stocks' is %s, so relative strength "
+                                "is measured only through %s (the dates both have); nothing is filled"
+                                % (benchmark_symbol, bench_last, newest_date, bench_last))
     notes = [
         "Yahoo Finance is an unofficial public source; data may be delayed, incomplete, or corrected.",
         "Scores are configurable rule-based rankings, not probabilities, advice, or buy/sell signals.",
@@ -784,10 +793,12 @@ def analyze(data, symbols, benchmark_data, config, as_of_utc, as_of_local,
         "failed": len(failures),
         "failures": failures,
         "last_bar_date": max(last_dates) if last_dates else None,
+        "benchmark_last_bar_date": benchmark_bars[-1]["date"].isoformat() if benchmark_bars else None,
         "fundamentals_source": (fundamentals.get("_source") if fundamentals
                                 else "unavailable: no fundamentals CSV configured"),
         "notes": notes,
         "candidates": candidates,
+        "benchmark_behind": benchmark_behind,
     }
 
 
@@ -938,6 +949,8 @@ def main(argv=None):
                 print(stale)
             if _SCANNER.recheck_line(recheck):
                 print(_SCANNER.recheck_line(recheck))
+            if result.get("benchmark_behind"):
+                print(result["benchmark_behind"])
             if result["universe"] < result["requested_universe"]:
                 print("LIMITED: selected %d of %d symbols (--limit or swing.max_symbols)."
                       % (result["universe"], result["requested_universe"]))

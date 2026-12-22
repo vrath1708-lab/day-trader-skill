@@ -184,6 +184,43 @@ class LastCloseIsRecheckedForSwing(Base):
                 "indicators": {"quote": [{"open": series["o"], "high": series["h"], "low": series["l"],
                                           "close": series["c"], "volume": series["v"]}]}}
 
+    def test_benchmark_still_behind_is_said_out_loud(self):
+        # 23 Dec 2026: every stock had its 22 Dec close, ^NSEI had none on any daily endpoint
+        end = datetime.date(2026, 12, 22)
+        long = {"INFY.NS": self.series_to(end), "^NSEI": self.series_to(end, slope=0.1, start=200)}
+        stock_day = self.stamp(datetime.datetime(2026, 12, 22, 15, 39))
+        index_day = self.stamp(datetime.datetime(2026, 12, 21, 15, 30))
+
+        def fake(path):
+            sym = path.split("/v8/finance/chart/")[1].split("?")[0].replace("%5E", "^")
+            if "range=1d" in path:
+                stamp = index_day if sym == "^NSEI" else stock_day
+                one = {"t": [stamp], "o": [150.0], "h": [152.0], "l": [149.0], "c": [151.0], "v": [5000]}
+                return json.dumps({"chart": {"result": [self.chart(sym, one)], "error": None}})
+            return json.dumps({"chart": {"result": [self.chart(sym, long[sym])], "error": None}})
+        old_get, old_sleep = swing._SCANNER.yahoo_get, swing._SCANNER.SLEEP
+        swing._SCANNER.yahoo_get, swing._SCANNER.SLEEP = fake, (lambda s: None)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                config = os.path.join(directory, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"market": "IN", "swing": {"min_history_bars": 200}}, fh)
+                texts = []
+                for extra in (["--json"], []):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        swing.main(["--config", config, "--symbols", "INFY", "--as-of", "2026-12-23 01:45",
+                                    "--no-write", "--pause", "0"] + extra)
+                    texts.append(out.getvalue())
+        finally:
+            swing._SCANNER.yahoo_get, swing._SCANNER.SLEEP = old_get, old_sleep
+        doc = json.loads(texts[0])
+        self.assertEqual(doc["last_close_recheck"]["still_missing"], ["^NSEI"])
+        self.assertEqual(doc["benchmark_last_bar_date"], "2026-12-21")
+        self.assertIn("BENCHMARK BEHIND: ^NSEI's last bar is 2026-12-21, the stocks' is 2026-12-22",
+                      doc["benchmark_behind"])
+        self.assertIn("BENCHMARK BEHIND", texts[1])
+
     def test_stock_and_benchmark_closes_come_from_the_one_day_chart(self):
         end = datetime.date(2026, 12, 17)
         long = {"INFY.NS": self.series_to(end), "^NSEI": self.series_to(end, slope=0.1, start=200)}
