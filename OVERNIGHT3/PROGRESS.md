@@ -23,3 +23,4 @@
   - Found and fixed: alerts said "Nothing hit" on a 40-minute-old quote. They now print STALE QUOTE when a quote is over 20 minutes old during the session. The quote is still used and never replaced.
   - Drills added: feed dropout, stale quote, and timeouts on both Angel One and Yahoo (each a plain provider error, never a hang).
   - Soak test added: replays the whole 09:10 to 15:35 session minute by minute (386 checks). No crash, memory grows under 2 MB, it finishes in a couple of seconds, and the flat-by alert rings exactly once.
+- **04:50 Task 8 done (about 15 min).** The branches form one straight line, so the merge is a fast-forward. I rehearsed it on a scratch branch (since deleted); the suite and the smoke test passed on the result. .gitignore is fine. The credential scan found only test placeholders and the example placeholder. Wrote OVERNIGHT3/MERGE_PLAN.md.
