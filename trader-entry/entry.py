@@ -502,6 +502,10 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
                           "bar_index": trig["slot"], "price": r2(trig["c"]), "close": trig["c"],
                           "volume": trig["v"], "volume_x": r2(vx), "pct_over": r2(100.0 * (trig["c"] / lvl - 1))}
         res["minutes_since"] = int((local - trig["end"]).total_seconds() // 60)
+        if local >= close_dt:
+            res["window_closed"] = "the session closed at %s" % hm(c)
+        elif local.replace(second=0, microsecond=0) > cutoff:
+            res["window_closed"] = "no new entries after %s" % hm(cutoff)
         if dt and utc_of(dt) < eastern_to_utc(trig["end"]):
             res["data_note"] = ("Yahoo's last trade is %s, before this bar closed: its close can still move a cent or two"
                                 % to_eastern(utc_of(dt)).strftime("%H:%M:%S"))
@@ -624,12 +628,16 @@ def describe(res):
                            % ("the range high" if res["setup"] == "orb" else "the level"))
         if res.get("data_note"):
             out.append(res["data_note"] + ".")
-        if res.get("minutes_since", 0) > step:
+        if res.get("window_closed"):
+            out.append("ENTRY WINDOW CLOSED: %s %s, so this trigger cannot be acted on today. Nothing was placed."
+                       % (res["window_closed"], market_config.current()["timezone_label"]))
+        elif res.get("minutes_since", 0) > step:
             out.append("Nothing was placed.")
         else:
             out.append("This is the moment to get in, if you take the trade. Nothing was placed.")
-        out.append("Next: set the stop and target BEFORE you buy: /trader-exit "
-                   "(exit.py plan --from trader/entry.json).")
+        if not res.get("window_closed"):
+            out.append("Next: set the stop and target BEFORE you buy: /trader-exit "
+                       "(exit.py plan --from trader/entry.json).")
     else:
         out.append("%s  %s." % (label, res["reason"]))
         f = res.get("forming")
