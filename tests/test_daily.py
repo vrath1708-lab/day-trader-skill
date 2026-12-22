@@ -119,14 +119,14 @@ class Daily(unittest.TestCase):
         self.assertIn("FAIL  data provider angelone: Angel One provider not configured", out)
 
     def test_unverified_year_fails(self):
-        code, out, _ = self.morning("2027-01-04 08:30", lambda: chart([D(2026, 12, 31)]), "--offline")
+        code, out, _ = self.morning("2028-01-03 08:30", lambda: chart([D(2027, 12, 31)]), "--offline")
         self.assertEqual(code, 1)
         self.assertIn("FAIL  holiday calendar:", out)
-        self.assertIn("2027 is not verified", out)
+        self.assertIn("2028 is not verified", out)
 
     def test_december_warns_about_the_calendar_end(self):
-        _, out, _ = self.morning("2026-12-17 08:30", None, "--offline")
-        self.assertIn("WARN  the verified NSE holiday calendar ends on 31 Dec 2026", out)
+        _, out, _ = self.morning("2027-12-17 08:30", None, "--offline")
+        self.assertIn("WARN  the verified NSE holiday calendar ends on 31 Dec 2027", out)
         self.assertNotIn("WARNING: the verified", out)
 
     def test_holiday_is_reported_not_failed(self):

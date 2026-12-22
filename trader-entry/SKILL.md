@@ -153,8 +153,8 @@ and limits.
 
 - Yahoo bars are unofficial and may lag, omit intervals or contain an
   incomplete current bar. Confirm important prices with your broker.
-- NSE and BSE holidays are bundled and verified for 2026 only. For other years
-  the session checks refuse to run rather than assume a trading day; add
+- NSE holidays are bundled for 2026 and 2027 (NSE/CMTR/78111); BSE for 2026 only.
+  For other years the session checks refuse to run rather than assume a trading day; add
   later years from the official NSE/BSE holiday circulars.
 - In a replay (`--now` earlier than the data), a bar still forming at `--now`
   is shown without a price: its close in the file is from after `--now`.

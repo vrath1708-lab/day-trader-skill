@@ -222,8 +222,8 @@ Use bare NSE symbols in plans; Yahoo quotes add `.NS`. See
 
 - Cost and slippage values are estimates, not a broker quote; verify them
   before using a proposed size.
-- NSE and BSE holidays are bundled and verified for 2026 only. For other years
-  the session checks refuse to run rather than assume a trading day; add
+- NSE holidays are bundled for 2026 and 2027 (NSE/CMTR/78111); BSE for 2026 only.
+  For other years the session checks refuse to run rather than assume a trading day; add
   later years from the official NSE/BSE holiday circulars.
 
 ## Safety

@@ -230,8 +230,8 @@ apply only in the US. See
 
 ## Known limitations
 
-- NSE and BSE holidays are bundled and verified for 2026 only. For other years
-  the session checks refuse to run rather than assume a trading day; add
+- NSE holidays are bundled for 2026 and 2027 (NSE/CMTR/78111); BSE for 2026 only.
+  For other years the session checks refuse to run rather than assume a trading day; add
   later years from the official NSE/BSE holiday circulars.
 - Legacy `_usd` limit values are interpreted as INR in India when an `_inr`
   override is absent; update the config to avoid ambiguity.

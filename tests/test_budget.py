@@ -590,7 +590,7 @@ class LateAndClosedPlans(unittest.TestCase):
 
     def test_no_order_on_a_closed_day_an_unverified_year_or_after_flat_by(self):
         for date, now, word in (("2026-12-19", "2026-12-19 10:15", "not a trading day"),
-                                ("2027-01-04", "2027-01-04 10:15", "not verified"),
+                                ("2028-01-03", "2028-01-03 10:15", "not verified"),
                                 ("2026-12-16", "2026-12-16 15:20", "flat-by 15:15")):
             code, _, err, wrote = self.cli(self.eternal(date=date), now)
             self.assertEqual(code, 1, now)

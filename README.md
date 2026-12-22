@@ -96,8 +96,11 @@ The bundled NSE and BSE trading and settlement calendars are verified for
 Muhurat sessions are reported separately and are never treated as normal
 weekday sessions. When an Indian exchange calendar is missing for a year, the
 clock and session checks fail closed instead of assuming weekdays are trading
-days. No 2027 dates are included because no official annual calendar was
-located during the source check; source links and verification dates are in
+days. NSE 2027 trading holidays are included from NSE circular
+NSE/CMTR/78111 (22 Dec 2026), supplied by the user; the 29 Oct 2027 Muhurat
+session has no published timings yet and is reported as a special session, not
+a normal day. BSE 2027 and the 2027 settlement holidays are not included yet,
+so a BSE profile still refuses 2027. Source links and verification dates are in
 [`market_calendar_data.py`](./market_calendar_data.py).
 
 The default India universe is the editable

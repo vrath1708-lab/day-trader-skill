@@ -44,11 +44,25 @@ class BundledData(unittest.TestCase):
                 self.assertTrue(all(k.startswith(year + "-") for k in keys),
                                 "%s holds a date from another year" % name)
 
-    def test_2027_is_not_claimed(self):
-        # No official 2027 list was available offline on 17 Dec 2026; the tools
-        # must keep refusing 2027 until one is added from the circulars.
+    def test_2027_nse_list_matches_the_circular(self):
+        # NSE/CMTR/78111 (22 Dec 2026), as supplied by the user on 23 Dec 2026
+        expected = {"2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14",
+                    "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29"}
+        nse = data.INDIA_CALENDARS["NSE"]
+        self.assertIn(2027, nse["calendar_years"])
+        self.assertEqual({d for d in nse["holidays"] if d.startswith("2027")}, expected)
+        import datetime
+        for day in expected:
+            self.assertLess(datetime.date.fromisoformat(day).weekday(), 5, day)
+        self.assertIn("78111", " ".join(nse["calendar_sources"]["2027"]["trading"]))
+
+    def test_bse_2027_stays_unclaimed_until_a_bse_source_is_added(self):
+        # Only an NSE circular was supplied; BSE keeps refusing 2027 (OVERNIGHT3/DECISIONS.md)
+        self.assertNotIn(2027, data.INDIA_CALENDARS["BSE"]["calendar_years"])
+
+    def test_2028_is_not_claimed(self):
         for cal in data.INDIA_CALENDARS.values():
-            self.assertNotIn(2027, cal["calendar_years"])
+            self.assertNotIn(2028, cal["calendar_years"])
 
 
 class Validator(unittest.TestCase):
@@ -67,15 +81,15 @@ class Validator(unittest.TestCase):
 
     def test_wrong_year_is_caught(self):
         c = self.cal()
-        c["holidays"]["2027-01-26"] = "Republic Day"
+        c["holidays"]["2028-01-26"] = "Republic Day"
         self.assertTrue(any("outside calendar_years" in p for p in data.validate_calendar(c)))
 
     def test_claimed_year_without_dates_or_sources_is_caught(self):
         c = self.cal()
-        c["calendar_years"] = (2026, 2027)
+        c["calendar_years"] = (2026, 2027, 2028)
         problems = data.validate_calendar(c)
-        self.assertTrue(any("none listed for 2027" in p for p in problems))
-        self.assertTrue(any("no trading-holiday source recorded for 2027" in p for p in problems))
+        self.assertTrue(any("none listed for 2028" in p for p in problems))
+        self.assertTrue(any("no trading-holiday source recorded for 2028" in p for p in problems))
 
     def test_bad_date_text_is_caught(self):
         c = self.cal()

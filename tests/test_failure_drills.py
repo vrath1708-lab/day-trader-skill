@@ -139,9 +139,9 @@ class Holiday(Drill):
         self.assertIn("market closed today (NSE holiday: Christmas)", lines[0])
 
     def test_an_unverified_year_stops_the_watch(self):
-        code, lines = self.watch(utc(datetime.date(2027, 1, 4), "10:00"))
+        code, lines = self.watch(utc(datetime.date(2028, 1, 3), "10:00"))
         self.assertEqual(code, 1)
-        self.assertIn("2027 is not verified", lines[0])
+        self.assertIn("2028 is not verified", lines[0])
 
 
 class HaltedStock(Drill):

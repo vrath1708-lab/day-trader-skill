@@ -53,7 +53,7 @@ class MarketProfiles(unittest.TestCase):
         for exchange in ("NSE", "BSE"):
             cfg = market_config.configure({"market": "IN", "exchange": exchange})
             self.assertEqual(cfg["exchange_name"], exchange)
-            self.assertEqual(set(cfg["holidays"]), expected_trading_days)
+            self.assertEqual({d for d in cfg["holidays"] if d.startswith("2026")}, expected_trading_days)
             self.assertEqual(set(cfg["settlement_holidays"]) - expected_trading_days,
                              expected_settlement_only_dates)
             self.assertFalse(market_config.trading_day(datetime.date(2026, 1, 15), cfg)[0])
@@ -73,20 +73,20 @@ class MarketProfiles(unittest.TestCase):
 
     def test_unknown_indian_calendar_year_fails_closed(self):
         cfg = market_config.configure({"market": "IN"})
-        day = datetime.date(2027, 1, 4)
+        day = datetime.date(2028, 1, 3)
         self.assertFalse(market_config.calendar_known(day, cfg))
         ok, reason = market_config.trading_day(day, cfg)
         self.assertFalse(ok)
         self.assertIn("refusing to assume a trading day", reason)
         self.assertIsNone(market_config.session(day, cfg))
         status = alerts.market_status(market_config.to_utc(
-            datetime.datetime(2027, 1, 4, 10, 0), cfg))
+            datetime.datetime(2028, 1, 3, 10, 0), cfg))
         self.assertFalse(status["open"])
         self.assertIn("refusing to assume a trading day", status["calendar_note"])
 
     def test_unknown_year_refusal_names_the_fix(self):
         cfg = market_config.configure({"market": "IN"})
-        note = market_config.calendar_note(datetime.date(2027, 1, 4), cfg)
+        note = market_config.calendar_note(datetime.date(2028, 1, 3), cfg)
         self.assertIn("not verified", note)
         self.assertIn("market_calendar_data.py", note)
         self.assertFalse(note.endswith("."), "tools append their own punctuation")
@@ -94,11 +94,13 @@ class MarketProfiles(unittest.TestCase):
     def test_calendar_expiry_warns_in_the_last_month_only(self):
         cfg = market_config.configure({"market": "IN"})
         self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 11, 20), cfg), "")
-        warn = market_config.calendar_expiry_note(datetime.date(2026, 12, 17), cfg)
+        # 2027 is verified (NSE/CMTR/78111), so December 2026 is quiet and December 2027 warns
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 12, 17), cfg), "")
+        warn = market_config.calendar_expiry_note(datetime.date(2027, 12, 17), cfg)
         self.assertTrue(warn.startswith("WARNING"))
-        self.assertIn("1 Jan 2027", warn)
+        self.assertIn("1 Jan 2028", warn)
         # an unknown current year is already refused by calendar_note; no second message
-        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2027, 12, 20), cfg), "")
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2028, 12, 20), cfg), "")
         # US falls back to weekdays rather than refusing, so it gets no expiry warning
         us = market_config.configure({"market": "US"})
         self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 12, 17), us), "")
@@ -110,11 +112,11 @@ class MarketProfiles(unittest.TestCase):
 
     def test_india_intraday_tools_refuse_an_unverified_year(self):
         cfg = market_config.configure({"market": "IN"})
-        status = alerts.market_status(market_config.to_utc(datetime.datetime(2027, 1, 4, 10, 0), cfg))
+        status = alerts.market_status(market_config.to_utc(datetime.datetime(2028, 1, 3, 10, 0), cfg))
         self.assertFalse(status["open"])
         self.assertIn("not verified", status["reason"])
-        dec = alerts.market_status(market_config.to_utc(datetime.datetime(2026, 12, 17, 10, 0), cfg))
-        self.assertTrue(dec["calendar_expiry"].startswith("WARNING"))
+        dec = alerts.market_status(market_config.to_utc(datetime.datetime(2027, 12, 17, 10, 0), cfg))
+        self.assertTrue(dec["calendar_expiry"].startswith("WARNING"), dec)
 
     def test_switching_an_existing_us_example_config_uses_india_defaults(self):
         market_config._NOTES_SHOWN.clear()
@@ -306,9 +308,9 @@ class StaleClose(unittest.TestCase):
         self.assertEqual(market_config.last_completed_session(now), datetime.date(2026, 12, 18))
 
     def test_unverified_calendar_year_never_guesses(self):
-        now = datetime.datetime(2027, 1, 5, 12, 0, tzinfo=datetime.timezone.utc)
+        now = datetime.datetime(2028, 1, 4, 12, 0, tzinfo=datetime.timezone.utc)
         self.assertIsNone(market_config.last_completed_session(now))
-        self.assertEqual(market_config.stale_close_note(datetime.date(2026, 12, 31), now), "")
+        self.assertEqual(market_config.stale_close_note(datetime.date(2027, 12, 31), now), "")
 
 
 class BundledPath(unittest.TestCase):
@@ -359,3 +361,38 @@ class Clock(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Calendar2027(unittest.TestCase):
+    """NSE 2027 holidays from NSE/CMTR/78111 and the 24/25 Dec 2026 sessions."""
+
+    def setUp(self):
+        self.cfg = market_config.configure({"market": "IN", "exchange": "NSE"})
+
+    def test_republic_day_blocked_and_the_next_day_open(self):
+        self.assertFalse(market_config.trading_day(datetime.date(2027, 1, 26), self.cfg)[0])
+        ok, note = market_config.trading_day(datetime.date(2027, 1, 27), self.cfg)
+        self.assertTrue(ok)
+        self.assertEqual(note, "")
+        self.assertIsNotNone(market_config.session(datetime.date(2027, 1, 27), self.cfg))
+
+    def test_2027_no_longer_warns_or_refuses(self):
+        self.assertEqual(market_config.calendar_note(datetime.date(2027, 3, 1), self.cfg), "")
+        self.assertEqual(market_config.calendar_expiry_note(datetime.date(2026, 12, 23), self.cfg), "")
+
+    def test_christmas_2026_closed_and_christmas_eve_normal(self):
+        ok, reason = market_config.trading_day(datetime.date(2026, 12, 25), self.cfg)
+        self.assertFalse(ok)
+        self.assertIn("Christmas", reason)
+        hours = market_config.session(datetime.date(2026, 12, 24), self.cfg)
+        self.assertEqual((hours[0].strftime("%H:%M"), hours[1].strftime("%H:%M")), ("09:15", "15:30"))
+        self.assertIsNone(market_config.early_close(datetime.date(2026, 12, 24), self.cfg))
+
+    def test_muhurat_day_is_special_not_normal(self):
+        day = datetime.date(2027, 10, 29)
+        ok, reason = market_config.trading_day(day, self.cfg)
+        self.assertFalse(ok)
+        self.assertIsNone(market_config.session(day, self.cfg))
+        self.assertIn("SPECIAL SESSION", reason)
+        self.assertIn("timings TBA", reason)
+        self.assertIn("not a normal trading day", reason)

@@ -602,7 +602,14 @@ def trading_day(day: datetime.date, config: Optional[MarketProfile] = None) -> T
         return False, calendar_note(day, cfg)
     name = cfg.get("holidays", {}).get(day.isoformat())
     if name:
-        return False, "%s holiday: %s" % (cfg.get("exchange_name", cfg["market"]), name)
+        reason = "%s holiday: %s" % (cfg.get("exchange_name", cfg["market"]), name)
+        special = cfg.get("special_sessions", {}).get(day.isoformat())
+        if special:
+            window = ("%s to %s" % (special["trading_open"], special["trading_close"])
+                      if special.get("trading_open") and special.get("trading_close") else "timings TBA")
+            reason += ("; SPECIAL SESSION: %s (%s) is not a normal trading day and is not modeled"
+                       % (special.get("name", "special session"), window))
+        return False, reason
     return True, calendar_note(day, cfg)
 
 

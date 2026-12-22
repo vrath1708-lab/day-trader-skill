@@ -287,8 +287,8 @@ uses the configured flatten time and selected complete-history cutoff. See
   6:00 AM. There is no automatic Yahoo fallback.
 - A local CSV provider is only a user-supplied source or explicitly enabled
   fallback. It does not fill missing bars or certify exchange timeliness.
-- NSE and BSE holidays are bundled and verified for 2026 only. For other years
-  the session checks refuse to run rather than assume a trading day; add
+- NSE holidays are bundled for 2026 and 2027 (NSE/CMTR/78111); BSE for 2026 only.
+  For other years the session checks refuse to run rather than assume a trading day; add
   later years from the official NSE/BSE holiday circulars.
 - Trade metrics describe the past fixed-rule sample only. Sharpe/Sortino
   are not annualized or adjusted for serial dependence. The trade bootstrap

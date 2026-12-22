@@ -442,7 +442,7 @@ class QaRegressions(unittest.TestCase):
                            "--or-low", "408.25", "--now", now, "--write"] + list(extra))
 
     def test_no_plan_on_a_closed_day_an_unverified_year_or_after_flat_by(self):
-        for now, word in (("2027-01-04 10:15", "not verified"), ("2026-12-19 10:15", "not a trading day"),
+        for now, word in (("2028-01-03 10:15", "not verified"), ("2026-12-19 10:15", "not a trading day"),
                           ("2026-12-16 15:20", "at or after the flat-by 15:15")):
             code, text, err = self.plan(now)
             self.assertEqual(code, 1, now)

@@ -46,6 +46,35 @@ _SETTLEMENT_HOLIDAYS_2026 = {
     "2026-12-25": "Christmas",
 }
 
+# 2027 NSE trading holidays, from NSE circular NSE/CMTR/78111 (22 Dec 2026), as
+# supplied by the user on 23 Dec 2026. Every date the user supplied falls on a
+# weekday; the circular's weekend holidays (which need no entry) were not
+# supplied, so none are listed here. 2027 settlement (clearing) holidays are
+# NOT included: no clearing circular has been supplied yet.
+_TRADING_HOLIDAYS_2027 = {
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-Ul-Fitr",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-10-29": "Diwali Laxmi Pujan",
+}
+
+_NSE_SPECIAL_SESSIONS_2027 = {
+    "2027-10-29": {
+        "name": "Diwali Muhurat Trading",
+        "trading_open": None,
+        "trading_close": None,
+        "source": "NSE circular NSE/CMTR/78111 (22 Dec 2026)",
+        "note": ("Special session, timings to be announced by NSE: not a normal trading day, and the "
+                 "tools do not model it. Add the timings here once NSE publishes them."),
+    },
+}
+
 _NSE_SPECIAL_SESSIONS_2026 = {
     "2026-11-08": {
         "name": "Diwali Muhurat Trading",
@@ -70,11 +99,11 @@ INDIA_CALENDARS = {
     "NSE": {
         "exchange": "NSE",
         "exchange_name": "NSE",
-        "calendar_years": (2026,),
+        "calendar_years": (2026, 2027),
         "holiday_calendar_available": True,
-        "holidays": dict(_TRADING_HOLIDAYS_2026),
+        "holidays": dict(_TRADING_HOLIDAYS_2026, **_TRADING_HOLIDAYS_2027),
         "settlement_holidays": dict(_SETTLEMENT_HOLIDAYS_2026),
-        "special_sessions": _NSE_SPECIAL_SESSIONS_2026,
+        "special_sessions": dict(_NSE_SPECIAL_SESSIONS_2026, **_NSE_SPECIAL_SESSIONS_2027),
         "calendar_sources": {
             "2026": {
                 "verified_on": "2026-12-15",
@@ -90,6 +119,13 @@ INDIA_CALENDARS = {
                 "special_sessions": [
                     "https://nsearchives.nseindia.com/content/circulars/CMTR76941.pdf",
                 ],
+            },
+            "2027": {
+                "verified_on": "2026-12-23",
+                "verified_by": "user-supplied list citing the circular; not fetched by the tool",
+                "trading": ["NSE circular NSE/CMTR/78111 (22 Dec 2026)"],
+                "settlement": [],
+                "special_sessions": ["NSE circular NSE/CMTR/78111 (22 Dec 2026)"],
             },
         },
     },
