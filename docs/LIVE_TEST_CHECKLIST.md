@@ -45,9 +45,9 @@ skill folder (for example `"E:/trader skill/day-trader-skill"`).
 ## After 09:30: one paper trade, end to end
 
 1. **Opening-range scan:** `python3 PATH/trader-scanner/scan.py orb`.
-   - Rows marked **COST-DOMINATED – skip** have stops so tight that costs eat
+   - Rows marked `COST-DOMINATED: skip` have stops so tight that costs eat
      the risk; skip them.
-   - Prefer a row under "tradeable at Rs 50k". If there is none, that is
+   - Prefer a row under `TRADEABLE at INR 50,000`. If there is none, that is
      today's answer: no trade.
 2. **Pick one symbol yourself.** The tool never picks for you.
 3. **Entry:** `python3 PATH/trader-entry/entry.py check SYMBOL --write`. Act

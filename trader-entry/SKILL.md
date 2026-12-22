@@ -170,6 +170,14 @@ with an error. `data_fallback` (off by default) refetches the session from the n
 PROVIDERS`; a series is never spliced from two providers. See the README's
 "Switching providers and fallback".
 
+## Live-session warnings
+
+- `FEED STALE`: during the session, the newest closed bar is 2 or more bars behind the clock (one bar of lag is
+  normal). The feed may have dropped. Nothing in the reply is current, and no gap is filled. Check the data
+  before acting.
+- `ENTRY WINDOW CLOSED`: a trigger that stands after `no_entries_after` (from one minute past it) or after the
+  close cannot be acted on today. The reply then leaves out the "Next: /trader-exit" step.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

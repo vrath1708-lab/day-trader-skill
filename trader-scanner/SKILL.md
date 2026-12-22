@@ -340,6 +340,16 @@ with an error. The fetch line names the provider in use. `data_fallback` (off by
 PROVIDERS`; a series is never spliced from two providers. See the README's
 "Switching providers and fallback".
 
+## Tradeable versus cost-dominated (India)
+
+The opening-range output lists kept hits under `TRADEABLE at <budget>`. Each
+row shows its stop width and the minimum stop width, `(min X%)`, at which
+estimated costs fall under `max_cost_share` (10%) of the risk. Hits at or over
+it are listed under `Left out for costs`, as `COST-DOMINATED: skip` with the
+same numbers. Each check in the watchlist JSON carries `stop_pct` and
+`min_stop_pct`. On the tested days every 5-minute breakout was cost-dominated
+at Rs 50,000, which is why `morning` points to swing research by default.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

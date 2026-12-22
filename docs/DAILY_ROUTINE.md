@@ -8,47 +8,72 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
 
 ## Before the open (08:30 to 09:10)
 
-1. **Morning check.** `python3 scripts/daily.py morning`. It checks the holiday calendar, fetches one daily
-   chart from your data provider (FAIL `STALE:` if the last session's close is missing), the watchlist's data
-   date, open paper positions (a day trade should be flat) and the last session's journal. Exit code 1 means a
-   FAIL above: fix it before going on. If the calendar is not verified for this year, stop: add the official
-   holiday list (`docs/holidays_TEMPLATE.py` walks you through it).
-2. **Daily scan.** `python3 trader-scanner/scan.py daily`. If it prints `STALE:`, Yahoo has not delivered
+1. **Morning check.** `python3 scripts/daily.py morning --dry-run`. It ends in **GO** (a supervised paper
+   session can start) or **NO-GO** (exit code 1; fix every FAIL first). It checks:
+   - **The holiday calendar.** NSE is verified for 2026 and 2027; an unverified year stops everything. The
+     29 Oct 2027 Muhurat session is reported as special, not as a normal day. On the session before a closure
+     of 3 or more days, such as Thu 24 Dec, it warns **REDUCED-LIQUIDITY DAY**, and trader-budget halves every
+     size; `"reduced_liquidity_day": false` turns that off.
+   - **Data freshness.** One daily chart from your provider; FAIL `STALE:` if the last session's close is
+     missing. It also checks the watchlist's data date.
+   - **The research path.** Swing is the default at Rs 50,000 (`"default_path": "swing"`), and it lists the
+     latest `trader/swing-watchlist.json`: date, a BENCHMARK BEHIND warning, top scores.
+   - **The Angel One token's expiry.** Read locally, never printed. Tokens die at midnight IST, so refresh
+     before 09:15. It is a FAIL only when Angel One is the active provider.
+   - **Open paper positions.** A day trade should be flat.
+   - **The last session's journal.**
+   - **The dry run** (`--dry-run`). It replays 15 Dec 2026 scan to journal from cached data, offline, PASS /
+     FAIL / SKIP per stage.
+
+   If the calendar is not verified for this year, stop: add the official holiday list
+   (`docs/holidays_TEMPLATE.py` walks you through it). For your first live day, follow
+   [LIVE_TEST_CHECKLIST.md](LIVE_TEST_CHECKLIST.md).
+2. **Swing research (the default path at Rs 50,000).** `python3 trader-swing/swing.py --timeframe daily`
+   (or `weekly`, `4h`, `1h`). It ranks charts on trend, RSI and relative strength against the NIFTY 50. It is
+   research only: there is no order path. Wider swing stops leave costs a small share of the risk, which
+   5-minute stops do not.
+3. **Daily scan.** `python3 trader-scanner/scan.py daily`. If it prints `STALE:`, Yahoo has not delivered
    yesterday's close yet: rerun later rather than trading on old data.
-3. **News on the hits.** `python3 trader-news/news.py --all`. Note any results, board meeting or legal item: a
+4. **News on the hits.** `python3 trader-news/news.py --all`. Note any results, board meeting or legal item: a
    trade held through one can gap past any stop.
 
 ## After the opening range (from about 09:35)
 
-4. **Opening-range scan.** `python3 trader-scanner/scan.py orb`. Hits whose costs are 10% or more of the risk are
-   listed separately as `COST-DOMINATED: skip`, with the stop width against the cost floor. Read the cost share
-   on the kept ones.
-5. **Pick one chart yourself.** The tools never pick for you.
-6. **Entry, exit plan, replay.**
-   - `python3 trader-entry/entry.py check SYMBOL` until it says triggered (or expired).
+5. **Opening-range scan** (only with `"default_path": "intraday"`, or if a stop wide enough exists).
+   `python3 trader-scanner/scan.py orb`. Kept hits are listed under **TRADEABLE at <your budget>**, each with
+   its stop width and the minimum stop width (min X%) at which costs stop dominating. Hits whose costs are 10%
+   or more of the risk are listed separately as `COST-DOMINATED: skip`. On both test days every breakout was
+   cost-dominated.
+6. **Pick one chart yourself.** The tools never pick for you.
+7. **Entry, exit plan, replay.**
+   - `python3 trader-entry/entry.py check SYMBOL` until it says triggered (or expired). `FEED STALE` means bars
+     stopped arriving: nothing it says is current. `ENTRY WINDOW CLOSED` (after `no_entries_after`, 15:00 by
+     default, or after the close) means no trade today.
    - `python3 trader-exit/exit.py plan --write`. Read any LATE warning: a late entry can leave the stop inside noise, or the price back below the breakout level (the breakout has not held; sizing refuses it).
    - `python3 trader-timemachine/timemachine.py run`. Read the evidence verdict and the after-costs line. Pass
      `--variants-tried N` honestly if you have tried other stops, targets or symbols.
-7. **Size and check.**
+8. **Size and check.**
    - `python3 trader-budget/size.py` sizes it to your max loss. A `COST-DOMINATED: skip` line means costs are
      10% or more of the risk at this stop: skip it, or widen the stop and take fewer shares.
    - `python3 trader-risk/check.py` must PASS. A BLOCK is final for that order.
-8. **Ticket.** `python3 trader-broker/ticket.py show`. For India this only prints a manual ticket; nothing is sent.
+9. **Ticket.** `python3 trader-broker/ticket.py show`. For India this only prints a manual ticket; nothing is sent.
 
 ## While the trade is open
 
-9. **Paper log.** `python3 trader-paper/paper.py open --symbol SYMBOL --qty N --entry E --stop S --target T
+10. **Paper log.** `python3 trader-paper/paper.py open --symbol SYMBOL --qty N --entry E --stop S --target T
    --from-plan trader/plan.json` (the `--from-plan` part records the setup for the journal). Feed bars with
    `paper.py bar ...` or replay a saved file with `paper.py bars --file bars.csv --flat-by 15:15`.
-10. **Alerts.** `python3 trader-alerts/alerts.py add --from-plan` rings on the stop, the target and the flat-by time.
+11. **Alerts.** `python3 trader-alerts/alerts.py add --from-plan` rings on the stop, the target and the flat-by
+    time; run `alerts.py check` every few minutes. Alerts only display. A `STALE QUOTE` line means the feed is
+    20+ minutes old, so "Nothing hit" is not reassurance.
 
 ## After the close
 
-11. **Evening wrap-up.** `python3 scripts/daily.py evening` (after 15:30). It lists today's paper trades, FAILs
+12. **Evening wrap-up.** `python3 scripts/daily.py evening` (after 15:30). It lists today's paper trades, FAILs
     on any paper position still open (close it yourself with `paper.py close` at the price you would have got),
     and writes a dated journal snapshot to `trader/journal/` (never overwriting one). Run later that night, before
     the next open, or on a weekend or holiday, it wraps up the last session that closed and says which one.
-12. **Journal.** `python3 trader-journal/journal.py --days 7`. Look at "Setups compared" and "By time of day":
+13. **Journal.** `python3 trader-journal/journal.py --days 7`. Look at "Setups compared" and "By time of day":
     every group carries a confidence label (under 30 trades = noise, 30 to 99 weak, 100+ usable), and even a
     usable positive number needs checking against random entries (the Time Machine's benchmarks).
 

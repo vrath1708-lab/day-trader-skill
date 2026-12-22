@@ -226,6 +226,16 @@ Use bare NSE symbols in plans; Yahoo quotes add `.NS`. See
   For other years the session checks refuse to run rather than assume a trading day; add
   later years from the official NSE/BSE holiday circulars.
 
+## Reduced-liquidity day
+
+On the last session before a closure of 3 or more days (for example Thu 24 Dec
+2026, before Christmas and the weekend), the size is cut to 50%, rounded down.
+It shows as a `thin day` row in the limits table, with the reason printed. If
+the cut leaves 0 shares, the trade is refused. A normal weekend is not flagged.
+`"reduced_liquidity_day": false` turns it off, and
+`"reduced_liquidity_min_closed_days"` (3) and `"reduced_liquidity_size_factor"`
+(0.5) tune it. It never raises a size or changes a limit.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

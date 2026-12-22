@@ -176,6 +176,12 @@ flat-by alerts use the configured session. See
   years fail closed.
 - Stooq is a US-symbol fallback and is not configured for NSE symbols.
 
+## Stale quotes
+
+During the session, a quote more than 20 minutes older than the check time adds a
+`STALE QUOTE` line. The quote is still used, because it was a real price, and
+it is never replaced. But "Nothing hit" on a stale quote is not reassurance.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.
