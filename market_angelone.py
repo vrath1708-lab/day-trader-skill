@@ -60,6 +60,10 @@ class NotConfigured(market_data.ProviderError):
     """Credentials are missing: a plain message, never a crash or a silent switch."""
 
 
+class TokenExpired(market_data.ProviderError):
+    """The saved session token's own expiry claim has passed; no request was sent."""
+
+
 class RateLimiter:
     """At most `per_second` calls a second, by sleeping before a call that comes too soon."""
 
@@ -401,6 +405,11 @@ class AngelOneProvider:
 
     def fetch(self, symbol):
         key, jwt = credentials(self._environ)
+        status = token_status(self._environ)
+        if status["state"] == "expired":
+            raise TokenExpired("Angel One session token %s. Nothing was fetched; the provider was not switched "
+                               "(choose another with --provider, or set a fallback list on purpose)"
+                               % status["text"])
         if self._instruments is None:
             records, note = load_instruments(self.config.get("angelone_instruments_file"))
             if note:

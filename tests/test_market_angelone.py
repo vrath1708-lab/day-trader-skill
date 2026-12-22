@@ -123,6 +123,50 @@ class Credentials(Base):
         self.assertNotIn("test-key-123", str(ctx.exception))
 
 
+def _jwt(exp):
+    import base64
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return "%s.%s.c2ln" % (enc({"alg": "HS512"}), enc({"exp": exp}))
+
+
+class TokenExpiry(Base):
+    def test_expired_token_stops_before_any_request_and_names_the_fix(self):
+        env = {ao.API_KEY_ENV: "test-key-123", ao.JWT_ENV: _jwt(1000)}
+        net = FakeNet([])
+        with self.assertRaises(ao.TokenExpired) as ctx:
+            self.provider(net, environ=env).fetch("INFY")
+        msg = str(ctx.exception)
+        self.assertEqual(net.requests, [])
+        self.assertIn("EXPIRED", msg)
+        self.assertIn("refresh it before 09:15", msg)
+        self.assertIn("the provider was not switched", msg)
+        self.assertNotIn(env[ao.JWT_ENV], msg)
+        self.assertNotIn("test-key-123", msg)
+
+    def test_token_status_states(self):
+        now = datetime.datetime(2026, 12, 24, 3, 0, tzinfo=datetime.timezone.utc)
+        exp = int(datetime.datetime(2026, 12, 24, 18, 30, tzinfo=datetime.timezone.utc).timestamp())
+        ok = ao.token_status({ao.API_KEY_ENV: "k", ao.JWT_ENV: "Bearer " + _jwt(exp)}, now)
+        self.assertEqual(ok["state"], "valid")
+        self.assertEqual(ao.token_status({}, now)["state"], "not_configured")
+        self.assertEqual(ao.token_status({ao.API_KEY_ENV: "k", ao.JWT_ENV: "x.!!.y"}, now)["state"], "unknown")
+        close = datetime.datetime(2026, 12, 24, 10, 0, tzinfo=datetime.timezone.utc)
+        soon = int(datetime.datetime(2026, 12, 24, 6, 0, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual(ao.token_status({ao.API_KEY_ENV: "k", ao.JWT_ENV: _jwt(soon)}, now, close)["state"],
+                         "expires_today")
+
+    def test_expired_token_with_a_fallback_on_purpose_is_logged_not_silent(self):
+        os.environ.update({ao.API_KEY_ENV: "k", ao.JWT_ENV: _jwt(1000)})
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in (ao.API_KEY_ENV, ao.JWT_ENV)])
+        cfg = market_config.configure({"market": "IN", "data_provider": "angelone", "data_fallback": ["yahoo"]})
+        market_data.start_run(None)
+        lines = []
+        result = market_data.fetch_text("INFY", "5m", 1, lambda: '{"chart": {}}', cfg, warn=lines.append)
+        self.assertEqual(result.provider, "yahoo")
+        self.assertIn("FALLBACK: INFY data came from yahoo because angelone: Angel One session token EXPIRED",
+                      lines[0])
+
+
 class Symbols(Base):
     def test_nse_equity_token(self):
         self.assertEqual(ao.resolve_token("INFY", INSTRUMENTS, self.cfg), ("1594", "INFY-EQ"))
