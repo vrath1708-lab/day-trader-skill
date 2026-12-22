@@ -481,6 +481,20 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                    "how": "%s = %s / %s" % (cash_note, money(available), _price(ref))})
 
     qty = max(0, min(l["shares"] for l in limits))
+    thin_day = plan.get("date") or today
+    thin = None
+    if thin_day:
+        try:
+            thin = market_config.reduced_liquidity_day(datetime.date.fromisoformat(str(thin_day)[:10]), profile)
+        except market_config.MarketConfigError as e:
+            raise SizeError(str(e))
+        except ValueError:
+            thin = None
+    if thin and qty > 0:
+        factor = market_config.reduced_liquidity_settings(profile)[2]
+        limits.append({"name": "thin day", "usd": None, "per": ref, "shares": int(qty * factor),
+                       "how": "reduced-liquidity day: %d%% of %s" % (round(factor * 100), _shares(qty))})
+        qty = int(qty * factor)
     bound = [l["name"] for l in limits if l["shares"] == qty]
     for l in limits:
         l["binds"] = l["name"] == bound[0]
@@ -495,7 +509,10 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     loss = net_loss if cost_model else gross_loss
     refusal = None
     if qty == 0:
-        if bound[0] == "max loss" and cost_model:
+        if bound[0] == "thin day":
+            refusal = ("today is a reduced-liquidity day and halving the size leaves 0 shares. Skip this trade, "
+                       "or turn the rule off with \"reduced_liquidity_day\": false if you accept the thin market.")
+        elif bound[0] == "max loss" and cost_model:
             one_cost = market_costs.round_trip(ref, adverse_exit, 1, cost_model)["total"]
             refusal = ("one share risks %s (entry %s minus stop %s) plus about %s of estimated round-trip "
                        "costs = %s, more than your %s max loss per trade. Skip this trade, or plan a closer "
@@ -534,6 +551,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         "order_type": "limit" if limit is not None else "market", "refusal": refusal,
         "atr": atr,
         "gross_stop_loss": gross_stop_loss,
+        "reduced_liquidity": thin,
     }
     if cost_model:
         result.update(gross_max_loss=gross_loss, estimated_cost_at_stop=estimated_cost,
@@ -562,7 +580,8 @@ def bracket_order(s):
     bound_label = {"max loss": "%s max loss per trade" % money(
         s.get("max_loss_limit", s["max_loss_per_trade_usd"]) or 0),
         "position cap": "position cap", "max order": "max order",
-        "cash": "cash after the buffer"}[s["bound_by"]]
+        "cash": "cash after the buffer",
+        "thin day": "reduced-liquidity-day size cut"}[s["bound_by"]]
     gap = s.get("gap_buffer_per_share", 0) > 0
     where = "estimated max adverse loss" if gap else "at the stop"
     gross = s.get("gross_max_loss", s["max_loss"])  # qty x risk a share (risk includes any gap buffer)
@@ -613,6 +632,8 @@ def plan_report(s, order, notes=()):
                                              (": " + s["target_label"]) if s["target_label"] else ""))
     for n in notes:
         lines.append(n)
+    if s.get("reduced_liquidity"):
+        lines.append(s["reduced_liquidity"] + ".")
     src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
            "late": "the plan's late-check last close, above its entry",
            "limit": "your limit price"}[s["entry_from"]]

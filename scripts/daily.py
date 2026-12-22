@@ -91,6 +91,13 @@ def calendar_check(chk, today, cfg):
                                                       bounds[1].strftime("%H:%M"), cfg["timezone_label"]))
     else:
         chk.ok("%s: market closed (%s)" % (today.isoformat(), reason))
+    try:
+        thin = market_config.reduced_liquidity_day(today, cfg)
+    except market_config.MarketConfigError as exc:
+        chk.fail("reduced-liquidity setting: %s" % exc)
+        thin = None
+    if thin:
+        chk.warn(thin)
     expiry = market_config.calendar_expiry_note(today, cfg)
     if expiry:
         chk.warn(expiry[len("WARNING: "):] if expiry.startswith("WARNING: ") else expiry)

@@ -131,6 +131,13 @@ class Daily(unittest.TestCase):
         self.assertIn("WARN  the verified NSE holiday calendar ends on 31 Dec 2027", out)
         self.assertNotIn("WARNING: the verified", out)
 
+    def test_christmas_eve_warns_reduced_liquidity(self):
+        code, out, _ = self.morning("2026-12-24 08:30", None, "--offline")
+        self.assertEqual(code, 0)
+        self.assertIn("WARN  REDUCED-LIQUIDITY DAY: the last session before a 3-day closure", out)
+        _, out, _ = self.morning("2026-12-23 08:30", None, "--offline")
+        self.assertNotIn("REDUCED-LIQUIDITY", out)
+
     def test_holiday_is_reported_not_failed(self):
         code, out, _ = self.morning("2026-12-25 08:30", None, "--offline")
         self.assertEqual(code, 0)

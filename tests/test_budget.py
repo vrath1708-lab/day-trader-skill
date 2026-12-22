@@ -1,3 +1,4 @@
+import datetime
 import io
 import json
 import os
@@ -615,3 +616,63 @@ class LateAndClosedPlans(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+market_config = size.market_config
+
+
+class ReducedLiquidityDay(unittest.TestCase):
+    """Thu 24 Dec 2026 is the last session before Fri 25 (Christmas), Sat 26 and Sun 27."""
+
+    def setUp(self):
+        self.saved = size.market_config.current()
+        self.addCleanup(size.market_config.configure, self.saved)
+
+    def india(self, **over):
+        c = cfg(market="IN", budget=50000, cash_buffer_pct=0, max_position_pct=100, max_order_inr=50000,
+                min_order_inr=1, max_loss_per_trade_inr=500, min_reward_risk=0)
+        c.update(over)
+        return c
+
+    def test_christmas_eve_is_flagged_and_ordinary_days_are_not(self):
+        prof = market_config.configure({"market": "IN"})
+        note = market_config.reduced_liquidity_day(datetime.date(2026, 12, 24), prof)
+        self.assertIn("REDUCED-LIQUIDITY DAY", note)
+        self.assertIn("3-day closure", note)
+        self.assertIn("next session Mon 28 Dec", note)
+        for plain in (datetime.date(2026, 12, 23), datetime.date(2026, 12, 18),   # a Wednesday, a plain Friday
+                      datetime.date(2026, 12, 28)):
+            self.assertIsNone(market_config.reduced_liquidity_day(plain, prof), plain)
+        self.assertIsNone(market_config.reduced_liquidity_day(datetime.date(2026, 12, 25), prof))  # closed
+        off = market_config.configure({"market": "IN", "reduced_liquidity_day": False})
+        self.assertIsNone(market_config.reduced_liquidity_day(datetime.date(2026, 12, 24), off))
+
+    def test_bad_settings_fail_loudly(self):
+        for bad in ({"reduced_liquidity_day": "yes"}, {"reduced_liquidity_size_factor": 0},
+                    {"reduced_liquidity_size_factor": 1.5}, {"reduced_liquidity_min_closed_days": 0}):
+            prof = market_config.configure(dict(bad, market="IN"))
+            with self.assertRaises(market_config.MarketConfigError):
+                market_config.reduced_liquidity_day(datetime.date(2026, 12, 24), prof)
+
+    def test_size_is_halved_on_christmas_eve_with_the_reason(self):
+        p = plan(symbol="TITAN", entry=4787.20, stop=4700.00, target=4960.0, date="2026-12-24")
+        s = size.size_trade(p, self.india(), today="2026-12-24")
+        normal = size.size_trade(dict(p, date="2026-12-23"), self.india(), today="2026-12-23")
+        self.assertEqual(s["qty"], normal["qty"] // 2)
+        self.assertEqual(s["bound_by"], "thin day")
+        self.assertIn("REDUCED-LIQUIDITY DAY", s["reduced_liquidity"])
+        self.assertLess(s["max_loss"], normal["max_loss"])
+        text = size.plan_report(s, size.bracket_order(s))
+        self.assertIn("REDUCED-LIQUIDITY DAY", text)
+        self.assertIn("thin day", text)
+        self.assertIn("reduced-liquidity-day size cut", size.bracket_order(s)["why"])
+        off = size.size_trade(p, self.india(reduced_liquidity_day=False), today="2026-12-24")
+        self.assertEqual(off["qty"], normal["qty"])
+        self.assertIsNone(off["reduced_liquidity"])
+
+    def test_one_share_halved_to_zero_is_a_plain_refusal(self):
+        p = plan(symbol="TITAN", entry=4787.20, stop=4700.00, target=4960.0, date="2026-12-24")
+        s = size.size_trade(p, self.india(max_position_pct=12), today="2026-12-24")   # 1 share fits normally
+        self.assertEqual(s["qty"], 0)
+        self.assertIn("reduced-liquidity day", s["refusal"])
+        self.assertIsNone(size.bracket_order(s))

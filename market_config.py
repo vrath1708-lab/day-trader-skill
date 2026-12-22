@@ -613,6 +613,58 @@ def trading_day(day: datetime.date, config: Optional[MarketProfile] = None) -> T
     return True, calendar_note(day, cfg)
 
 
+REDUCED_LIQUIDITY_MIN_CLOSED_DAYS = 3
+REDUCED_LIQUIDITY_SIZE_FACTOR = 0.5
+
+
+def reduced_liquidity_settings(config: Optional[MarketProfile] = None) -> Tuple[bool, int, float]:
+    """(on, min closed days, size factor) from the config; on by default, easy to turn off.
+
+    "reduced_liquidity_day": false turns it off; "reduced_liquidity_min_closed_days" (3) and
+    "reduced_liquidity_size_factor" (0.5) tune it. A bad value raises MarketConfigError."""
+    cfg = config or _ACTIVE
+    on = cfg.get("reduced_liquidity_day", True)
+    if not isinstance(on, bool):
+        raise MarketConfigError("reduced_liquidity_day must be true or false")
+    try:
+        days = int(cfg.get("reduced_liquidity_min_closed_days", REDUCED_LIQUIDITY_MIN_CLOSED_DAYS))
+        factor = float(cfg.get("reduced_liquidity_size_factor", REDUCED_LIQUIDITY_SIZE_FACTOR))
+    except (TypeError, ValueError):
+        raise MarketConfigError("reduced_liquidity_min_closed_days must be a whole number and "
+                                "reduced_liquidity_size_factor a number")
+    if days < 1 or not 0 < factor <= 1:
+        raise MarketConfigError("reduced_liquidity_min_closed_days must be at least 1 and "
+                                "reduced_liquidity_size_factor between 0 (exclusive) and 1")
+    return on, days, factor
+
+
+def reduced_liquidity_day(day: datetime.date, config: Optional[MarketProfile] = None) -> Optional[str]:
+    """A plain reason when `day` is the last session before a closure of N or more days, else None.
+
+    A normal weekend is 2 closed days, so the default of 3 flags only longer closures (for example
+    Thu 24 Dec 2026, before Christmas and the weekend). When the calendar cannot see the next
+    session (an unverified year), it says so rather than guessing."""
+    cfg = config or _ACTIVE
+    on, min_closed, factor = reduced_liquidity_settings(cfg)
+    if not on or not trading_day(day, cfg)[0]:
+        return None
+    for ahead in range(1, 16):
+        nxt = day + datetime.timedelta(days=ahead)
+        if nxt.weekday() < 5 and cfg["market"] == "IN" and not calendar_known(nxt, cfg):
+            return None
+        if trading_day(nxt, cfg)[0]:
+            closed = ahead - 1
+            if closed < min_closed:
+                return None
+            return ("REDUCED-LIQUIDITY DAY: the last session before a %d-day closure (closed %s to %s; next "
+                    "session %s). Volume is usually thin and the next open can gap, so the default position "
+                    "size is cut to %d%%. Turn off with \"reduced_liquidity_day\": false in trader/config.json"
+                    % (closed, (day + datetime.timedelta(days=1)).strftime("%a %d %b"),
+                       (nxt - datetime.timedelta(days=1)).strftime("%a %d %b"), nxt.strftime("%a %d %b"),
+                       round(factor * 100)))
+    return None
+
+
 def check_provider(name, market, field="data_provider"):
     """A known provider available for the market, or a loud MarketConfigError (never a silent default)."""
     if name not in DATA_PROVIDERS:
