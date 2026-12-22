@@ -18,3 +18,8 @@
 - **04:05 Task 6 done (about 20 min).**
   - Done: the opening-range scanner prints TRADEABLE at your budget, and a minimum stop width on every row. `morning` gets a "Research path" section that makes swing the default (`default_path`) and lists the latest swing research.
   - Unchanged: your risk limits.
+- **04:35 Task 7 done (about 30 min).**
+  - Found and fixed: if the feed dropped mid-session, the entry timer read the last bar it had as current, with no warning. It now prints FEED STALE when 2 or more bars are missing; 1 bar of lag is normal.
+  - Found and fixed: alerts said "Nothing hit" on a 40-minute-old quote. They now print STALE QUOTE when a quote is over 20 minutes old during the session. The quote is still used and never replaced.
+  - Drills added: feed dropout, stale quote, and timeouts on both Angel One and Yahoo (each a plain provider error, never a hang).
+  - Soak test added: replays the whole 09:10 to 15:35 session minute by minute (386 checks). No crash, memory grows under 2 MB, it finishes in a couple of seconds, and the flat-by alert rings exactly once.

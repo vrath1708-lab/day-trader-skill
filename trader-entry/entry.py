@@ -438,6 +438,16 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
                               "price": None if replay else r2(b["c"])}
     res["_bars"] = bars
     res["bars_closed"] = len(bars)
+    if bars and open_dt <= local < close_dt:
+        # A feed that stops mid-session leaves the newest bar behind the clock. One bar of lag is
+        # normal (Yahoo settles); two or more missing is a dropout, said out loud and never filled.
+        clock_end = open_dt + datetime.timedelta(seconds=int((local - open_dt).total_seconds()) // step * step)
+        missing = int((clock_end - bars[-1]["end"]).total_seconds()) // step
+        if missing >= 2:
+            res["feed_stale"] = ("FEED STALE: the newest closed bar ended %s, but bars through %s should exist "
+                                 "(%d missing). The feed may have dropped: nothing below is current and no gap "
+                                 "is filled; check the data before acting"
+                                 % (hm(bars[-1]["end"]), hm(clock_end), missing))
 
     if local < open_dt:
         res.update(phase="pre-open", reason="the %s opens at %s%s" % (
@@ -604,6 +614,8 @@ def describe(res):
     if res.get("data_time") and res["data_time"] <= res["now"] and res["data_time"][:10] == res["date"]:
         head += ", data to %s" % res["data_time"][11:]
     out = [head]
+    if res.get("feed_stale"):
+        out.append(res["feed_stale"] + ".")
     orr = res.get("opening_range")
     if orr:
         start = datetime.datetime.strptime(res["opens"], "%H:%M")

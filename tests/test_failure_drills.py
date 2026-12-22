@@ -234,3 +234,116 @@ class ProviderOutage(Drill):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FeedDropout(Drill):
+    """The feed stops sending bars mid-session: the entry timer says so instead of reading old bars as now."""
+
+    def test_an_hour_without_bars_is_feed_stale(self):
+        res = evaluate(chart(session_rows(until="11:00")), "12:00")
+        self.assertIn("FEED STALE: the newest closed bar ended 11:00, but bars through 12:00 should exist "
+                      "(12 missing)", res["feed_stale"])
+        self.assertIn("FEED STALE", "\n".join(entry.describe(res)) if isinstance(entry.describe(res), list)
+                      else entry.describe(res))
+
+    def test_a_standing_trigger_on_a_dropped_feed_is_still_flagged(self):
+        res = evaluate(chart(session_rows(until="11:00", breakout_at="10:00")), "12:00")
+        self.assertEqual(res["status"], "triggered")
+        self.assertIn("FEED STALE", res["feed_stale"])
+
+    def test_one_bar_of_normal_lag_is_not_stale(self):
+        res = evaluate(chart(session_rows(until="12:00")), "12:01")   # the 11:55 bar closed 12:00: current
+        self.assertNotIn("feed_stale", res)
+        res = evaluate(chart(session_rows(until="11:55")), "12:01")   # newest ends 11:55: one bar behind
+        self.assertNotIn("feed_stale", res)
+        res = evaluate(chart(session_rows(until="11:50")), "12:01")   # newest ends 11:50: two behind
+        self.assertIn("(2 missing)", res["feed_stale"])
+
+    def test_after_the_close_old_bars_are_not_called_stale(self):
+        res = evaluate(chart(session_rows(until="15:30")), "16:00")
+        self.assertNotIn("feed_stale", res)
+
+
+class StaleQuote(Drill):
+    def test_an_old_quote_during_the_session_is_said_out_loud(self):
+        alerts = load("trader-alerts", "alerts")
+        now = utc(DAY, "11:00")
+        status = alerts.market_status(now)
+        quotes = {"INFY": {"price": 1500.0, "time": (utc(DAY, "10:20")).strftime("%Y-%m-%dT%H:%M:%SZ")},
+                  "TCS": {"price": 3200.0, "time": (utc(DAY, "10:50")).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+        lines = alerts.stale_quote_warnings(quotes, now, status)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("STALE QUOTE: INFY's quote is from 2026-12-16 10:20 IST, 40 minutes before this check", lines[0])
+        closed = alerts.market_status(utc(DAY, "16:30"))
+        self.assertEqual(alerts.stale_quote_warnings(quotes, utc(DAY, "16:30"), closed), [])
+
+
+class ProviderTimeout(Drill):
+    def test_angel_one_timeout_is_a_provider_error_not_a_hang(self):
+        import test_market_angelone as tma
+        cfg = market_config.configure({"market": "IN"})
+
+        def opener(request, timeout=30):
+            raise TimeoutError("timed out")
+        with tempfile.TemporaryDirectory() as cache:
+            prov = tma.ao.AngelOneProvider("5m", 1, cfg, environ=tma.ENV, opener=opener, now_utc=tma.NOW,
+                                           sleep=lambda s: None, clock=lambda: 0.0, instruments=tma.INSTRUMENTS,
+                                           cache_dir=cache)
+            with self.assertRaises(market_data.ProviderError) as ctx:
+                prov.fetch("INFY")
+        self.assertIn("could not reach Angel One: timed out", str(ctx.exception))
+
+    def test_yahoo_timeout_on_both_hosts_is_a_plain_error(self):
+        class Boom(Exception):
+            pass
+
+        def open_url(url):
+            raise TimeoutError("timed out")
+        with tempfile.TemporaryDirectory() as cache:
+            with self.assertRaises(Boom) as ctx:
+                market_yahoo.get("/v8/finance/chart/INFY.NS", open_url, lambda s: None, Boom, cache, 0)
+        self.assertIn("network error: timed out on query2 and query1", str(ctx.exception))
+
+
+class Soak(Drill):
+    """A whole 09:15-15:30 session replayed minute by minute: no crash, no runaway, no memory growth."""
+
+    def test_full_session_minute_by_minute(self):
+        import time
+        import tracemalloc
+        alerts = load("trader-alerts", "alerts")
+        rows = session_rows(until="15:30", breakout_at="11:00")
+        rules = alerts.rules_from_plan({"symbol": "INFY", "stop": 99.0, "target": 104.0,
+                                        "date": DAY.isoformat()}, "15:15", DAY)
+        state, statuses, rang = {}, set(), []
+        tracemalloc.start()
+        start, base = time.time(), None
+        t = datetime.datetime.combine(DAY, datetime.time(9, 10))
+        end = datetime.datetime.combine(DAY, datetime.time(15, 35))
+        n = 0
+        while t <= end:
+            hhmm = t.strftime("%H:%M")
+            done = [r for r in rows if r[0] < hhmm]     # bars that started before now (the timer drops the forming one)
+            if done:
+                res = evaluate(chart(done), hhmm)
+                entry.describe(res)
+                statuses.add(res["status"])
+                self.assertNotIn("feed_stale", res, hhmm)
+            now = utc(DAY, hhmm)
+            status = alerts.market_status(now)
+            price = done[-1][4] if done else 100.0
+            quotes = {"INFY": {"price": price, "time": now.strftime("%Y-%m-%dT%H:%M:%SZ")}}
+            rings, state = alerts.evaluate(rules, quotes, status, state, now)
+            rang.extend(r["id"] for r in rings)
+            if n == 30:
+                base = tracemalloc.get_traced_memory()[0]
+            t += datetime.timedelta(minutes=1)
+            n += 1
+        grown = tracemalloc.get_traced_memory()[0] - base
+        tracemalloc.stop()
+        self.assertEqual(n, 386)
+        self.assertLess(time.time() - start, 60, "the replay is far too slow: a runaway loop?")
+        self.assertLess(grown, 2_000_000, "memory grew %d bytes over the session" % grown)
+        self.assertIn("triggered", statuses)
+        self.assertEqual(rang.count("infy-flat-by"), 1, "the flat-by alert rings exactly once")
+        self.assertNotIn("infy-plan-stop", rang)

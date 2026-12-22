@@ -210,6 +210,29 @@ def drop_future_quotes(quotes, now_utc, slack_seconds=60):
     return kept, errors
 
 
+STALE_QUOTE_MINUTES = 20   # Yahoo's NSE quotes run up to about 15 minutes behind; older than this is stale
+
+
+def stale_quote_warnings(quotes, now_utc, status, minutes=STALE_QUOTE_MINUTES):
+    """During the session, a quote much older than the clock is said out loud: "Nothing hit" on a stale
+    price is not reassurance. The quote is still used (it was a real price), never replaced.
+    -> warning lines."""
+    if not status.get("open"):
+        return []
+    out = []
+    for sym, q in sorted(quotes.items()):
+        try:
+            moment = datetime.datetime.strptime(str(q.get("time") or ""), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            continue
+        age = (now_utc - moment).total_seconds() / 60.0
+        if age > minutes:
+            out.append("STALE QUOTE: %s's quote is from %s, %d minutes before this check; an alert cannot ring on "
+                       "a price the feed has not sent, so a quiet check is not reassurance" % (
+                           sym, _quote_time(q["time"]), int(age)))
+    return out
+
+
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
     return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, market_config.yahoo_url_symbol(sym))
 
@@ -686,7 +709,7 @@ def cmd_check(a):
     syms = _dedupe([str(r.get("symbol", "")).upper() for r in watched if r.get("type") not in NO_QUOTE])
     quotes, errors = (get_quotes(syms, a.source, a.offline) if syms else ({}, []))
     quotes, future = drop_future_quotes(quotes, now)
-    errors = list(errors) + future
+    errors = list(errors) + future + stale_quote_warnings(quotes, now, status)
     state = _read(a.state, {})
     rings, state = evaluate(rules, quotes, status, state, now)
     if not a.no_write:
