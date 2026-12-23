@@ -45,7 +45,7 @@ class BundledData(unittest.TestCase):
                                 "%s holds a date from another year" % name)
 
     def test_2027_nse_list_matches_the_circular(self):
-        # NSE/CMTR/78111 (22 Dec 2026), as supplied by the user on 23 Dec 2026
+        # NSE/CMTR/78111 and NSE/FAOP/78112 (22 Dec 2026), checked against the PDFs on 23 Dec 2026
         expected = {"2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14",
                     "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29"}
         nse = data.INDIA_CALENDARS["NSE"]
@@ -55,6 +55,8 @@ class BundledData(unittest.TestCase):
         for day in expected:
             self.assertLess(datetime.date.fromisoformat(day).weekday(), 5, day)
         self.assertIn("78111", " ".join(nse["calendar_sources"]["2027"]["trading"]))
+        self.assertIn("78112", " ".join(nse["calendar_sources"]["2027"]["trading"]))
+        self.assertNotIn("not fetched", nse["calendar_sources"]["2027"]["verified_by"])
 
     def test_bse_2027_stays_unclaimed_until_a_bse_source_is_added(self):
         # Only an NSE circular was supplied; BSE keeps refusing 2027 (OVERNIGHT3/DECISIONS.md)

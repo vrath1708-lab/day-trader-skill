@@ -46,11 +46,18 @@ _SETTLEMENT_HOLIDAYS_2026 = {
     "2026-12-25": "Christmas",
 }
 
-# 2027 NSE trading holidays, from NSE circular NSE/CMTR/78111 (22 Dec 2026), as
-# supplied by the user on 23 Dec 2026. Every date the user supplied falls on a
-# weekday; the circular's weekend holidays (which need no entry) were not
-# supplied, so none are listed here. 2027 settlement (clearing) holidays are
-# NOT included: no clearing circular has been supplied yet.
+# 2027 NSE trading holidays, from NSE circular NSE/CMTR/78111 (Capital Market
+# Segment, 22 Dec 2026, circular ref. 173/2026), first supplied by the user and
+# then checked against the official PDF on 23 Dec 2026. The F&O circular
+# NSE/FAOP/78112 (ref. 179/2026) lists the same ten dates.
+# Holidays falling on a weekend need no entry; the circular lists them as
+# 2027-03-06 Mahashivratri (Sat), 2027-05-01 Maharashtra Day (Sat),
+# 2027-08-15 Independence Day (Sun), 2027-09-04 Ganesh Chaturthi (Sat),
+# 2027-10-02 Mahatma Gandhi Jayanti (Sat), 2027-10-09 Dussehra (Sat),
+# 2027-10-30 Diwali-Balipratipada (Sat), 2027-11-14 Prakash Gurpurb Sri Guru
+# Nanak Dev (Sun) and 2027-12-25 Christmas (Sat).
+# 2027 settlement (clearing) holidays are NOT included: no clearing circular
+# has been checked yet.
 _TRADING_HOLIDAYS_2027 = {
     "2027-01-26": "Republic Day",
     "2027-03-10": "Id-Ul-Fitr",
@@ -69,7 +76,7 @@ _NSE_SPECIAL_SESSIONS_2027 = {
         "name": "Diwali Muhurat Trading",
         "trading_open": None,
         "trading_close": None,
-        "source": "NSE circular NSE/CMTR/78111 (22 Dec 2026)",
+        "source": "https://nsearchives.nseindia.in/content/circulars/CMTR78111.pdf",
         "note": ("Special session, timings to be announced by NSE: not a normal trading day, and the "
                  "tools do not model it. Add the timings here once NSE publishes them."),
     },
@@ -122,10 +129,11 @@ INDIA_CALENDARS = {
             },
             "2027": {
                 "verified_on": "2026-12-23",
-                "verified_by": "user-supplied list citing the circular; not fetched by the tool",
-                "trading": ["NSE circular NSE/CMTR/78111 (22 Dec 2026)"],
+                "verified_by": "checked against the official NSE PDFs (CM and F&O segments)",
+                "trading": ["https://nsearchives.nseindia.in/content/circulars/CMTR78111.pdf",
+                            "https://nsearchives.nseindia.in/content/circulars/FAOP78112.pdf"],
                 "settlement": [],
-                "special_sessions": ["NSE circular NSE/CMTR/78111 (22 Dec 2026)"],
+                "special_sessions": ["https://nsearchives.nseindia.in/content/circulars/CMTR78111.pdf"],
             },
         },
     },

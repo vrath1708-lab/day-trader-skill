@@ -96,7 +96,7 @@ Muhurat sessions are reported separately and are never treated as normal
 weekday sessions. When an Indian exchange calendar is missing for a year, the
 clock and session checks fail closed instead of assuming weekdays are trading
 days. NSE 2027 trading holidays are included from NSE circular
-NSE/CMTR/78111 (22 Dec 2026), supplied by the user; the 29 Oct 2027 Muhurat
+NSE/CMTR/78111 (22 Dec 2026), checked against the official PDF; the 29 Oct 2027 Muhurat
 session has no published timings yet and is reported as a special session, not
 a normal day. BSE 2027 and the 2027 settlement holidays are not included yet,
 so a BSE profile still refuses 2027. Source links and verification dates are in
