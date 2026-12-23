@@ -135,6 +135,15 @@ def _one_day_close(one_day, expected, cfg):
     return None
 
 
+def _in_session(now_local, cfg):
+    """True between today's open and close on a trading day."""
+    today = now_local.date()
+    if not market_config.trading_day(today, cfg)[0]:
+        return False
+    bounds = market_config.session(today, cfg)
+    return bounds is not None and bounds[0] <= now_local.time() < bounds[1]
+
+
 def provider_check(chk, now_local, cfg, symbol=None, yahoo=None, one_day=None):
     """Fetch one daily chart from the active provider; FAIL if it fails or its last close is stale."""
     name = market_data.selected_provider(cfg)
@@ -166,6 +175,15 @@ def provider_check(chk, now_local, cfg, symbol=None, yahoo=None, one_day=None):
     elif last < expected:
         chk.fail("STALE: %s's last %s close is %s, but the %s session has closed; do not scan on it yet"
                  % (label, symbol, last, expected))
+    elif last > expected and _in_session(now_local, cfg) and last == now_local.date():
+        dates = {market_config.to_local(datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+                                        .replace(tzinfo=None), cfg).date() for t in stamps}
+        if expected in dates:
+            chk.ok("data provider %s healthy: %s closes through %s, and today's session is in progress "
+                   "(its bar is still forming)" % (label, symbol, expected))
+        else:
+            chk.fail("STALE: %s has today's %s bar but no close for the %s session; do not scan on it yet"
+                     % (label, symbol, expected))
     elif last > expected:
         chk.warn("%s's last %s bar is %s, a session still in progress (expected the %s close)"
                  % (label, symbol, last, expected))
@@ -223,7 +241,7 @@ def swing_check(chk, path, now_local, cfg, show=5):
     if which == "swing":
         chk.info("Default path at %s: swing research (weekly, daily, 4-hour or hourly bars, relative strength "
                  "vs %s). Every tested day's 5-minute breakouts were COST-DOMINATED; an intraday trade needs a "
-                 "stop at least as wide as the scanner's (min X%%)." % (money, "NIFTY 50" if cfg["market"] == "IN" else "the market benchmark"))
+                 "stop at least as wide as the \"min\" width the scanner prints on each row." % (money, "NIFTY 50" if cfg["market"] == "IN" else "the market benchmark"))
     else:
         chk.info("Default path: intraday (\"default_path\": \"intraday\" in the config). Skip any row the "
                  "scanner marks COST-DOMINATED.")

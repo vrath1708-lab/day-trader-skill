@@ -105,6 +105,24 @@ class Daily(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("the 2026-12-16 session has closed", out)
 
+    def test_during_the_session_todays_bar_is_expected(self):
+        # 23 Dec 2026 12:26: Yahoo's daily series ends with today's forming bar; that is not a warning
+        code, out, _ = self.morning("2026-12-23 12:26", lambda: chart([D(2026, 12, 21), D(2026, 12, 22),
+                                                                       D(2026, 12, 23)]))
+        self.assertEqual(code, 0, out)
+        self.assertIn("healthy: INFY closes through 2026-12-22, and today's session is in progress", out)
+        self.assertNotIn("a session still in progress (expected", out)
+
+    def test_during_the_session_a_missing_previous_close_is_stale(self):
+        code, out, _ = self.morning("2026-12-23 12:26", lambda: chart([D(2026, 12, 21), D(2026, 12, 23)]))
+        self.assertEqual(code, 1)
+        self.assertIn("STALE: yahoo (Yahoo, free, can lag) has today's INFY bar but no close for the 2026-12-22", out)
+
+    def test_research_path_has_no_placeholder(self):
+        code, out, _ = self.morning("2026-12-17 08:30", lambda: chart([D(2026, 12, 15), D(2026, 12, 16)]))
+        self.assertNotIn("X%", out)
+        self.assertIn("the \"min\" width the scanner prints on each row", out)
+
     def test_provider_failure_fails_loudly(self):
         def broken():
             raise market_data.ProviderError("Yahoo is down")
