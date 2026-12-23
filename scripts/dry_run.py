@@ -172,7 +172,7 @@ class Replay:
             if t.get("status") != "closed":
                 raise RuntimeError("the paper position did not close by the 15:15 flat-by")
             reason, net = t.get("reason"), t.get("net_pnl")
-        return "closed (%s), net %s after costs, on %d cached bars" % (reason, net, len(rows))
+        return "closed (%s), net %s after costs for 1 share, on %d cached bars" % (reason, net, len(rows))
 
     def journal(self):
         doc = smoke.json_output(self.run("trader-journal/journal.py", [

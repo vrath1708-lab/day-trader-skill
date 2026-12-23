@@ -60,7 +60,7 @@ import market_cache
 import market_yahoo
 import market_data
 
-UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
+UA = "Mozilla/5.0 (compatible; day-trader-skill/3.0)"
 BACKOFF = 5.0
 CACHE_DIR = market_cache.CACHE_DIR
 HOSTS = ("query2", "query1")

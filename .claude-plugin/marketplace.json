@@ -1,18 +1,18 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "day-trader-skill",
-  "description": "The Day Trader skill pack for Claude: the Trader skill v2",
+  "description": "The Day Trader skill pack for Indian markets (NSE/BSE), adapted from Jake Schincariol's day-trader-skill",
   "owner": {
-    "name": "Jake Schincariol",
-    "url": "https://opusjake.ai"
+    "name": "vrath1708-lab",
+    "url": "https://github.com/vrath1708-lab"
   },
   "plugins": [
     {
       "name": "day-trader-skill",
-      "description": "Fourteen Claude skills for day trading and swing research: chart and swing scanners, news, entry and exit tools, historical replay, isolated paper simulation, a read-only trade journal, risk and budget checks, paper-only order workflow, alerts, earnings analysis, and Congress disclosures.",
+      "description": "Fourteen Claude skills for Indian markets: an NSE chart scanner and swing research, NSE/BSE news, entry and exit planning (intraday and swing), a time machine, risk and budget checks with Indian costs, manual broker tickets (never sent), a paper trader, a journal, alerts, earnings analysis and Congress disclosures. US markets stay supported.",
       "source": "./",
       "category": "productivity",
-      "homepage": "https://github.com/Jakeschincariol/day-trader-skill"
+      "homepage": "https://github.com/vrath1708-lab/day-trader-skill"
     }
   ]
 }

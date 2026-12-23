@@ -1,34 +1,33 @@
-# The Day Trader skill
+# The Day Trader skill for Indian markets
 
-14 Claude skills for day trading, swing research and isolated paper simulation in US markets or
-NSE-first Indian markets: scan charts, track news, time entries and exits, and
-replay outcomes before you risk money.
+14 Claude skills for trading Indian markets (NSE first, BSE where supported): scan charts, track news,
+time entries and exits, plan swing trades with Indian costs, paper trade and keep a journal.
 
-Free, MIT, no signup or market-data API key. The tools are plain Python that
-read public data: Yahoo Finance charts, Nasdaq Trader's US symbol lists, SEC
-EDGAR, NSE/BSE announcements and the House Clerk.
+Free, MIT, no signup or market-data API key. The tools are plain Python that read public data: Yahoo
+Finance charts (`.NS` symbols), NSE and BSE announcements, and optionally Groww or Angel One candles
+with your own read-only token. US markets stay supported.
 
-One scans thousands of charts for setups. Another tracks breaking news on
-every stock you watch. One watches a setup bar by bar and tells you the moment
-to get in, and another sets your stop and your target before you do. And the
-craziest one is the Time Machine: before you risk a dollar, it replays the
-rest of the session 10,000 times from the stock's own recent bars, plus every
-past day the same setup fired, and tells you the honest odds.
+One scans the NIFTY universe for setups and labels every one whose stop is too tight for Indian costs.
+Another ranks swing charts against the NIFTY 50. One watches a setup bar by bar and tells you the
+moment to get in, and another sets your stop, target and exit date before you do. Sizing, the risk
+check, the paper trader and the journal all count STT, stamp duty, GST, exchange charges, DP charges
+and slippage, so every number is after costs.
 
-And no trade goes through until you say yes. Nothing in this pack can place
-an order on its own. Paper trading is the default.
+**Nothing in this pack can place an order.** For India it writes a manual ticket that you enter with
+your broker yourself; paper trading is the default. **No setup has shown an edge yet: paper trade for
+2 to 4 weeks first.**
 
-> **Looking for the original Trader skill?** Copy an investor's 13F, the
-> stock screener, tax lots and rebalancing live in
-> [github.com/Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill).
-> This repo is its day-trading sequel: the Trader skill v2.
+> **Credit.** This is an Indian-market adaptation of Jake Schincariol's
+> [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill) (MIT), the Trader skill v2.
+> His original covers US markets; this version adds NSE/BSE sessions and holidays, Indian costs,
+> Groww and Angel One data, swing mode, a paper trader and a journal.
 
 ## Install
 
 Paste this into Claude:
 
 ```
-https://github.com/Jakeschincariol/day-trader-skill
+https://github.com/vrath1708-lab/day-trader-skill
 
 install skill
 ```
@@ -36,7 +35,7 @@ install skill
 Or as a plugin, in Claude Code:
 
 ```
-/plugin marketplace add Jakeschincariol/day-trader-skill
+/plugin marketplace add vrath1708-lab/day-trader-skill
 /plugin install day-trader-skill@day-trader-skill
 ```
 
@@ -45,7 +44,7 @@ Claude Code namespaces plugin skills, so installed as a plugin they show up as
 plain `/trader-scanner`:
 
 ```bash
-git clone https://github.com/Jakeschincariol/day-trader-skill.git
+git clone https://github.com/vrath1708-lab/day-trader-skill.git
 cp -r day-trader-skill/trader-* day-trader-skill/*.py ~/.claude/skills/
 ```
 
@@ -335,7 +334,7 @@ costs, a setup) as unavailable. It writes nothing and cannot place an order.
 | `/trader-news` | News Monitor | Tracks breaking news on every stock you watch and flags what moves it. |
 | `/trader-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. |
 | `/trader-exit` | Exit Planner | Sets your stop and your target before you enter, so you know when to get out. |
-| `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk a dollar: 10,000 simulated sessions plus every past time the setup fired. |
+| `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk money: 10,000 simulated sessions plus every past time the setup fired. |
 | `/trader-risk` | Risk Manager | Checks every trade against your limits and stops anything over them. |
 | `/trader-budget` | Budget Manager | Sizes every position to your budget and your max loss per trade. |
 | `/trader-broker` | Order Executor | US connector flow behind approval; India generates a manual ticket only. |
@@ -358,7 +357,39 @@ news / analyst / pelosi                                                        (
 swing -> trader/swing-watchlist.json                                           (separate research output; no order path)
 ```
 
-The example below is the US reel: Tesla, Monday October 19 2026, real data.
+### An Indian session: Wednesday 23 December 2026, real data
+
+A Rs 50,000 paper account, Rs 500 max loss per trade, Yahoo data.
+
+1. **`scripts/daily.py morning`** at 12:26 IST: GO for a supervised paper session. NSE open 09:15 to
+   15:30, Yahoo healthy (INFY closes through 22 Dec, today's bar forming), Angel One token valid,
+   no open paper positions.
+2. **`/trader-scanner orb`** at 12:27: 50 of 50 NIFTY 50 charts usable; 25 closed above their
+   09:15 to 09:30 opening range, and **all 25 were COST-DOMINATED**: stops of 0.27 % to 1.43 % of the
+   price, under the 2.45 % a 5-minute stop needs before costs fall below 10 % of the risk. No
+   intraday trade that day.
+3. **`/trader-swing --timeframe daily`**: 50 charts ranked against the NIFTY 50. ETERNAL scored 84.8
+   (relative strength +14.67 %, RSI 59.4, weekly trend up). The tool also said the NIFTY 50's
+   22 Dec close was not in yet, so relative strength ran through 21 Dec; nothing was filled.
+4. **`/trader-exit --hold swing --stop atr:2`**: entry 406.45 at 12:30, stop 387.10 (2 x the
+   daily ATR of 9.67), target 445.15 (2R). Hold up to 10 sessions: exit at the close on Wed 6 Jan
+   2027. Gap risk: 9 overnight holds, including the 25 to 27 Dec Christmas closure.
+5. **`/trader-budget`**: 23 shares (Rs 9,348.35). Costed as delivery (STT on both sides, stamp
+   duty, a DP charge): Rs 54.90 for the round trip, so the net loss at the stop is Rs 499.95. Its
+   label: **COST-DOMINATED**, a 4.76 % stop under the 5.90 % floor for a delivery trade this size.
+6. **`/trader-risk`**: PASS on every limit. **`/trader-broker`** would write a manual ticket; nothing
+   is sent.
+7. **`/trader-paper open --from-plan`** records the swing position with delivery costs. Had ETERNAL
+   opened at 380 on Mon 28 Dec, under the stop, the simulator fills at the open: a net loss of
+   Rs 662.92, not the planned Rs 499.95. That is the gap risk step 4 warned about.
+8. **`/trader-alerts add --from-plan`** watches the stop and target through 6 Jan, with an exit
+   reminder that day.
+
+The honest result: on that day nothing cleared the cost check. That is the tool doing its job.
+
+### The US example: Tesla, Monday 19 October 2026, real data
+
+This is the original reel, kept because the US mode and its tests still reproduce it.
 
 1. **`/trader-scanner`** at 10:15 AM ET: of the 231 charts in the reel's
    scan, 42 had closed above their 15-minute opening range. TSLA is one: range 354.47 to 362.18,
@@ -618,4 +649,6 @@ trader-swing/       SKILL.md, swing.py (non-executing multi-timeframe research)
 tests/              unittest suite + offline fixtures
 ```
 
-MIT. Made by [Jake Schincariol](https://opusjake.ai).
+MIT. Indian-market adaptation by [vrath1708-lab](https://github.com/vrath1708-lab), from the original
+[day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill) by
+[Jake Schincariol](https://opusjake.ai).

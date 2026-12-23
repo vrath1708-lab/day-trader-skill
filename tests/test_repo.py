@@ -9,11 +9,9 @@ from _load import ROOT
 SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trader-timemachine",
           "trader-risk", "trader-budget", "trader-broker", "trader-alerts", "trader-analyst",
           "trader-pelosi", "trader-swing", "trader-paper", "trader-journal"]
-ABOUT = ("14 Claude skills for day trading, swing research, and isolated paper simulation: scan charts, track breaking "
-         "news, time entries and exits, and replay outcomes.")
-README_ABOUT = ("14 Claude skills for day trading, swing research and isolated paper simulation in US markets or "
-                "NSE-first Indian markets: scan charts, track news, time entries and exits, and replay outcomes "
-                "before you risk money.")
+ABOUT = ("14 Claude skills for trading Indian markets (NSE first, BSE where supported): scan charts, track news, "
+         "time entries and exits, plan swing trades with Indian costs, paper trade and keep a journal.")
+README_ABOUT = ABOUT
 # skills on the way to an order carry the safety block
 ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine", "trader-budget",
               "trader-pelosi", "trader-risk", "trader-broker", "trader-alerts"]
@@ -101,14 +99,24 @@ class Repo(unittest.TestCase):
             market = json.load(fh)
         self.assertEqual(market["name"], "day-trader-skill")
         self.assertEqual(market["plugins"][0]["name"], "day-trader-skill")
+        # the India adaptation installs from its own repository and credits the original under MIT
+        repo = "https://github.com/vrath1708-lab/day-trader-skill"
+        self.assertEqual((plugin["homepage"], plugin["repository"], plugin["author"]["name"]),
+                         (repo, repo, "vrath1708-lab"))
+        self.assertEqual((market["owner"]["name"], market["plugins"][0]["homepage"]), ("vrath1708-lab", repo))
+        with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as fh:
+            licence = fh.read()
+        self.assertIn("Copyright (c) 2026 Jake Schincariol", licence)
+        self.assertIn("Copyright (c) 2026 vrath1708-lab", licence)
 
     def test_readme_carries_the_reel_copy(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = " ".join(fh.read().split())
         self.assertTrue(readme.startswith("# The Day Trader skill"))
         for line in (README_ABOUT,
-                     "https://github.com/Jakeschincariol/day-trader-skill install skill",
-                     "/plugin marketplace add Jakeschincariol/day-trader-skill",
+                     "https://github.com/vrath1708-lab/day-trader-skill install skill",
+                     "/plugin marketplace add vrath1708-lab/day-trader-skill",
+                     "adaptation of Jake Schincariol's",
                      "/plugin install day-trader-skill@day-trader-skill",
                      "## Fine print"):
             self.assertIn(line, readme)

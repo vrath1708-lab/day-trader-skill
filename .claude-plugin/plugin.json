@@ -1,22 +1,25 @@
 {
   "name": "day-trader-skill",
-  "description": "14 Claude skills for day trading, swing research, and isolated paper simulation: scan charts, track breaking news, time entries and exits, and replay outcomes.",
-  "version": "2.0.0",
+  "description": "14 Claude skills for trading Indian markets (NSE first, BSE where supported): scan charts, track news, time entries and exits, plan swing trades with Indian costs, paper trade and keep a journal.",
+  "version": "3.0.0",
   "author": {
-    "name": "Jake Schincariol",
-    "url": "https://opusjake.ai"
+    "name": "vrath1708-lab",
+    "url": "https://github.com/vrath1708-lab"
   },
-  "homepage": "https://github.com/Jakeschincariol/day-trader-skill",
-  "repository": "https://github.com/Jakeschincariol/day-trader-skill",
+  "homepage": "https://github.com/vrath1708-lab/day-trader-skill",
+  "repository": "https://github.com/vrath1708-lab/day-trader-skill",
   "license": "MIT",
   "keywords": [
     "claude-code",
     "claude-skills",
+    "india",
+    "nse",
+    "bse",
     "day-trading",
+    "swing-trading",
     "stock-market",
-    "backtesting",
-    "opening-range-breakout",
-    "paper-trading"
+    "paper-trading",
+    "opening-range-breakout"
   ],
   "skills": "./"
 }
