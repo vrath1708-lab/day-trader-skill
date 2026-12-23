@@ -1,5 +1,6 @@
-"""Configurable cash-equity intraday cost estimates; standard library only."""
+"""Configurable cash-equity cost estimates (intraday, and delivery for swing holds); standard library only."""
 
+import copy
 import math
 
 
@@ -41,27 +42,69 @@ _PERCENT_RATES = {
 }
 
 
+INDIA_MODEL_NAMES = ("india_equity_intraday", "india_equity_delivery")
+
+# Delivery (held overnight, a swing trade) differs from intraday in STT (0.1 % on the buy and
+# the sell, not 0.025 % on the sell only), stamp duty (0.015 % on the buy, not 0.003 %) and a
+# depository (DP) charge on each sell. The DP figure is Zerodha's reference (Rs 13 + 18 % GST);
+# it is broker-dependent: override it in cost_model.delivery_rates. Brokerage, exchange, SEBI,
+# GST and slippage stay as configured for intraday (conservative where a broker charges no
+# delivery brokerage).
+DELIVERY_RATE_DEFAULTS = {
+    "stt_buy_rate": 0.001,
+    "stt_sell_rate": 0.001,
+    "stamp_duty_buy_rate": 0.00015,
+    "dp_charge_per_sell": 15.34,
+}
+_DELIVERY_KEYS = ("stt_buy_rate", "dp_charge_per_sell")
+
+
 class CostModelError(ValueError):
     pass
 
 
-def validate_model(model):
+def delivery_model(model):
+    """The delivery (swing) variant of an India intraday cost model; any other model is returned as is.
+
+    cost_model.delivery_rates, when present, overrides the delivery defaults rate by rate."""
     if not isinstance(model, dict) or model.get("name") != "india_equity_intraday":
+        return model
+    out = copy.deepcopy(model)
+    out["name"] = "india_equity_delivery"
+    rates = dict(out.get("rates") or {})
+    rates.update(DELIVERY_RATE_DEFAULTS)
+    overrides = model.get("delivery_rates")
+    if overrides is not None:
+        if not isinstance(overrides, dict):
+            raise CostModelError("cost_model.delivery_rates must be an object")
+        unknown = sorted(set(overrides) - set(_RATE_KEYS) - set(_DELIVERY_KEYS))
+        if unknown:
+            raise CostModelError("cost_model.delivery_rates has unknown keys: %s" % ", ".join(unknown))
+        rates.update(overrides)
+    out["rates"] = rates
+    out["delivery_basis"] = "STT 0.1% a side, stamp duty 0.015% on the buy, DP charge per sell (Zerodha reference)"
+    validate_model(out)
+    return out
+
+
+def validate_model(model):
+    if not isinstance(model, dict) or model.get("name") not in INDIA_MODEL_NAMES:
         raise CostModelError("cost_model.name must be 'india_equity_intraday'")
     rates = model.get("rates")
     if not isinstance(rates, dict):
         raise CostModelError("cost_model.rates must be an object")
-    missing = [key for key in _RATE_KEYS if key not in rates]
+    keys = _RATE_KEYS + (_DELIVERY_KEYS if model["name"] == "india_equity_delivery" else ())
+    missing = [key for key in keys if key not in rates]
     if missing:
         raise CostModelError("cost_model.rates is missing: %s" % ", ".join(missing))
-    for key in _RATE_KEYS:
+    for key in keys:
         value = rates[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise CostModelError("cost_model.rates.%s must be a non-negative number" % key)
         number = float(value)
         if not math.isfinite(number) or number < 0:
             raise CostModelError("cost_model.rates.%s must be a finite non-negative number" % key)
-        if key in _PERCENT_RATES and number > 1:
+        if (key in _PERCENT_RATES or key == "stt_buy_rate") and number > 1:
             raise CostModelError("cost_model.rates.%s must be a decimal rate no greater than 1" % key)
         if key == "slippage_bps" and number > 10000:
             raise CostModelError("cost_model.rates.slippage_bps must not exceed 10000")
@@ -89,7 +132,7 @@ def order_cost(price, quantity, order_side, model):
     brokerage = min(value * rates["brokerage_rate"], rates["brokerage_cap_per_order"])
     exchange = value * rates["exchange_transaction_rate"]
     sebi = value * rates["sebi_turnover_rate"]
-    stt = value * rates["stt_sell_rate"] if order_side == "sell" else 0
+    stt = value * (rates["stt_sell_rate"] if order_side == "sell" else rates.get("stt_buy_rate", 0))
     stamp = value * rates["stamp_duty_buy_rate"] if order_side == "buy" else 0
     gst = (brokerage + exchange + sebi) * rates["gst_rate"]
     slippage = value * rates["slippage_bps"] / 10000.0
@@ -102,6 +145,8 @@ def order_cost(price, quantity, order_side, model):
         "stamp_duty": stamp,
         "slippage": slippage,
     }
+    if "dp_charge_per_sell" in rates:   # delivery only: a flat depository charge per sell, GST included
+        parts["dp_charge"] = rates["dp_charge_per_sell"] if order_side == "sell" else 0
     parts = {key: round(value + 1e-10, 2) for key, value in parts.items()}
     parts["total"] = round(sum(parts.values()), 2)
     parts["notional"] = round(value, 2)
@@ -116,6 +161,8 @@ def round_trip(entry, exit_price, quantity, model, side="buy"):
     entry_costs = order_cost(entry, quantity, entry_side, model)
     exit_costs = order_cost(exit_price, quantity, exit_side, model)
     keys = ("brokerage", "stt", "exchange_transaction", "gst", "sebi", "stamp_duty", "slippage")
+    if "dp_charge" in exit_costs:
+        keys += ("dp_charge",)
     result = {key: round(entry_costs[key] + exit_costs[key], 2) for key in keys}
     result["total"] = round(sum(result[key] for key in keys), 2)
     result["entry_cost"] = entry_costs["total"]
@@ -131,7 +178,7 @@ def check_rates(model):
     Never changes the model: a warning is for the user to read, not a correction.
     """
     notes = []
-    if not isinstance(model, dict) or model.get("name") != "india_equity_intraday":
+    if not isinstance(model, dict) or model.get("name") not in INDIA_MODEL_NAMES:
         return notes
     rates = model.get("rates") or {}
     exch = rates.get("exchange_transaction_rate")
@@ -172,7 +219,7 @@ def cost_dominated(entry, stop, qty, model, limit=DEFAULT_MAX_COST_SHARE):
     "COST-DOMINATED: skip" label (stop width, the cost floor, the cost share).
 
     A label for the user, not a limit: it never changes a size, a stop or a risk setting."""
-    if not model or model.get("name") != "india_equity_intraday" or not limit or limit <= 0:
+    if not model or model.get("name") not in INDIA_MODEL_NAMES or not limit or limit <= 0:
         return None
     try:
         entry, stop, qty = float(entry), float(stop), int(qty)

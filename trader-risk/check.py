@@ -259,11 +259,16 @@ def read_json(path, what, required=True):
         raise RiskError("%s is not valid JSON: %s" % (path, e))
 
 
-def _cost_model():
-    """India's configured cost model, or None when costs are not modelled (US)."""
+def _cost_model(plan=None):
+    """India's configured cost model, or None when costs are not modelled (US). A swing plan
+    (held overnight) is costed as delivery: STT on both sides, higher stamp duty, a DP charge."""
     profile = market_config.current()
     model = profile.get("cost_model") if profile["market"] == "IN" else None
-    return model if model and model.get("name") != "none" else None
+    if not model or model.get("name") == "none":
+        return None
+    if isinstance(plan, dict) and plan.get("horizon") == "swing":
+        return market_costs.delivery_model(model)
+    return model
 
 
 def fingerprint(order):
@@ -948,7 +953,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
-                    cost_model = _cost_model()
+                    cost_model = _cost_model(plan)
                     if cost_model and q and float(q) == int(q) and int(q) > 0:
                         exit_px = (ref - risk_ps) if long else (ref + risk_ps)
                         est = market_costs.round_trip(ref, exit_px, int(q), cost_model,

@@ -478,11 +478,21 @@ def validate(rule):
         raise AlertError("rule %s needs \"at\" as a market-local time like \"15:15\"" % rid)
     if rule.get("date"):
         _check_date(rule["date"], "rule %s" % rid)
+    for key in ("from", "until"):
+        if rule.get(key):
+            _check_date(rule[key], "rule %s: %s" % (rid, key))
 
 
 def active(rule, today):
-    """A rule with a "date" is watched on that New York date only."""
-    return not rule.get("date") or str(rule["date"]) == today
+    """A rule with a "date" is watched on that market-local date only; one with "from" and "until"
+    (a swing plan's alerts) from the first date through the last."""
+    if rule.get("date"):
+        return str(rule["date"]) == today
+    if rule.get("from") and today < str(rule["from"]):
+        return False
+    if rule.get("until") and today > str(rule["until"]):
+        return False
+    return True
 
 
 def _rang_today(stamp, today):
@@ -596,7 +606,14 @@ def rules_from_plan(plan, cfg_flat_by=None, today=None):
         raise AlertError("the plan has no symbol (run trader-exit first)")
     sym = str(plan["symbol"]).upper()
     _check_symbol(sym, "the plan's symbol")
-    if plan.get("date"):
+    swing = plan.get("horizon") == "swing"
+    exit_by = _check_date(plan["exit_by"], "the plan's exit_by") if swing and plan.get("exit_by") else None
+    if swing and exit_by is None:
+        raise AlertError("the swing plan has no exit_by date (make it again with trader-exit --hold swing)")
+    if swing and today is not None and exit_by < today:
+        raise AlertError("the swing plan's exit date %s is before today %s: its hold is over. No rules were added"
+                         % (exit_by, today))
+    if plan.get("date") and not swing:
         day = _check_date(plan["date"], "the plan's date")
         if today is not None and day < today:
             raise AlertError("the plan is for %s, before today %s (market-local): its alerts would never ring. "
@@ -609,6 +626,15 @@ def rules_from_plan(plan, cfg_flat_by=None, today=None):
         label = plan.get("%s_label" % key)
         out.append({"id": "%s-plan-%s" % (sym.lower(), key), "symbol": sym, "type": typ, "price": float(v),
                     "note": word + (": " + label if label else "")})
+    if swing:
+        # held overnight: no flat-by-close alert; the stop and target are watched through the exit date,
+        # and a reminder rings at the flat-by time on that last day
+        for r in out:
+            r["from"], r["until"] = str(plan.get("date") or exit_by), str(exit_by)
+        flat = cfg_flat_by or market_config.current()["flat_by"]
+        out.append({"id": "%s-swing-exit" % sym.lower(), "symbol": sym, "type": "time", "at": flat,
+                    "label": "swing hold ends: exit at today's close", "date": str(exit_by)})
+        return out
     flat = plan.get("flat_by") or cfg_flat_by or market_config.current()["flat_by"]
     if _hhmm(flat) is None:
         raise AlertError("the plan's flat_by %r is not a time like 15:55" % flat)

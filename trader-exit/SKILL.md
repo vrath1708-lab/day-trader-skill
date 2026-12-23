@@ -160,6 +160,25 @@ with an error. `data_fallback` (off by default) refetches the session from the n
 PROVIDERS`; a series is never spliced from two providers. See the README's
 "Switching providers and fallback".
 
+## Swing mode (held overnight)
+
+```bash
+python3 exit.py plan --symbol ETERNAL --entry 406.45 --setup level --time "12:30 PM" --hold swing --stop atr:2 --write
+```
+
+- `--hold swing` drops the flat-by time. `--max-hold N` (default 10, 2 to 60)
+  counts sessions on the holiday calendar, the entry day included, and sets
+  `exit_by`: exit at that day's close if neither the stop nor the target hits.
+  A hold that runs into a year with no verified holiday calendar is refused.
+- `atr:K` uses the daily ATR(14) from `trader/swing-watchlist.json`
+  (`swing.py --timeframe daily`, `--swing-file` to change it). Research dated on
+  or after the plan's day, more than 7 days old, or not daily is refused.
+- The plan lists the overnight holds and any closure inside the hold (a holiday,
+  or 3 days or more) as gap risk: the price can open past the stop.
+- The setup is recorded as `swing-level` (or `swing-orb`), with `horizon` and
+  `max_hold_sessions` in its parameters, so the journal compares it apart from
+  day trades. The Time Machine refuses a swing plan: it replays one session.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

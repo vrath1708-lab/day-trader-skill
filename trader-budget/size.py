@@ -449,6 +449,8 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     risk = risk_c / 100.0
     adverse_exit = max(0.01, stop - gap_buffer)
     cost_model = c.get("cost_model") if profile["market"] == "IN" else None
+    if cost_model and plan.get("horizon") == "swing":
+        cost_model = market_costs.delivery_model(cost_model)   # held overnight: delivery STT, stamp duty, DP
 
     cash_buffer = round(budget * buf_pct / 100.0, 2)
     available = budget - cash_buffer
@@ -547,7 +549,11 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         "max_loss_per_trade_usd": max_loss if profile["market"] == "US" else None,
         "max_loss_limit": max_loss, "currency": profile["currency"],
         "limits": limits, "qty": qty, "bound_by": bound[0],
-        "cost": cost, "max_loss": loss, "flat_by": plan.get("flat_by") or c.get("flat_by"),
+        "cost": cost, "max_loss": loss,
+        "flat_by": None if plan.get("horizon") == "swing" else (plan.get("flat_by") or c.get("flat_by")),
+        "horizon": "swing" if plan.get("horizon") == "swing" else "intraday",
+        "max_hold_sessions": plan.get("max_hold_sessions"), "exit_by": plan.get("exit_by"),
+        "closures": plan.get("closures") or [],
         "order_type": "limit" if limit is not None else "market", "refusal": refusal,
         "atr": atr,
         "gross_stop_loss": gross_stop_loss,
@@ -600,6 +606,8 @@ def bracket_order(s):
                  "risk_per_share": s["risk_per_share"], "max_loss": s["max_loss"], "setup": s["setup"],
                  "entry_time": s["entry_time"], "flat_by": s["flat_by"]},
     })
+    if s.get("horizon") == "swing":
+        o["plan"].update({"horizon": "swing", "max_hold_sessions": s["max_hold_sessions"], "exit_by": s["exit_by"]})
     if s.get("date"):
         o["plan"]["date"] = s["date"]       # trader-risk blocks an order whose plan is not today's
     if s.get("atr") is not None:
@@ -675,7 +683,15 @@ def plan_report(s, order, notes=()):
     lines.append("  buy %s %s, %s, day, take-profit %s, stop-loss %s"
                  % (order["qty"], order["symbol"], how, order["take_profit_limit_price"],
                     order["stop_loss_stop_price"]))
-    if s["flat_by"]:
+    if s.get("horizon") == "swing":
+        lines.append("Swing hold: up to %s sessions, exit at the close on %s if neither the stop nor the target "
+                     "hits. Set the exit yourself; the bracket's day order does not carry over." % (
+                         s.get("max_hold_sessions"), s.get("exit_by")))
+        closures = ["%s to %s (%s)" % (c.get("from"), c.get("to"), c.get("why")) for c in s.get("closures") or []]
+        lines.append("Gap risk: held overnight%s, the price can open past the stop and the loss can be larger "
+                     "than the %s shown." % ((" and through the closure " + "; ".join(closures)) if closures else "",
+                                             "net loss"))
+    elif s["flat_by"]:
         lines.append("Flat by %s %s: anything still open then gets closed (trader-alerts rings, %s)." % (
             s["flat_by"], market_config.current()["timezone_name"],
             "you close it with your broker" if india else "trader-broker flatten"))
@@ -1008,7 +1024,9 @@ def run_plan(a, cfg):
     now = parse_now(a.now)
     today = to_eastern(now).date().isoformat()
     plan = read_json(a.plan, "plan (run trader-exit first, or use --weights for a split)")
-    gate = session_refusal(now, (plan.get("flat_by") if isinstance(plan, dict) else None) or cfg.get("flat_by"))
+    swing = isinstance(plan, dict) and plan.get("horizon") == "swing"
+    gate = session_refusal(now, None if swing else
+                           (plan.get("flat_by") if isinstance(plan, dict) else None) or cfg.get("flat_by"))
     if gate:
         raise SizeError(gate)
     limit = None

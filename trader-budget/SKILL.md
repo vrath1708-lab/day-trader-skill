@@ -236,6 +236,17 @@ the cut leaves 0 shares, the trade is refused. A normal weekend is not flagged.
 `"reduced_liquidity_min_closed_days"` (3) and `"reduced_liquidity_size_factor"`
 (0.5) tune it. It never raises a size or changes a limit.
 
+## Swing plans and delivery costs
+
+A plan from `exit.py plan --hold swing` is sized with India's delivery costs,
+not intraday: STT 0.1 % on the buy and the sell, stamp duty 0.015 % on the buy
+and a DP charge on each sell (INR 15.34, Zerodha's reference; override any rate in
+`cost_model.delivery_rates`). Brokerage, exchange, SEBI, GST and slippage stay as
+configured. The report prints the hold and its exit date instead of a flat-by
+line, and the gap risk of any closure inside the hold. A swing entry is sized up
+to the close, not only up to the flat-by time. trader-risk and trader-paper use
+the same delivery costs for a swing plan.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

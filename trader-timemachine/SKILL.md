@@ -307,6 +307,12 @@ with an error. `data_fallback` (off by default) adds the next provider to the ch
 PROVIDERS`; a series is never spliced from two providers. See the README's
 "Switching providers and fallback".
 
+## Swing plans
+
+A plan from `exit.py plan --hold swing` is refused with a plain message: the
+Time Machine replays one session's 5-minute bars, and its odds would not
+describe a multi-day hold.
+
 ## Safety
 
 - Education and tooling, not financial advice. A PASS is a rules check, not a recommendation.

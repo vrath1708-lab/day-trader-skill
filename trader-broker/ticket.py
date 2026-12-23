@@ -741,11 +741,15 @@ def cmd_flatten(a):
             raise TicketError("nothing to flatten: no %s shares in %s. Check the broker (get_open_position "
                               "%s) and pass --qty if you do hold some" % (sym, a.portfolio, sym))
     plan = read_json(a.plan, "plan", required=False) or {}
-    flat_by = (plan.get("flat_by") if str(plan.get("symbol", "")).upper() == sym else None) \
-        or market_config.current()["flat_by"]
+    same = str(plan.get("symbol", "")).upper() == sym
+    flat_by = (plan.get("flat_by") if same else None) or market_config.current()["flat_by"]
+    swing = same and plan.get("horizon") == "swing"
+    why = ("swing exit: closes the %s swing position (planned exit by the close on %s; qty from %s)"
+           % (sym, plan.get("exit_by"), source) if swing else
+           "flat by %s %s: closes the %s day trade before the close (qty from %s)"
+           % (flat_by, market_config.current()["timezone_name"], sym, source))
     order = {"symbol": sym, "side": "sell", "qty": _str_num(qty), "type": "market", "time_in_force": "day",
-             "why": "flat by %s %s: closes the %s day trade before the close (qty from %s)"
-             % (flat_by, market_config.current()["timezone_name"], sym, source)}
+             "why": why}
     old = read_json(a.orders, "orders", required=False)
     replaced = len(old.get("orders", [])) if isinstance(old, dict) else 0
     doc = {"created_by": "trader-broker", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "status": "proposed",
@@ -753,8 +757,11 @@ def cmd_flatten(a):
            "note": "Flatten ticket. Nothing is placed until trader-risk passes it and you say yes in the chat.",
            "source": "ticket.py flatten %s on %s" % (sym, today), "orders": [order]}
     write_json(a.orders, doc)
-    print("Flatten %s: %s (flat by %s %s)." % (sym, plain(order), flat_by,
-                                                market_config.current()["timezone_name"]))
+    if swing:
+        print("Flatten %s: %s (swing exit; planned exit by the close on %s)." % (sym, plain(order), plan.get("exit_by")))
+    else:
+        print("Flatten %s: %s (flat by %s %s)." % (sym, plain(order), flat_by,
+                                                    market_config.current()["timezone_name"]))
     print("Wrote it to %s%s." % (a.orders, (" (it replaced %d earlier proposal%s)"
                                              % (replaced, "" if replaced == 1 else "s")) if replaced else ""))
     if a.qty is None:

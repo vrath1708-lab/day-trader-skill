@@ -94,6 +94,14 @@ reports. `--json` prints machine-readable results. A paper fill is never a
 real fill, and a paper result is not a forecast or investment recommendation.
 No live order may ever be sent by this skill.
 
+## Swing positions
+
+`paper.py open --from-plan trader/plan.json` with a swing plan (or `--hold
+swing`) records `"horizon": "swing"` on the position, and its entry, marks and
+exit are costed as delivery (see trader-budget). Positions without a horizon
+keep intraday costs. Feed it one daily bar a session with `paper.py bar`; a bar
+that opens through the stop fills at the open, so the loss can exceed the plan.
+
 ## Limitations
 
 - Fills, bar history and manual exits are user-supplied assumptions. The

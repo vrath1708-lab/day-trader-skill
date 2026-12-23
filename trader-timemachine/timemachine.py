@@ -1292,6 +1292,10 @@ def normalize_plan(raw, src="flags"):
     sym = str(raw.get("symbol") or "").strip().upper()
     if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
+    if raw.get("horizon") == "swing":
+        raise TMError("this is a swing plan (held up to %s sessions): the Time Machine replays one session's "
+                      "5-minute bars, so its odds would not describe a multi-day hold. Nothing was replayed"
+                      % (raw.get("max_hold_sessions") or "several"))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
         raise TMError("side must be buy or sell, got %r" % raw.get("side"))

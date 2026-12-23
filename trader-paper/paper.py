@@ -198,10 +198,13 @@ def _write(path, state, now):
     _atomic_write(path, state)
 
 
-def _cost(profile, price, quantity, side):
+def _cost(profile, price, quantity, side, horizon=None):
+    """One order's costs. A swing position (held overnight) is costed as delivery."""
     model = profile.get("cost_model") or {}
     if model.get("name") == "none":
         return {"total": 0.0, "notional": round(price * quantity, 2)}
+    if horizon == "swing":
+        model = market_costs.delivery_model(model)
     return market_costs.order_cost(price, quantity, side, model)
 
 
@@ -230,8 +233,15 @@ def initialize(capital, profile, now, project_root=None, reset=False, confirmati
             "capital": state["initial_capital"]}
 
 
-def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, project_root=None, setup=None):
-    """setup: an optional trade_setup tag ({"setup", "setup_params", "setup_version"}) kept on the trade."""
+def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, project_root=None, setup=None,
+               horizon=None):
+    """setup: an optional trade_setup tag ({"setup", "setup_params", "setup_version"}) kept on the trade.
+    horizon: "swing" for a position held overnight (delivery costs); also read from the tag's setup_params."""
+    params = (setup or {}).get("setup_params") if isinstance((setup or {}).get("setup_params"), dict) else {}
+    if horizon is None and params.get("horizon") == "swing":
+        horizon = "swing"
+    if horizon not in (None, "intraday", "swing"):
+        raise PaperError("horizon must be intraday or swing")
     path, state = _read_state(profile, project_root)
     symbol = _symbol(symbol, profile)
     quantity = _quantity(quantity)
@@ -248,7 +258,7 @@ def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, 
     timestamp = _timestamp(now, "entry time")
     if timestamp < _timestamp(state["created_at"], "paper account creation time"):
         raise PaperError("entry time cannot be earlier than the paper account creation time")
-    entry_costs = _cost(profile, entry, quantity, "buy")
+    entry_costs = _cost(profile, entry, quantity, "buy", horizon)
     notional = round(entry * quantity, 2)
     debit = round(notional + entry_costs["total"], 2)
     if debit > state["cash"]:
@@ -272,6 +282,8 @@ def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, 
         "last_bar_at": None,
         "status": "open",
     }
+    if horizon == "swing":
+        position["horizon"] = "swing"
     name, params, version = trade_setup.read(setup or {})
     if name is not None:
         position.update({"setup": name, "setup_params": params,
@@ -300,7 +312,7 @@ def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, 
 
 def _finish_position(state, position, exit_price, reason, now, profile):
     quantity = position["quantity"]
-    exit_costs = _cost(profile, exit_price, quantity, "sell")
+    exit_costs = _cost(profile, exit_price, quantity, "sell", position.get("horizon"))
     gross = round((exit_price - position["entry_price"]) * quantity, 2)
     total_costs = round(position["entry_cost"] + exit_costs["total"], 2)
     net = round(gross - total_costs, 2)
@@ -382,7 +394,7 @@ def update_bar(symbol, open_price, high, low, close, profile, now, project_root=
         else:
             position["mark_price"] = prices["close"]
             position["last_bar_at"] = now
-            mark_cost = _cost(profile, prices["close"], position["quantity"], "sell")
+            mark_cost = _cost(profile, prices["close"], position["quantity"], "sell", position.get("horizon"))
             gross = round((prices["close"] - position["entry_price"]) * position["quantity"], 2)
             net = round(gross - position["entry_cost"] - mark_cost["total"], 2)
             results.append({"status": "open", "trade_id": position["trade_id"], "symbol": symbol,
@@ -496,7 +508,7 @@ def replay_bars(symbol, csv_path, profile, flat_by=None, project_root=None):
 
 def _open_metrics(position, profile):
     price = position["mark_price"]
-    exit_cost = _cost(profile, price, position["quantity"], "sell")["total"]
+    exit_cost = _cost(profile, price, position["quantity"], "sell", position.get("horizon"))["total"]
     gross = round((price - position["entry_price"]) * position["quantity"], 2)
     costs = round(position["entry_cost"] + exit_cost, 2)
     return {"trade_id": position["trade_id"], "symbol": position["symbol"],
@@ -666,6 +678,8 @@ def _parser():
     p.add_argument("--setup", help="setup name to record on the trade (for example orb or level)")
     p.add_argument("--from-plan", help="read the setup name and parameters from a trader-exit plan.json "
                                        "(entry, stop and target still come from the flags)")
+    p.add_argument("--hold", choices=("intraday", "swing"),
+                   help="swing: held overnight, costed as delivery (a swing plan from --from-plan sets it)")
 
     p = sub.add_parser("bar", help="process a user-supplied OHLC bar for stop/target simulation")
     common(p)
@@ -727,8 +741,12 @@ def main(argv=None):
         elif args.command == "reset":
             result = initialize(args.capital, profile, now, reset=True, confirmation=args.confirm)
         elif args.command == "open":
+            tag = _setup_arg(args)
+            plan_hold = "swing" if ((tag or {}).get("setup_params") or {}).get("horizon") == "swing" else None
+            if args.hold == "intraday" and plan_hold == "swing":
+                raise PaperError("--hold intraday disagrees with the swing plan in --from-plan")
             result = open_trade(args.symbol, args.qty, args.entry, args.stop, args.target,
-                                args.order_type, profile, now, setup=_setup_arg(args))
+                                args.order_type, profile, now, setup=tag, horizon=args.hold or plan_hold)
         elif args.command == "bar":
             result = update_bar(args.symbol, args.open, args.high, args.low, args.close, profile, now)
         elif args.command == "bars":

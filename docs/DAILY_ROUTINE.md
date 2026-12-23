@@ -30,8 +30,17 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
    [LIVE_TEST_CHECKLIST.md](LIVE_TEST_CHECKLIST.md).
 2. **Swing research (the default path at Rs 50,000).** `python3 trader-swing/swing.py --timeframe daily`
    (or `weekly`, `4h`, `1h`). It ranks charts on trend, RSI and relative strength against the NIFTY 50. It is
-   research only: there is no order path. Wider swing stops leave costs a small share of the risk, which
-   5-minute stops do not.
+   research only: there is no order path. To paper trade one name as a swing:
+   - `python3 trader-exit/exit.py plan --symbol SYM --entry PRICE --setup level --time "HH:MM AM" --hold swing
+     --stop atr:2 --write` (a stop 2 x the daily ATR, a 10-session hold, the exit date and any closure shown).
+   - `python3 trader-budget/size.py --write`, then `python3 trader-risk/check.py`.
+   - `python3 trader-paper/paper.py open --symbol SYM --qty N --entry PRICE --stop S --target T --from-plan
+     trader/plan.json`, then one `paper.py bar` with the day's OHLC each evening.
+   - `python3 trader-alerts/alerts.py add --from-plan` watches the stop and target through the exit date.
+
+   A swing trade is a delivery trade in India: STT on both sides, higher stamp duty and a DP charge on the
+   sell. At Rs 50,000 and Rs 500 risk, a stop needs about 6% of the price before costs fall under 10% of the
+   risk (ETERNAL, 23 Dec 2026), so many swing plans are COST-DOMINATED too. Sizing says so on each plan.
 3. **Daily scan.** `python3 trader-scanner/scan.py daily`. If it prints `STALE:`, Yahoo has not delivered
    yesterday's close yet: rerun later rather than trading on old data.
 4. **News on the hits.** `python3 trader-news/news.py --all`. Note any results, board meeting or legal item: a

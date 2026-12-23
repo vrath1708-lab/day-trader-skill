@@ -590,6 +590,69 @@ def check_trading_day(day):
         raise PlanError("%s is not a trading day (%s): no plan is made" % (day, why))
 
 
+SWING_HOLD_DEFAULT = 10     # sessions, counting the entry day
+SWING_HOLD_LIMIT = 60
+SWING_FILE_MAX_DAYS = 7     # calendar days between the swing research's last bar and the plan's day
+
+
+def swing_window(day, sessions):
+    """(exit_by date, closures) for a swing hold of `sessions` sessions, the entry day being the first.
+
+    closures lists each run of closed days inside the hold that includes a holiday or lasts three days
+    or more, so the gap risk is shown. A day in a year whose holiday calendar is not verified stops
+    the plan: the exit date would be a guess."""
+    held, d, closures, run = 1, day, [], []
+    while held < sessions:
+        d += datetime.timedelta(days=1)
+        if not market_config.calendar_known(d):
+            raise PlanError("a %d-session hold from %s runs into %d, whose %s holiday calendar is not verified, "
+                            "so the exit date cannot be counted: use a shorter --max-hold"
+                            % (sessions, day, d.year, market_config.current()["market"]))
+        ok, why = market_config.trading_day(d)
+        if ok:
+            if run:
+                closures.append(run)
+                run = []
+            held += 1
+        else:
+            run.append((d, why))
+    out = []
+    for r in closures:
+        holidays = [why.split(": ", 1)[-1] for _, why in r if why != "weekend"]
+        if holidays or len(r) >= 3:
+            out.append({"from": r[0][0].isoformat(), "to": r[-1][0].isoformat(), "days": len(r),
+                        "why": ", ".join(holidays) or "weekend"})
+    return d, out
+
+
+def swing_atr(path, sym, day):
+    """(ATR, detail) from the daily swing research file: atr_pct times its close, as of a bar before `day`."""
+    doc = read_json(path, "swing research (run trader-swing/swing.py --timeframe daily first)")
+    if doc.get("timeframe") != "daily":
+        raise PlanError("%s is %s research; a swing atr stop needs daily bars (swing.py --timeframe daily)"
+                        % (path, doc.get("timeframe")))
+    row = next((c for c in doc.get("candidates") or [] if isinstance(c, dict)
+                and str(c.get("symbol") or "").upper() == sym), None)
+    if row is None:
+        raise PlanError("%s has no %s row: give --stop price:X or pct:X instead" % (path, sym))
+    atr_pct, close, bar_date = row.get("atr_pct"), row.get("close"), row.get("bar_date")
+    if not isinstance(atr_pct, (int, float)) or not isinstance(close, (int, float)) or atr_pct <= 0 or close <= 0:
+        raise PlanError("%s has no usable ATR for %s" % (path, sym))
+    try:
+        bar_day = datetime.date.fromisoformat(str(bar_date))
+    except ValueError:
+        raise PlanError("%s has no bar date for %s" % (path, sym))
+    if bar_day >= day:
+        raise PlanError("the swing research for %s is dated %s, not before the plan's day %s: that would use "
+                        "the entry day's own bar" % (sym, bar_day, day))
+    if (day - bar_day).days > SWING_FILE_MAX_DAYS:
+        raise PlanError("the swing research for %s is from %s, more than %d days before %s: re-run swing.py "
+                        "--timeframe daily" % (sym, bar_day, SWING_FILE_MAX_DAYS, day))
+    atr = atr_pct / 100.0 * close
+    return atr, "daily ATR(14) %s (%s%% of the %s close %s, from %s)" % (
+        market_config.format_money(round(atr, 4), decimals=4), atr_pct, bar_day, num(D(close)), path)
+
+
 def check_not_past_flat_by(day, flat_by, now_utc):
     """Refuse a plan once its session's flat-by time has passed on the --now (or real) clock."""
     cutoff = datetime.datetime.combine(day, parse_hhmm(flat_by, "flat_by"))
@@ -611,6 +674,16 @@ def build_plan(a, now_utc):
         stop_text = "or-mid"
     stop_rule, stop_param = parse_stop(stop_text)
     target_rule, target_param = parse_target(a.target or "2R")
+    swing = getattr(a, "hold", "intraday") == "swing"
+    max_hold = getattr(a, "max_hold", None)
+    if not swing and max_hold is not None:
+        raise PlanError("--max-hold is for a swing plan: add --hold swing")
+    if swing:
+        max_hold = SWING_HOLD_DEFAULT if max_hold is None else max_hold
+        if not 2 <= max_hold <= SWING_HOLD_LIMIT:
+            raise PlanError("--max-hold wants 2 to %d sessions, got %s" % (SWING_HOLD_LIMIT, max_hold))
+        if a.flat_by:
+            raise PlanError("a swing plan has no flat-by time: drop --flat-by")
     day = None
     if info["date"]:
         try:
@@ -622,7 +695,12 @@ def build_plan(a, now_utc):
     check_trading_day(day)
     entry_time = parse_clock(info["entry_time"], "the entry time") if info["entry_time"] else None
     atr = atr_n = None
-    if stop_rule == "atr":
+    swing_detail = None
+    if stop_rule == "atr" and swing:
+        atr, swing_detail = swing_atr(getattr(a, "swing_file", None) or "trader/swing-watchlist.json",
+                                      info["symbol"], day)
+        atr_n = ATR_BARS
+    elif stop_rule == "atr":
         chart = load_chart(info["symbol"], info["interval"], day, a.offline)
         bars = session_bars(chart, day, info["interval"], info["entry_bar"], parse_now(a.now) if a.now else None)
         if len(bars) < 3:
@@ -631,8 +709,19 @@ def build_plan(a, now_utc):
         atr, atr_n = atr_of(bars)
     c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
                 atr, atr_n)
-    flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
-    check_not_past_flat_by(day, flat_by, now_utc)
+    if swing_detail:
+        c["stop_label"] = "%s x daily ATR(14) under the entry" % num(stop_param)
+        c["stop_detail"] = swing_detail
+    exit_by = closures = None
+    if swing:
+        s = session(day)
+        if entry_time and s and entry_time >= s[1]:
+            raise PlanError("the entry at %s is at or after the %s close on %s" % (ampm(entry_time), ampm(s[1]), day))
+        flat_by, flat_note = None, ""
+        exit_by, closures = swing_window(day, max_hold)
+    else:
+        flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
+        check_not_past_flat_by(day, flat_by, now_utc)
     orr = None
     if info["or_high"] is not None and info["or_low"] is not None:
         orr = {"high": float(cents(info["or_high"])), "low": float(cents(info["or_low"])),
@@ -648,6 +737,13 @@ def build_plan(a, now_utc):
     provider = info.get("data_provider") or market_data.provider_for(info["symbol"])
     if provider:
         plan["data_provider"] = provider
+    if swing:
+        plan["setup"] = "swing-" + info["setup"]
+        plan["horizon"] = "swing"
+        plan["max_hold_sessions"] = max_hold
+        plan["exit_by"] = exit_by.isoformat()
+        plan["closures"] = closures
+        plan["setup_params"] = {"horizon": "swing", "max_hold_sessions": max_hold}
     if atr is not None:
         plan["atr"] = round(atr, 4)
         plan["atr_bars"] = atr_n
@@ -675,7 +771,9 @@ def build_plan(a, now_utc):
 
 def describe(plan):
     day = datetime.date.fromisoformat(plan["date"])
-    setup = {"orb": "opening-range breakout", "level": "close above a level"}.get(plan["setup"], plan["setup"])
+    setup = {"orb": "opening-range breakout", "level": "close above a level",
+             "swing-level": "swing: close above a level",
+             "swing-orb": "swing: opening-range breakout"}.get(plan["setup"], plan["setup"])
     e = D(plan["entry"])
     risk = D(plan["risk_per_share"])
     pct = (risk / e * 100).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -692,11 +790,38 @@ def describe(plan):
     out.append("  Target        %s  %s" % (money(plan["target"]), plan["target_label"]))
     out.append("  Risk a share  %s (%s%% of the entry)" % (money(plan["risk_per_share"]), pct))
     out.append("  Reward:risk   %s" % ratio(plan["reward_risk"]))
-    out.append("  Flat by       %s %s, win or lose: no overnight hold"
-                % (plan["flat_by"], market_config.current()["timezone_label"]))
+    if plan.get("horizon") == "swing":
+        out.extend(swing_lines(plan))
+    else:
+        out.append("  Flat by       %s %s, win or lose: no overnight hold"
+                   % (plan["flat_by"], market_config.current()["timezone_label"]))
     out.append("Set before the entry. If price hits the stop, you are out; never move it further away.")
     out.append(NOTE)
     return out
+
+
+def swing_lines(plan):
+    """The hold and gap-risk lines of a swing plan (shared with trader-budget's wording)."""
+    exit_by = datetime.date.fromisoformat(plan["exit_by"])
+    n = int(plan["max_hold_sessions"])
+    out = ["  Hold          swing, up to %d sessions: exit at the close on %s if neither the stop nor the "
+           "target hits" % (n, exit_by.strftime("%a %Y-%m-%d"))]
+    gap = "%d overnight hold%s" % (n - 1, "" if n == 2 else "s")
+    long_ones = ["%s (%s, %d days)" % (span(c), c["why"], c["days"]) for c in plan.get("closures") or []]
+    if long_ones:
+        gap += ", including the closure%s %s" % ("" if len(long_ones) == 1 else "s", "; ".join(long_ones))
+    out.append("  Gap risk      %s: the price can open past the stop, so the loss can be larger than planned"
+               % gap)
+    return out
+
+
+def span(c):
+    a, b = datetime.date.fromisoformat(c["from"]), datetime.date.fromisoformat(c["to"])
+    if a == b:
+        return a.strftime("%d %b %Y")
+    if a.year == b.year and a.month == b.month:
+        return "%s-%s" % (a.strftime("%d"), b.strftime("%d %b %Y"))
+    return "%s to %s" % (a.strftime("%d %b %Y"), b.strftime("%d %b %Y"))
 
 
 def cmd_plan(a):
@@ -718,7 +843,11 @@ def cmd_plan(a):
         print("Note: " + w)
     if a.write:
         print("Wrote %s." % a.write)
-    print("Next: /trader-timemachine replays it, then /trader-budget sizes it to your max loss. Nothing was placed.")
+    if plan.get("horizon") == "swing":
+        print("Next: /trader-budget sizes it to your max loss (the Time Machine replays day trades only). "
+              "Nothing was placed.")
+    else:
+        print("Next: /trader-timemachine replays it, then /trader-budget sizes it to your max loss. Nothing was placed.")
     return 0
 
 
@@ -727,7 +856,9 @@ def cmd_show(a):
         print("No plan at %s yet. Make one: exit.py plan --write" % a.plan)
         return 1
     plan = read_json(a.plan, "plan")
-    for k in ("symbol", "date", "entry", "stop", "target", "risk_per_share", "reward_risk", "flat_by"):
+    need = ("symbol", "date", "entry", "stop", "target", "risk_per_share", "reward_risk")
+    need += ("max_hold_sessions", "exit_by") if plan.get("horizon") == "swing" else ("flat_by",)
+    for k in need:
         if plan.get(k) is None:
             raise PlanError("%s is missing %r: make a new plan with exit.py plan --write" % (a.plan, k))
     if a.json:
@@ -760,6 +891,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--stop", help="or-mid (orb default), or-low, price:X, pct:X, atr:K")
     p.add_argument("--target", help="2R (default), 1R, 1.5R, price:X")
     p.add_argument("--flat-by", help="HH:MM market-local (default: configured flat-by time)")
+    p.add_argument("--hold", choices=["intraday", "swing"], default="intraday",
+                   help="intraday (default: flat by the close) or swing (held overnight, up to --max-hold sessions)")
+    p.add_argument("--max-hold", type=int, help="swing only: sessions to hold at most, the entry day included "
+                   "(default %d)" % SWING_HOLD_DEFAULT)
+    p.add_argument("--swing-file", default="trader/swing-watchlist.json",
+                   help="swing only: daily swing research whose ATR an atr:K stop uses")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--offline", metavar="PATH", help="saved Yahoo chart JSON for an atr stop")
     p.add_argument("--now", help='pretend it is this market-local time, e.g. "2026-10-19 10:15"')
