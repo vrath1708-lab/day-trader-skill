@@ -1,0 +1,142 @@
+{
+  "market": "IN",
+  "exchange": "NSE",
+  "data_provider": "yahoo",
+  "budget": 50000,
+  "cash_buffer_pct": 10,
+  "max_position_pct": 75,
+  "max_open_positions": 3,
+  "max_order_inr": 40000,
+  "min_order_inr": 100,
+  "max_loss_per_trade_inr": 500,
+  "max_daily_loss_inr": 1500,
+  "max_weekly_loss_inr": 0,
+  "risk_profile": null,
+  "risk_profiles": {},
+  "max_drawdown_pct": 0,
+  "max_portfolio_exposure_pct": 100,
+  "max_sector_exposure_pct": 0,
+  "max_correlation": 0,
+  "correlation_history_file": "",
+  "correlation_lookback_sessions": 60,
+  "atr_stop_multiple": 0,
+  "gap_risk_atr_multiple": 0,
+  "max_trades_per_day": 3,
+  "max_orders_per_day": 10,
+  "min_reward_risk": 1.5,
+  "require_stop": true,
+  "no_entries_before": "09:30",
+  "no_entries_after": "15:00",
+  "flat_by": "15:15",
+  "broker": "ticket_only",
+  "paper": true,
+  "blocked": [],
+  "allow_options": false,
+  "allow_margin": false,
+  "allow_short": false,
+  "swing": {
+    "history_period": "2y",
+    "intraday_period": "60d",
+    "weekly_period": "5y",
+    "four_hour_period": "6mo",
+    "min_history_bars": 200,
+    "relative_strength_bars": 63,
+    "max_symbols": 200,
+    "min_average_volume": 0,
+    "fundamentals_file": "",
+    "indicator_periods": {
+      "ema_fast": 20,
+      "ema_mid": 50,
+      "ema_slow": 200,
+      "rsi": 14,
+      "macd_fast": 12,
+      "macd_slow": 26,
+      "macd_signal": 9,
+      "volume": 20,
+      "atr": 14,
+      "weekly_fast": 20,
+      "weekly_slow": 50
+    },
+    "momentum_rsi_target": 60,
+    "momentum_rsi_penalty_per_point": 2.5,
+    "relative_strength_score_per_pct": 5,
+    "relative_volume_score_cap": 2,
+    "score_weights": {
+      "trend": 0.35,
+      "momentum": 0.2,
+      "relative_strength": 0.25,
+      "volume": 0.1,
+      "fundamentals": 0.1
+    },
+    "fundamental_max_age_days": 180,
+    "fundamental_thresholds": {
+      "roe_pct_min": 15,
+      "revenue_growth_yoy_pct_min": 0,
+      "debt_equity_max": 1,
+      "pe_ratio_max": 40
+    }
+  },
+  "timemachine_validation": {
+    "lookback_sessions": 20,
+    "neutral_band_pct": 2.0,
+    "holdout_fraction": 0.3,
+    "forward_folds": 3,
+    "confidence_level": 0.95
+  },
+  "sector_rotation": {
+    "indices": {
+      "NIFTY Bank": "^NSEBANK",
+      "NIFTY IT": "^CNXIT",
+      "NIFTY Auto": "^CNXAUTO",
+      "NIFTY Pharma": "^CNXPHARMA",
+      "NIFTY FMCG": "^CNXFMCG",
+      "NIFTY Metal": "^CNXMETAL",
+      "NIFTY Energy": "^CNXENERGY",
+      "NIFTY Realty": "^CNXREALTY",
+      "NIFTY PSU Bank": "^CNXPSUBANK",
+      "NIFTY Consumption": "^CNXCONSUM"
+    },
+    "periods": {
+      "1w": 5,
+      "1m": 21,
+      "3m": 63
+    },
+    "ema_fast": 20,
+    "ema_slow": 50
+  },
+  "trade_scoring": {
+    "daily_weights": {
+      "trend_alignment": 0.3,
+      "market_structure": 0.4,
+      "momentum": 0.3,
+      "industry_breadth": 0.15,
+      "event_risk": 0.15
+    },
+    "orb_weights": {
+      "market_structure": 0.5,
+      "momentum": 0.3,
+      "data_quality": 0.2,
+      "industry_breadth": 0.15,
+      "event_risk": 0.15
+    },
+    "orb_breakout_scale_pct": 0.5,
+    "context": {
+      "sector_max_age_days": 5,
+      "min_industry_observed": 3,
+      "news_max_age_hours": 24,
+      "event_window_hours": 48,
+      "event_risk_scores": {
+        "halt": 0,
+        "risk": 0,
+        "legal": 30,
+        "earnings": 50,
+        "results": 50,
+        "board_meeting": 60,
+        "merger_acquisition": 60,
+        "fundraising": 60
+      }
+    }
+  },
+  "default_path": "swing",
+  "reduced_liquidity_day": true
+}

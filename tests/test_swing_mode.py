@@ -313,6 +313,17 @@ class TimeMachineAndTicket(Workspace):
         with self.assertRaisesRegex(tm.TMError, "swing plan.*Nothing was replayed"):
             tm.normalize_plan(self.read("trader/plan.json"))
 
+    def test_india_tickets_for_a_swing_are_delivery_cnc_not_intraday_mis(self):
+        self.swing_plan()
+        run(size, ["--now", NOW, "--write"])
+        order = self.read("trader/orders.json")["orders"][0]
+        self.assertEqual(ticket.india_order_ticket(order)["product_type"], "CNC")
+        intraday = dict(order, plan=dict(order["plan"], horizon=None))
+        self.assertEqual(ticket.india_order_ticket(intraday)["product_type"], "MIS")
+        run(ticket, ["flatten", "--symbol", "ETERNAL", "--qty", "23", "--now", "2027-01-06 15:10"])
+        sell = self.read("trader/orders.json")["orders"][0]
+        self.assertEqual(ticket.india_order_ticket(sell)["product_type"], "CNC")
+
     def test_flatten_ticket_names_the_swing_exit(self):
         self.swing_plan()
         code, out, err = run(ticket, ["flatten", "--symbol", "ETERNAL", "--qty", "23",

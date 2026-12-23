@@ -109,6 +109,18 @@ class Repo(unittest.TestCase):
         self.assertIn("Copyright (c) 2026 Jake Schincariol", licence)
         self.assertIn("Copyright (c) 2026 vrath1708-lab", licence)
 
+    def test_the_india_example_config_loads_in_rupees(self):
+        import market_config
+        saved = market_config.current()
+        try:
+            cfg = market_config.load_config(os.path.join(ROOT, "trader-budget", "config.india.example.json"))
+        finally:
+            market_config.configure(saved)
+        self.assertEqual((cfg["market"], cfg["exchange"], cfg["broker"], cfg["paper"]), ("IN", "NSE", "ticket_only", True))
+        self.assertEqual((cfg["budget"], cfg["max_loss_per_trade_inr"], cfg["flat_by"]), (50000, 500, "15:15"))
+        with open(os.path.join(ROOT, "trader-budget", "config.india.example.json"), encoding="utf-8") as fh:
+            self.assertFalse([k for k in json.load(fh) if k.endswith("_usd")])
+
     def test_readme_carries_the_reel_copy(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = " ".join(fh.read().split())

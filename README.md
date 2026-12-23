@@ -72,10 +72,13 @@ or in the `SEC_USER_AGENT` environment variable.
 
 ## Market selection and Indian setup
 
-The shared `trader/config.json` controls the market for the skills. Start by
-copying `trader-budget/config.example.json` to `trader/config.json`; US is the
-default and preserves Nasdaq Trader, New York time, USD and US broker flows.
-For India, set `"market": "IN"`. That profile uses Asia/Kolkata, NSE hours
+The shared `trader/config.json` controls the market for the skills. **For India, start by copying
+`trader-budget/config.india.example.json` to `trader/config.json`**: NSE, a Rs 50,000 budget, Rs 500 max
+loss per trade, Rs 1,500 daily loss limit, entries 09:30 to 15:00, flat by 15:15, manual tickets, paper,
+and swing research as the default path. Change the money limits to your own. (`config.example.json` is the
+US file: dollar limits, New York time and the US broker flow. Copying it and only setting
+`"market": "IN"` leaves a 5,000 budget and a 50 max loss, far too small for Indian costs.)
+The `"market": "IN"` profile uses Asia/Kolkata, NSE hours
 09:15-15:30, INR, Yahoo's `.NS` suffix and a flatten alert 15 minutes before
 the configured close. NSE is the default exchange; set `"exchange": "BSE"` to
 select BSE's calendar, `.BO` suffix and `^BSESN` swing benchmark.
@@ -91,7 +94,7 @@ value and the value used: `no_entries_after` 15:30 (at the India close, so
 silence the note.
 
 The bundled NSE and BSE trading and settlement calendars are verified for
-2026. Settlement-only holidays do not close the regular trading session.
+2026, and the NSE trading calendar for 2027 too. Settlement-only holidays do not close the regular trading session.
 Muhurat sessions are reported separately and are never treated as normal
 weekday sessions. When an Indian exchange calendar is missing for a year, the
 clock and session checks fail closed instead of assuming weekdays are trading
@@ -634,7 +637,7 @@ trader-entry/       SKILL.md, entry.py
 trader-exit/        SKILL.md, exit.py
 trader-timemachine/ SKILL.md, timemachine.py
 trader-risk/        SKILL.md, check.py
-trader-budget/      SKILL.md, size.py, config.example.json, targets.example.json
+trader-budget/      SKILL.md, size.py, config.india.example.json, config.example.json (US), targets.example.json
 trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json

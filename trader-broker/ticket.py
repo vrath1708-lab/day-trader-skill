@@ -435,7 +435,9 @@ def india_order_ticket(order):
         "limit_price": _str_num(order["limit_price"]) if order.get("limit_price") is not None else None,
         "stop": _str_num(stop) if stop is not None else None,
         "target": _str_num(target) if target is not None else None,
-        "product_type": profile["product_type"],
+        # a swing plan is held overnight: delivery (CNC). MIS is squared off by the broker before the
+        # close, and selling a delivery holding as MIS would open an intraday short instead of closing it.
+        "product_type": "CNC" if plan.get("horizon") == "swing" else profile["product_type"],
     }
 
 
@@ -750,6 +752,8 @@ def cmd_flatten(a):
            % (flat_by, market_config.current()["timezone_name"], sym, source))
     order = {"symbol": sym, "side": "sell", "qty": _str_num(qty), "type": "market", "time_in_force": "day",
              "why": why}
+    if swing:
+        order["plan"] = {"horizon": "swing", "exit_by": plan.get("exit_by")}   # the India ticket sells it as CNC
     old = read_json(a.orders, "orders", required=False)
     replaced = len(old.get("orders", [])) if isinstance(old, dict) else 0
     doc = {"created_by": "trader-broker", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "status": "proposed",

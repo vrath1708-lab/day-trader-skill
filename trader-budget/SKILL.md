@@ -41,7 +41,7 @@ another day is refused: make a new one with trader-exit.
 
 | file | what |
 | --- | --- |
-| `trader/config.json` | the rules (start from `config.example.json` in this folder) |
+| `trader/config.json` | the rules (start from `config.india.example.json`, or `config.example.json` for the US) |
 | `trader/plan.json` | the trade: entry, stop, target, setup, flat-by time (trader-exit writes it) |
 | `trader/prices.json` | optional: a fresh price above the plan's entry means a bigger risk (trader-alerts writes it) |
 | `trader/portfolio.json` | optional: its cash caps the size (trader-broker keeps it) |
@@ -49,8 +49,8 @@ another day is refused: make a new one with trader-exit.
 
 ## Step 1: set the rules once
 
-If `trader/config.json` does not exist, copy `config.example.json` into
-`trader/config.json` and ask the user for each value in plain words:
+If `trader/config.json` does not exist, copy `config.india.example.json` (India) or
+`config.example.json` (US) into `trader/config.json` and ask the user for each value in plain words:
 
 - **budget**: how much money this is for. Only money they can afford to lose.
 - **cash_buffer_pct**: how much always stays in cash (default 10).
