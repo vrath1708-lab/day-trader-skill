@@ -1,6 +1,6 @@
 # Overnight 3 progress (Wed 23 Dec 2026, in order of completion)
 
-Work started at about 01:57 IST (system clock). Earlier drafts of this log carried later times that were estimates, not readings, so they've been removed.
+Work started at about 07:27 IST. (Correction, 23 Dec: this line first said 01:57 IST. That reading came from Git Bash's `date`, which doesn't know Asia/Kolkata and showed UTC instead. The trading tools use Python and were not affected.)
 
 - Started `overnight-3` from `overnight-2` (677a25d). Baseline: 831 tests OK, smoke test passed.
 - **Task 1 done.**

@@ -6,7 +6,7 @@ The tool is ready for a supervised **paper** session on Thursday 24 Dec. The
 market is also open today, Wed 23 Dec.
 
 **Test results:** the full suite passes, now 874 tests, up from 831. The India
-offline smoke test passes too. A real `morning` run against live Yahoo at 02:23
+offline smoke test passes too. A real `morning` run against live Yahoo at about 07:53
 IST ended in GO.
 
 **What changed:**

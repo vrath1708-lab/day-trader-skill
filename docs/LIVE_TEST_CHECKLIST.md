@@ -71,8 +71,14 @@ skill folder (for example `"E:/trader skill/day-trader-skill"`).
 ## Compare Angel One with Yahoo (once, any time after 10:00)
 
 ```
-python3 PATH/scripts/compare_providers.py --live --a yahoo --b angelone --symbols INFY,RELIANCE,TCS --interval 5m --days 1
+python3 PATH/scripts/compare_providers.py --live --a yahoo --b angelone --symbols INFY --interval 5m --days 1
 ```
+
+One symbol per run, and wait 2 minutes or more between Angel One requests. On
+23 Dec 2026 a second request about a minute after the first was refused with
+"exceeding access rate" (HTTP 403); one 2 minutes later worked. Repeating a
+refused request seems to extend the block. Use Yahoo for scans and Angel One for
+spot checks until the real limit is known.
 
 Look for:
 
@@ -81,6 +87,13 @@ Look for:
 - **OHLC differences over 0.1%.** A few cents is normal; whole rupees isn't.
 - **A timestamp offset.** Both should label a bar by its start time.
 - **Volume differences.** Yahoo's are often lower.
+
+What the first live comparison showed (INFY, 18-23 Dec 2026, 256 common 5-minute
+bars): every bar matched within tolerance except the 09:15 one. There Yahoo
+reported zero volume and an open equal to its high (1,103.10 against Angel One's
+1,098.20 open and 1,109.00 high on 18 Dec). Angel One's 09:15 candle looks like
+the real one, so the opening-range high can differ by up to a rupee or two
+between providers (1,124.00 on Yahoo against 1,124.70 on Angel One on 23 Dec).
 
 Write down what you see. The tool makes no claim about which provider is
 right.
