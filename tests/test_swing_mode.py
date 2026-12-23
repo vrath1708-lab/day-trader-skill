@@ -5,6 +5,7 @@ import datetime
 import io
 import json
 import os
+import runpy
 import shutil
 import tempfile
 import unittest
@@ -22,6 +23,8 @@ paper = load("trader-paper", "paper")
 alerts = load("trader-alerts", "alerts")
 tm = load("trader-timemachine", "timemachine")
 ticket = load("trader-broker", "ticket")
+daily = runpy.run_path(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    "scripts", "daily.py"))
 
 CONFIG = {"market": "IN", "data_provider": "yahoo", "budget": 50000, "cash_buffer_pct": 10,
           "max_position_pct": 75, "max_open_positions": 3, "max_order_inr": 40000, "min_order_inr": 100,
@@ -317,6 +320,194 @@ class TimeMachineAndTicket(Workspace):
         self.assertEqual(code, 0, err)
         self.assertIn("swing exit; planned exit by the close on 2027-01-06", out)
         self.assertIn("swing exit", self.read("trader/orders.json")["orders"][0]["why"])
+
+
+# ---------------------------------------------------------------- auto stop, trailing stop, evening update
+
+def chart_json(bars):
+    """A Yahoo-shaped chart from [(local IST datetime, open, high, low, close)]."""
+    stamps = [int((t - datetime.timedelta(hours=5, minutes=30)).replace(tzinfo=datetime.timezone.utc).timestamp())
+              for t, *_ in bars]
+    cols = list(zip(*[b[1:] for b in bars])) if bars else [(), (), (), ()]
+    return json.dumps({"chart": {"result": [{"meta": {"symbol": "ETERNAL.NS"}, "timestamp": stamps,
+                                             "indicators": {"quote": [{"open": list(cols[0]), "high": list(cols[1]),
+                                                                       "low": list(cols[2]), "close": list(cols[3]),
+                                                                       "volume": [1000] * len(bars)}]}}],
+                                 "error": None}})
+
+
+def day_bar(iso, o, h, low, c):
+    return (datetime.datetime.combine(datetime.date.fromisoformat(iso), datetime.time(9, 15)), o, h, low, c)
+
+
+def entry_day_rest(last="15:25"):
+    """5-minute bars on 23 Dec from 12:40 (after the 12:36 entry) to `last`, near 407."""
+    out, t = [], datetime.datetime(2026, 12, 23, 12, 40)
+    end = datetime.datetime.combine(t.date(), datetime.time(*map(int, last.split(":"))))
+    while t <= end:
+        out.append((t, 406.5, 408.0, 405.0, 407.0))
+        t += datetime.timedelta(minutes=5)
+    return out
+
+
+DAYS = [day_bar("2026-12-23", 400, 409, 396, 407), day_bar("2026-12-24", 407, 420, 405, 418),
+        day_bar("2026-12-28", 418, 430, 416, 428), day_bar("2026-12-29", 428, 429, 395, 402)]
+
+
+class AutoStopAndTrail(Workspace):
+    def test_auto_stop_takes_the_cost_floor_when_it_is_wider_than_two_atr(self):
+        code, out, err = self.plan("--hold", "swing", "--stop", "auto", "--exit", "trail:3", "--target", "3R")
+        self.assertEqual(code, 0, err)
+        plan = self.read("trader/plan.json")
+        # 2 x ATR is 4.76 %; the delivery cost floor for a INR 500 risk at 406.45 is 6.45 %
+        self.assertEqual(plan["stop"], 380.23)
+        self.assertEqual(plan["stop_rule"], "auto")
+        self.assertIn("auto, the cost floor: 2 x daily ATR is 4.76%; cost floor 6.45%", plan["stop_detail"])
+        self.assertEqual(plan["exit_rule"], {"type": "trail", "atr_multiple": 3.0, "atr": 9.6702})
+        self.assertEqual(plan["setup_params"]["exit_rule"], "trail:3")
+        self.assertIn("Trailing stop 3 x daily ATR", out)
+        # sized exactly as the floor assumed: costs just under 10 % of the risk, no COST-DOMINATED label
+        code, sized, err = run(size, ["--now", NOW])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Size: 17 shares", sized)
+        self.assertNotIn("COST-DOMINATED", sized)
+
+    def test_auto_stop_takes_two_atr_when_that_is_wider(self):
+        doc = json.loads(json.dumps(SWING_FILE))
+        doc["candidates"][0]["atr_pct"] = 4.0               # 2 x ATR = 7.83 % of the entry, over the floor
+        self.write("trader/swing-watchlist.json", doc)
+        code, _, err = self.plan("--hold", "swing", "--stop", "auto")
+        self.assertEqual(code, 0, err)
+        self.assertIn("auto, 2 x daily ATR", self.read("trader/plan.json")["stop_detail"])
+
+    def test_risk_floor_matches_how_the_budget_sizes(self):
+        model = market_costs.delivery_model(market_costs.DEFAULT_INDIA_COST_MODEL)
+        self.assertEqual(market_costs.risk_floor_pct(406.45, 500, model), 6.45)
+        self.assertEqual(market_costs.risk_floor_pct(406.45, 500, market_costs.DEFAULT_INDIA_COST_MODEL), 2.45)
+        self.assertIsNone(market_costs.risk_floor_pct(50000, 500, model))   # INR 500 buys no share at a 1 % stop
+
+    def test_bad_auto_and_trail_flags(self):
+        for extra, word in ((["--stop", "auto"], "add --hold swing"),
+                            (["--stop", "price:387.10", "--exit", "trail:3"], "add --hold swing"),
+                            (["--hold", "swing", "--stop", "auto", "--exit", "trail:20"], "0.5 to 10"),
+                            (["--hold", "swing", "--stop", "auto", "--exit", "sideways"], "target or trail:K")):
+            code, _, err = self.plan(*extra)
+            self.assertEqual(code, 1, extra)
+            self.assertIn(word, err)
+        cfg = dict(CONFIG)
+        del cfg["max_loss_per_trade_inr"]
+        self.write("trader/config.json", cfg)
+        code, _, err = self.plan("--hold", "swing", "--stop", "auto")
+        self.assertIn("needs max_loss_per_trade_inr", err)
+
+
+class RaiseStop(Workspace):
+    def setUp(self):
+        super().setUp()
+        paper.initialize(50000, market_config.current(), "2026-12-23T09:00:00", project_root=self.d)
+        paper.open_trade("ETERNAL", 17, 406.45, 380.23, 485.11, "market", market_config.current(),
+                         "2026-12-23T12:36:00", project_root=self.d)
+
+    def test_a_stop_only_rises_and_stays_under_the_price(self):
+        cfg = market_config.current()
+        with self.assertRaisesRegex(paper.PaperError, "only ever raised"):
+            paper.raise_stop("ETERNAL", 379, cfg, "2026-12-23T15:30:00", project_root=self.d)
+        with self.assertRaisesRegex(paper.PaperError, "at or above the last price"):
+            paper.raise_stop("ETERNAL", 406.45, cfg, "2026-12-23T15:30:00", project_root=self.d)
+        paper.update_bar("ETERNAL", 407, 420, 405, 418, cfg, "2026-12-24T15:30:00", project_root=self.d)
+        code, out, _ = run(paper, ["raise-stop", "--symbol", "ETERNAL", "--stop", "410", "--now",
+                                   "2026-12-24T15:31:00"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("from INR 380.23 to INR 410.00", out)
+        pos = self.read("trader/paper/state.json")["positions"][0]
+        self.assertEqual((pos["stop"], pos["initial_stop"]), (410.0, 380.23))   # above the entry: still valid
+
+
+class EveningSwingUpdate(Workspace):
+    def setUp(self):
+        super().setUp()
+        paper.initialize(50000, market_config.current(), "2026-12-23T09:00:00", project_root=self.d)
+
+    def open_swing(self, *extra):
+        code, _, err = self.plan("--hold", "swing", "--stop", "auto", "--exit", "trail:3", "--target", "3R", *extra)
+        self.assertEqual(code, 0, err)
+        plan = self.read("trader/plan.json")
+        code, out, _ = run(paper, ["open", "--symbol", "ETERNAL", "--qty", "17", "--entry", "406.45", "--stop",
+                                   str(plan["stop"]), "--target", str(plan["target"]), "--from-plan",
+                                   "trader/plan.json", "--now", "2026-12-23T12:36:00"])
+        self.assertEqual(code, 0, out)
+
+    def evening(self, now, days=DAYS, rest=None):
+        rest = entry_day_rest() if rest is None else rest
+        seen = []
+
+        def chart(sym, interval, rng):
+            seen.append((sym, interval))
+            return chart_json(days if interval == "1d" else rest)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = daily["main"](["evening", "--now", now, "--root", self.d], chart=chart)
+        return code, out.getvalue(), seen
+
+    def state(self):
+        return self.read("trader/paper/state.json")
+
+    def test_trailing_stop_rises_each_evening_and_cuts_the_loss(self):
+        self.open_swing()
+        code, out, _ = self.evening("2026-12-29 16:00")
+        self.assertEqual(code, 0, out)
+        raised = [e for e in self.state()["events"] if e["type"] == "stop_raised"]
+        # 24 Dec: highest close 418 - 3 x 9.6702 = 388.99 -> 388.95; 28 Dec: 428 -> 398.95
+        self.assertEqual([(e["from"], e["to"]) for e in raised], [(380.23, 388.95), (388.95, 398.95)])
+        trade = self.state()["closed_trades"][-1]
+        self.assertEqual((trade["exit_reason"], trade["exit_price"]), ("stop", 398.95))
+        self.assertIn("trailing stop raised from 380.23 to 388.95", out)
+        self.assertIn("closed it at 398.95 (stop)", out)
+        self.assertNotIn("STILL OPEN", out)
+
+    def test_the_stop_alert_follows_the_trailing_stop(self):
+        self.open_swing()
+        rules = alerts.rules_from_plan(self.read("trader/plan.json"), "15:15", datetime.date(2026, 12, 23))
+        self.write("trader/alerts.json", {"rules": rules})
+        code, out, _ = self.evening("2026-12-28 16:00")
+        self.assertIn("the stop alert moved too", out)
+        stop = [r for r in self.read("trader/alerts.json")["rules"] if r["id"] == "eternal-plan-stop"][0]
+        self.assertEqual(stop["price"], 398.95)
+        self.assertEqual(self.state()["positions"][0]["stop"], 398.95)
+
+    def test_the_exit_date_closes_at_the_close(self):
+        self.open_swing("--max-hold", "2")                        # 23 and 24 Dec: exit by the 24th
+        code, out, _ = self.evening("2026-12-24 16:00")
+        self.assertEqual(code, 0, out)
+        trade = self.state()["closed_trades"][-1]
+        self.assertEqual((trade["exit_reason"], trade["exit_price"]), ("time_exit", 418.0))
+        self.assertIn("the hold's exit date 2026-12-24: closed at the close 418.0", out)
+
+    def test_a_missing_session_stops_the_update_and_a_rerun_carries_on(self):
+        self.open_swing()
+        gap = [DAYS[0], DAYS[2]]                                  # no 24 Dec bar yet
+        code, out, _ = self.evening("2026-12-28 16:00", days=gap)
+        self.assertIn("no complete 2026-12-24 bar yet; stopped before it, nothing filled", out)
+        pos = self.state()["positions"][0]
+        self.assertEqual(pos["last_bar_at"], "2026-12-23T15:30:00")
+        code, out, _ = self.evening("2026-12-28 16:00")
+        pos = self.state()["positions"][0]
+        self.assertEqual((pos["last_bar_at"], pos["stop"]), ("2026-12-28T15:30:00", 398.95))
+
+    def test_a_partial_entry_day_is_not_fed(self):
+        self.open_swing()
+        code, out, _ = self.evening("2026-12-23 16:00", rest=entry_day_rest("13:35"))
+        self.assertIn("do not reach the 15:30 close yet (last 13:35); not fed", out)
+        self.assertIsNone(self.state()["positions"][0]["last_bar_at"])
+
+    def test_during_the_session_there_is_nothing_to_feed_and_day_trades_still_fail(self):
+        self.open_swing()
+        paper.open_trade("TCS", 1, 3200, 3150, 3300, "market", market_config.current(), "2026-12-23T10:00:00",
+                         project_root=self.d)
+        code, out, seen = self.evening("2026-12-23 16:00")
+        self.assertEqual(code, 1)                                 # the day trade left open is still a FAIL
+        self.assertIn("STILL OPEN after the close: TCS", out)
+        self.assertNotIn("STILL OPEN after the close: ETERNAL", out)
 
 
 if __name__ == "__main__":

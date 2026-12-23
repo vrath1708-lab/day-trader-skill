@@ -177,7 +177,8 @@ def _read_state(profile, project_root=None):
         _number(position.get("mark_price"), "stored mark")
         _number(position.get("entry_cost"), "stored entry cost", positive=False)
         _timestamp(position.get("opened_at"), "stored entry time")
-        if not stop < entry < target:
+        raised = position.get("initial_stop") is not None
+        if not (stop < target if raised else stop < entry < target):
             raise PaperError("%s contains invalid stop/target levels for %s" % (STATE_RELATIVE_PATH, symbol))
         if position.get("last_bar_at"):
             _timestamp(position["last_bar_at"], "stored last bar time")
@@ -234,7 +235,7 @@ def initialize(capital, profile, now, project_root=None, reset=False, confirmati
 
 
 def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, project_root=None, setup=None,
-               horizon=None):
+               horizon=None, swing_plan=None):
     """setup: an optional trade_setup tag ({"setup", "setup_params", "setup_version"}) kept on the trade.
     horizon: "swing" for a position held overnight (delivery costs); also read from the tag's setup_params."""
     params = (setup or {}).get("setup_params") if isinstance((setup or {}).get("setup_params"), dict) else {}
@@ -284,6 +285,9 @@ def open_trade(symbol, quantity, entry, stop, target, order_type, profile, now, 
     }
     if horizon == "swing":
         position["horizon"] = "swing"
+        for key in ("exit_by", "max_hold_sessions", "exit_rule"):
+            if (swing_plan or {}).get(key) is not None:
+                position[key] = swing_plan[key]
     name, params, version = trade_setup.read(setup or {})
     if name is not None:
         position.update({"setup": name, "setup_params": params,
@@ -426,6 +430,37 @@ def close_trade(symbol, price, profile, now, reason="manual", project_root=None)
             "safety": "PAPER SIMULATION ONLY - NOT SENT TO A BROKER"}
 
 
+def raise_stop(symbol, new_stop, profile, now, project_root=None, why="manual"):
+    """Raise an open position's stop (a trailing stop). Never lowers it, never at or above the last
+    mark or the target. The first raise keeps the original as initial_stop."""
+    path, state = _read_state(profile, project_root)
+    symbol = _symbol(symbol, profile)
+    new_stop = _number(new_stop, "new stop")
+    matching = [position for position in state["positions"] if position["symbol"] == symbol]
+    if not matching:
+        raise PaperError("no open paper position for %s" % symbol)
+    position = matching[0]
+    old = position["stop"]
+    if new_stop <= old:
+        raise PaperError("a stop is only ever raised: %s is not above the current stop %s"
+                         % (market_config.format_money(new_stop), market_config.format_money(old)))
+    if new_stop >= position["mark_price"]:
+        raise PaperError("the new stop %s is at or above the last price %s: it would already be hit"
+                         % (market_config.format_money(new_stop), market_config.format_money(position["mark_price"])))
+    if new_stop >= position["target"]:
+        raise PaperError("the new stop is at or above the target")
+    timestamp = _timestamp(now, "time")
+    if timestamp < _timestamp(position["opened_at"], "entry time"):
+        raise PaperError("cannot raise a stop before the entry")
+    position.setdefault("initial_stop", old)
+    position["stop"] = new_stop
+    state["events"].append({"type": "stop_raised", "trade_id": position["trade_id"], "symbol": symbol,
+                            "from": old, "to": new_stop, "why": why, "at": now})
+    _write(path, state, now)
+    return {"status": "stop_raised", "symbol": symbol, "trade_id": position["trade_id"], "from": old,
+            "to": new_stop, "safety": "PAPER SIMULATION ONLY - NOT SENT TO A BROKER"}
+
+
 REASON_WORDS = {
     "stop": "stop",
     "stop_gap": "opened through the stop; filled at the open",
@@ -434,6 +469,7 @@ REASON_WORDS = {
     "target_gap_conservative_fill": "opened past the target; filled at the target",
     "flat_by": "flat-by time; closed at the bar's close",
     "manual": "manual",
+    "time_exit": "the swing hold's exit date; closed at the close",
 }
 
 
@@ -575,6 +611,11 @@ def _emit(value, as_json):
               (value["market"], value["exchange"], value["symbol"], value["side"], value["quantity"],
                market_config.format_money(value["entry"]), market_config.format_money(value["stop_loss"]),
                market_config.format_money(value["target"]), market_config.format_money(value["entry_cost"])))
+    elif value.get("status") == "stop_raised":
+        print(value["safety"])
+        print("Raised the %s stop (trade %s) from %s to %s." % (
+            value["symbol"], value["trade_id"], market_config.format_money(value["from"]),
+            market_config.format_money(value["to"])))
     elif "results" in value:
         print(value["safety"])
         for item in value["results"]:
@@ -701,6 +742,11 @@ def _parser():
     p.add_argument("--symbol", required=True)
     p.add_argument("--price", required=True, type=float)
 
+    p = sub.add_parser("raise-stop", help="raise an open position's stop (a trailing stop; never lowered)")
+    common(p)
+    p.add_argument("--symbol", required=True)
+    p.add_argument("--stop", required=True, type=float)
+
     p = sub.add_parser("report", help="show daily realized and current unrealized performance")
     common(p)
     p.add_argument("--date", help="market-local report date, YYYY-MM-DD")
@@ -708,6 +754,15 @@ def _parser():
     p = sub.add_parser("history", help="show the paper trade ledger")
     common(p)
     return parser
+
+
+def _read_plan(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            plan = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise PaperError("could not read --from-plan %s: %s" % (path, exc))
+    return plan if isinstance(plan, dict) else {}
 
 
 def _setup_arg(args):
@@ -746,13 +801,16 @@ def main(argv=None):
             if args.hold == "intraday" and plan_hold == "swing":
                 raise PaperError("--hold intraday disagrees with the swing plan in --from-plan")
             result = open_trade(args.symbol, args.qty, args.entry, args.stop, args.target,
-                                args.order_type, profile, now, setup=tag, horizon=args.hold or plan_hold)
+                                args.order_type, profile, now, setup=tag, horizon=args.hold or plan_hold,
+                                swing_plan=_read_plan(args.from_plan) if plan_hold else None)
         elif args.command == "bar":
             result = update_bar(args.symbol, args.open, args.high, args.low, args.close, profile, now)
         elif args.command == "bars":
             result = replay_bars(args.symbol, args.file, profile, args.flat_by)
         elif args.command == "close":
             result = close_trade(args.symbol, args.price, profile, now)
+        elif args.command == "raise-stop":
+            result = raise_stop(args.symbol, args.stop, profile, now)
         elif args.command == "report":
             result = report(profile, now, args.date)
         else:

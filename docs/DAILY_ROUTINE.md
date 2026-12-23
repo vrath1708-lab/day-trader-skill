@@ -32,10 +32,13 @@ Times are IST. Run from your own project folder, so everything lands in `trader/
    (or `weekly`, `4h`, `1h`). It ranks charts on trend, RSI and relative strength against the NIFTY 50. It is
    research only: there is no order path. To paper trade one name as a swing:
    - `python3 trader-exit/exit.py plan --symbol SYM --entry PRICE --setup level --time "HH:MM AM" --hold swing
-     --stop atr:2 --write` (a stop 2 x the daily ATR, a 10-session hold, the exit date and any closure shown).
+     --stop auto --exit trail:3 --target 3R --max-hold 40 --write`: a stop wide enough that costs stay under
+     10 % of the risk (at least 2 x the daily ATR), a trailing stop, up to 40 sessions, the exit date and any
+     closure shown.
    - `python3 trader-budget/size.py --write`, then `python3 trader-risk/check.py`.
    - `python3 trader-paper/paper.py open --symbol SYM --qty N --entry PRICE --stop S --target T --from-plan
-     trader/plan.json`, then one `paper.py bar` with the day's OHLC each evening.
+     trader/plan.json`. From then on `scripts/daily.py evening` updates it after each close: it feeds the
+     day's bar, raises the trailing stop (and its alert) and closes it on the exit date.
    - `python3 trader-alerts/alerts.py add --from-plan` watches the stop and target through the exit date.
 
    A swing trade is a delivery trade in India: STT on both sides, higher stamp duty and a DP charge on the

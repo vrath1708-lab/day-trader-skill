@@ -99,8 +99,15 @@ No live order may ever be sent by this skill.
 `paper.py open --from-plan trader/plan.json` with a swing plan (or `--hold
 swing`) records `"horizon": "swing"` on the position, and its entry, marks and
 exit are costed as delivery (see trader-budget). Positions without a horizon
-keep intraday costs. Feed it one daily bar a session with `paper.py bar`; a bar
-that opens through the stop fills at the open, so the loss can exceed the plan.
+keep intraday costs. A swing plan's `exit_by` and trailing rule are kept on the
+position. `scripts/daily.py evening` feeds it every session it has not seen
+(the rest of the entry day from 5-minute bars after the entry, then one daily
+bar a session), raises a trailing stop, and closes it at the close on its exit
+date; a session with no complete bar stops the update until a rerun. By hand:
+`paper.py bar` for one bar, `paper.py raise-stop --symbol S --stop P` to raise
+a stop (it refuses to lower one, or to put it at or above the last price). A
+bar that opens through the stop fills at the open, so the loss can exceed the
+plan.
 
 ## Limitations
 

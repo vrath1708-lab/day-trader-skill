@@ -15,7 +15,7 @@ SETUP_VERSION = 1
 KNOWN_PROVIDERS = ("yahoo", "groww", "angelone", "offline")
 
 # the plan fields that change what a setup is; anything else is left out of the tag
-PARAM_KEYS = ("interval", "or_minutes", "stop_rule", "target_r", "horizon", "max_hold_sessions")
+PARAM_KEYS = ("interval", "or_minutes", "stop_rule", "target_r", "horizon", "max_hold_sessions", "exit_rule")
 
 
 def _clean_name(name):

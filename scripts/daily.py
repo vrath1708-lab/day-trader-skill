@@ -3,7 +3,9 @@
     python3 scripts/daily.py morning              # holiday status, data health, Angel One token expiry,
                                                   # open paper positions, yesterday's journal, GO / NO-GO
     python3 scripts/daily.py morning --dry-run    # also replay a past session scan-to-journal (offline)
-    python3 scripts/daily.py evening              # today's paper trades, a dated journal snapshot
+    python3 scripts/daily.py evening              # today's paper trades, a dated journal snapshot; open
+                                                  # swing positions get the day's bar, a raised trailing
+                                                  # stop, and their exit-date close (daily charts fetched)
 
 Both read your own files (trader/config.json, trader/watchlist.json,
 trader/paper/state.json, trader/state/broker.json) and, in the morning, fetch
@@ -287,6 +289,183 @@ def paper_positions(cfg, root):
     return state.get("positions") or [], None, state.get("closed_trades") or []
 
 
+# ---------------------------------------------------------------- swing positions, each evening
+
+TICK = 0.05
+
+
+def _default_chart(symbol, interval, rng, cfg):
+    """One Yahoo chart (or the configured provider's) as text: daily or 5-minute bars."""
+    import time
+    import urllib.request
+    import market_cache
+    import market_yahoo
+
+    def open_url(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read().decode("utf-8", "replace")
+
+    def yahoo():
+        return market_yahoo.get("/v8/finance/chart/%s?range=%s&interval=%s" % (
+            market_config.yahoo_url_symbol(symbol, cfg), rng, interval), open_url, time.sleep,
+            market_data.ProviderError, market_cache.CACHE_DIR, 5.0)
+    days = {"5d": 5, "1mo": 30, "3mo": 90, "6mo": 180, "1y": 365}.get(rng, 90)
+    return market_data.fetch_text(symbol, interval, days, yahoo, cfg).text
+
+
+def _chart_bars(text, cfg):
+    """[(local datetime, open, high, low, close)] with every OHLC present; incomplete bars are left out."""
+    res = json.loads(text)["chart"]["result"][0]
+    q = res["indicators"]["quote"][0]
+    out = []
+    for i, t in enumerate(res.get("timestamp") or []):
+        vals = [(q.get(k) or [None] * (i + 1))[i] if i < len(q.get(k) or []) else None
+                for k in ("open", "high", "low", "close")]
+        if t is None or any(v is None for v in vals):
+            continue
+        local = market_config.to_local(datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+                                       .replace(tzinfo=None), cfg)
+        out.append((local,) + tuple(float(v) for v in vals))
+    return out
+
+
+def _floor_tick(x):
+    return round(int(x / TICK + 1e-9) * TICK, 2)
+
+
+def _move_stop_alert(root, sym, new_stop):
+    """Point the plan's stop alert (trader/alerts.json, id <sym>-plan-stop) at the raised stop. True if moved."""
+    path = os.path.join(root, "trader", "alerts.json")
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    moved = False
+    for rule in doc.get("rules") or [] if isinstance(doc, dict) else []:
+        if isinstance(rule, dict) and rule.get("id") == "%s-plan-stop" % sym.lower():
+            rule["price"] = new_stop
+            moved = True
+    if moved:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    return moved
+
+
+def swing_update(chk, cfg, root, today, now_local, chart=None, write=True):
+    """Feed each open swing paper position the sessions it has not seen, up to `today`'s close:
+    the rest of the entry day from 5-minute bars after the entry, then one daily bar a session. After
+    each session a trailing stop is raised (never lowered), and on the exit date a position still
+    open is closed at the close. A session with no complete bar stops that position's update: nothing
+    is filled. Paper only; no broker is called."""
+    paper = _load("trader-paper", "paper")
+    chart = chart or (lambda sym, interval, rng: _default_chart(sym, interval, rng, cfg))
+    try:
+        _, state = paper._read_state(cfg, root)
+    except paper.PaperError as exc:
+        chk.fail("paper account: %s" % exc)
+        return
+    swings = [p for p in state.get("positions") or [] if p.get("horizon") == "swing"]
+    if not swings:
+        return
+    bounds = market_config.session(today, cfg) if market_config.trading_day(today, cfg)[0] else None
+    done_today = now_local.date() > today or (bounds is not None and now_local.time() >= bounds[1])
+    last_done = today if done_today and bounds is not None else previous_session(today, cfg)
+    for pos in swings:
+        sym = pos["symbol"]
+        opened = datetime.datetime.fromisoformat(str(pos["opened_at"])[:19])
+        last_bar = datetime.datetime.fromisoformat(str(pos["last_bar_at"])[:19]) if pos.get("last_bar_at") else None
+        try:
+            daily = _chart_bars(chart(sym, "1d", "6mo"), cfg)
+        except (market_data.ProviderError, ValueError, KeyError, IndexError, TypeError) as exc:
+            chk.fail("%s swing update: no daily chart (%s); nothing was fed" % (sym, exc))
+            continue
+        by_day = {b[0].date(): b for b in daily}
+        sessions, d = [], opened.date()
+        while last_done is not None and d <= last_done:
+            if market_config.trading_day(d, cfg)[0]:
+                sessions.append(d)
+            d += datetime.timedelta(days=1)
+        rule = pos.get("exit_rule") or {}
+        fed = 0
+        closed = False
+        for day in sessions:
+            close_dt = datetime.datetime.combine(day, market_config.session(day, cfg)[1])
+            if last_bar is not None and close_dt <= last_bar:
+                continue
+            if day == opened.date():
+                try:
+                    rest = [b for b in _chart_bars(chart(sym, "5m", "1mo"), cfg)
+                            if b[0].date() == day and b[0] >= opened and b[0].minute % 5 == 0 and b[0].second == 0
+                            and b[0] + datetime.timedelta(minutes=5) <= close_dt]
+                except (market_data.ProviderError, ValueError, KeyError, IndexError, TypeError) as exc:
+                    chk.warn("%s: no 5-minute bars for the entry day %s (%s); not fed, rerun later" % (sym, day, exc))
+                    break
+                if not rest or rest[-1][0] + datetime.timedelta(minutes=5) != close_dt:
+                    chk.warn("%s: the 5-minute bars after the %s entry on %s do not reach the %s close yet "
+                             "(last %s); not fed, rerun later" % (
+                                 sym, opened.strftime("%H:%M"), day, close_dt.strftime("%H:%M"),
+                                 rest[-1][0].strftime("%H:%M") if rest else "none"))
+                    break
+                bar = (close_dt, rest[0][1], max(b[2] for b in rest), min(b[3] for b in rest), rest[-1][4])
+                what = "the rest of %s after the %s entry (%d five-minute bars)" % (day, opened.strftime("%H:%M"),
+                                                                                    len(rest))
+            elif day in by_day:
+                bar = (close_dt,) + by_day[day][1:]
+                what = "the %s daily bar" % day
+            else:
+                chk.warn("%s: the provider has no complete %s bar yet; stopped before it, nothing filled. "
+                         "Rerun evening later" % (sym, day))
+                break
+            if not write:
+                chk.info("%s: would feed %s (O %.2f H %.2f L %.2f C %.2f)" % ((sym, what) + bar[1:]))
+                fed += 1
+                continue
+            stamp = close_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            result = paper.update_bar(sym, bar[1], bar[2], bar[3], bar[4], cfg, stamp, project_root=root)
+            fed += 1
+            item = (result.get("results") or [{}])[0]
+            if item.get("status") == "closed":
+                chk.ok("%s: %s closed it at %s (%s), net %s" % (sym, what, item["exit"], item["reason"],
+                                                                market_config.format_money(item["net_pnl"], cfg)))
+                closed = True
+                break
+            if rule.get("type") == "trail":
+                best = max([by_day[x][4] for x in sessions if x in by_day and x <= day] + [bar[4]])
+                new = _floor_tick(best - float(rule["atr_multiple"]) * float(rule["atr"]))
+                _, now_state = paper._read_state(cfg, root)
+                cur = next(p for p in now_state["positions"] if p["symbol"] == sym)
+                if new > cur["stop"] and new < bar[4] and new < cur["target"]:
+                    paper.raise_stop(sym, new, cfg, stamp, project_root=root, why="trail")
+                    chk.ok("%s: trailing stop raised from %s to %s (highest close %.2f - %s x ATR %s)%s"
+                           % (sym, cur["stop"], new, best, rule["atr_multiple"], rule["atr"],
+                              "; the stop alert moved too" if _move_stop_alert(root, sym, new) else ""))
+            if pos.get("exit_by") and day.isoformat() >= str(pos["exit_by"]):
+                after = (close_dt + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S")
+                res = paper.close_trade(sym, bar[4], cfg, after, reason="time_exit", project_root=root)
+                t = (res.get("trades") or [{}])[0]
+                chk.ok("%s: the hold's exit date %s: closed at the close %s, net %s"
+                       % (sym, pos["exit_by"], bar[4], market_config.format_money(t.get("net_pnl") or 0, cfg)))
+                closed = True
+                break
+        if not sessions or (last_bar is not None and all(
+                datetime.datetime.combine(x, market_config.session(x, cfg)[1]) <= last_bar for x in sessions)):
+            chk.info("%s swing: nothing new to feed (the next session to record has not closed yet)" % sym)
+        if not closed and write:
+            _, now_state = paper._read_state(cfg, root)
+            cur = next((p for p in now_state["positions"] if p["symbol"] == sym), None)
+            if cur:
+                chk.info("%s swing: held, stop %s, target %s, last %s, exit by %s (%d session%s fed now)"
+                         % (sym, cur["stop"], cur["target"], cur["mark_price"], cur.get("exit_by"), fed,
+                            "" if fed == 1 else "s"))
+
+
 def journal_summary(cfg, day_from, day_to, root="."):
     """The journal for the period from the paper ledger and broker log under `root`; an unreadable
     or corrupt record comes back as the error (a FAIL for the caller)."""
@@ -454,7 +633,13 @@ def cmd_evening(a, cfg, now_local):
                 market_config.format_money(t.get("net_pnl") or 0, cfg)))
         if not todays:
             chk.info("no paper trades closed on %s" % today.isoformat())
-        for p in positions or []:
+        if any(p.get("horizon") == "swing" for p in positions or []):
+            print("\n".join(chk.lines)); chk.lines = []
+            print("Swing positions:")
+            swing_update(chk, cfg, a.root, today, now_local, chart=getattr(a, "_chart", None),
+                         write=not a.no_write)
+            positions = paper_positions(cfg, a.root)[0] or []
+        for p in [p for p in positions or [] if p.get("horizon") != "swing"]:
             chk.fail("%s: %s %s shares. Record the exit with paper.py close (at the price "
                      "you would have got) or paper.py bars --flat-by; nothing was closed for you"
                      % ("still open (before the close, --force)" if before_close else "STILL OPEN after the close",
@@ -509,7 +694,7 @@ def finish(chk, go_no_go=False):
     return 0
 
 
-def main(argv=None, yahoo=None, one_day=None, environ=None):
+def main(argv=None, yahoo=None, one_day=None, environ=None, chart=None):
     ap = argparse.ArgumentParser(description="Morning check and evening wrap-up. Read-only; no broker calls.")
     sub = ap.add_subparsers(dest="cmd")
     for name in ("morning", "evening"):
@@ -548,6 +733,7 @@ def main(argv=None, yahoo=None, one_day=None, environ=None):
         now_local = market_config.to_local(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None), cfg)
     if a.cmd == "morning":
         return cmd_morning(a, cfg, now_local, yahoo, one_day, environ)
+    a._chart = chart
     return cmd_evening(a, cfg, now_local)
 
 

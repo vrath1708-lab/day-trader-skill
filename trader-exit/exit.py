@@ -57,6 +57,7 @@ from typing import Optional, Sequence
 
 import market_config
 import market_cache
+import market_costs
 import market_yahoo
 import market_data
 
@@ -222,9 +223,11 @@ def parse_stop(text):
         return "or_mid", None
     if t in ("or-low", "or_low", "low"):
         return "or_low", None
+    if t == "auto":
+        return "auto", None
     m = re.match(r"^(price|pct|atr):\s*\$?([0-9][0-9,]*\.?[0-9]*)$", t)
     if not m:
-        raise PlanError("--stop is or-mid, or-low, price:X, pct:X or atr:K (got %r)" % text)
+        raise PlanError("--stop is or-mid, or-low, price:X, pct:X, atr:K or auto (got %r)" % text)
     kind, val = m.group(1), D(m.group(2), "--stop")
     if val <= 0:
         raise PlanError("--stop %s needs a number above 0" % kind)
@@ -595,6 +598,51 @@ SWING_HOLD_LIMIT = 60
 SWING_FILE_MAX_DAYS = 7     # calendar days between the swing research's last bar and the plan's day
 
 
+AUTO_ATR_MULTIPLE = 2       # --stop auto: at least 2 x the daily ATR under the entry
+TRAIL_DEFAULT = 3           # --exit trail: the chandelier exit's textbook 3 x ATR, not a tuned value
+
+
+def parse_exit(text):
+    """--exit: "target" (default) or "trail:K" (a stop K x daily ATR under the highest close, raised only)."""
+    t = str(text or "target").strip().lower()
+    if t == "target":
+        return None
+    if t == "trail":
+        return D(TRAIL_DEFAULT)
+    m = re.match(r"^trail:\s*([0-9]+\.?[0-9]*)$", t)
+    if not m:
+        raise PlanError("--exit is target or trail:K (got %r)" % text)
+    k = D(m.group(1), "--exit")
+    if not D("0.5") <= k <= D(10):
+        raise PlanError("--exit trail:K wants K from 0.5 to 10, got %s" % num(k))
+    return k
+
+
+def auto_stop_pct(entry, atr, cfg):
+    """(stop % of the entry, detail) for --stop auto: the wider of 2 x the daily ATR and the narrowest
+    stop at which a position sized to the max loss pays costs under max_cost_share of its risk
+    (delivery costs, as a swing trade is held overnight)."""
+    atr_pct = float(atr) / float(entry) * 100.0
+    floor, why = None, ""
+    model = cfg.get("cost_model") if market_config.current()["market"] == "IN" else None
+    if model and model.get("name") != "none":
+        max_loss = cfg.get("max_loss_per_trade_inr")
+        if not isinstance(max_loss, (int, float)) or isinstance(max_loss, bool) or max_loss <= 0:
+            raise PlanError("--stop auto needs max_loss_per_trade_inr in the config to find the cost floor")
+        limit = cfg.get("max_cost_share", market_costs.DEFAULT_MAX_COST_SHARE)
+        floor = market_costs.risk_floor_pct(float(entry), float(max_loss), market_costs.delivery_model(model),
+                                            float(limit))
+        if floor is None:
+            raise PlanError("no stop up to 20%% keeps delivery costs under %.0f%% of a %s risk at %s: no plan is "
+                            "made" % (float(limit) * 100, market_config.format_money(max_loss), money(entry)))
+        why = "; cost floor %s%% (delivery costs under %.0f%% of a %s risk)" % (
+            "%.2f" % floor, float(limit) * 100, market_config.format_money(max_loss))
+    pct = max(AUTO_ATR_MULTIPLE * atr_pct, floor or 0)
+    chosen = "the cost floor" if floor is not None and floor >= AUTO_ATR_MULTIPLE * atr_pct else \
+        "%d x daily ATR" % AUTO_ATR_MULTIPLE
+    return pct, "auto, %s: %d x daily ATR is %.2f%%%s" % (chosen, AUTO_ATR_MULTIPLE, AUTO_ATR_MULTIPLE * atr_pct, why)
+
+
 def swing_window(day, sessions):
     """(exit_by date, closures) for a swing hold of `sessions` sessions, the entry day being the first.
 
@@ -675,6 +723,9 @@ def build_plan(a, now_utc):
     stop_rule, stop_param = parse_stop(stop_text)
     target_rule, target_param = parse_target(a.target or "2R")
     swing = getattr(a, "hold", "intraday") == "swing"
+    trail = parse_exit(getattr(a, "exit", None))
+    if not swing and (stop_rule == "auto" or trail is not None):
+        raise PlanError("--stop auto and --exit trail are for a swing plan: add --hold swing")
     max_hold = getattr(a, "max_hold", None)
     if not swing and max_hold is not None:
         raise PlanError("--max-hold is for a swing plan: add --hold swing")
@@ -696,10 +747,16 @@ def build_plan(a, now_utc):
     entry_time = parse_clock(info["entry_time"], "the entry time") if info["entry_time"] else None
     atr = atr_n = None
     swing_detail = None
-    if stop_rule == "atr" and swing:
+    auto_detail = None
+    if (stop_rule in ("atr", "auto") or trail is not None) and swing:
         atr, swing_detail = swing_atr(getattr(a, "swing_file", None) or "trader/swing-watchlist.json",
                                       info["symbol"], day)
         atr_n = ATR_BARS
+        if stop_rule == "auto":
+            pct, auto_detail = auto_stop_pct(info["entry"], atr, cfg)
+            stop_rule, stop_param = "pct", D("%.4f" % pct)
+        elif stop_rule != "atr":
+            swing_detail = None
     elif stop_rule == "atr":
         chart = load_chart(info["symbol"], info["interval"], day, a.offline)
         bars = session_bars(chart, day, info["interval"], info["entry_bar"], parse_now(a.now) if a.now else None)
@@ -709,7 +766,11 @@ def build_plan(a, now_utc):
         atr, atr_n = atr_of(bars)
     c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
                 atr, atr_n)
-    if swing_detail:
+    if auto_detail:
+        c["stop_label"] = "%s%% under the entry (auto)" % num(stop_param.quantize(Decimal("0.01")))
+        c["stop_detail"] = "%s; %s" % (auto_detail, swing_detail)
+        stop_rule = "auto"
+    elif swing_detail:
         c["stop_label"] = "%s x daily ATR(14) under the entry" % num(stop_param)
         c["stop_detail"] = swing_detail
     exit_by = closures = None
@@ -744,6 +805,9 @@ def build_plan(a, now_utc):
         plan["exit_by"] = exit_by.isoformat()
         plan["closures"] = closures
         plan["setup_params"] = {"horizon": "swing", "max_hold_sessions": max_hold}
+        if trail is not None:
+            plan["exit_rule"] = {"type": "trail", "atr_multiple": float(trail), "atr": round(atr, 4)}
+            plan["setup_params"]["exit_rule"] = "trail:%s" % num(trail)
     if atr is not None:
         plan["atr"] = round(atr, 4)
         plan["atr_bars"] = atr_n
@@ -806,8 +870,13 @@ def swing_lines(plan):
     n = int(plan["max_hold_sessions"])
     out = ["  Hold          swing, up to %d sessions: exit at the close on %s if neither the stop nor the "
            "target hits" % (n, exit_by.strftime("%a %Y-%m-%d"))]
+    rule = plan.get("exit_rule") or {}
+    if rule.get("type") == "trail":
+        out.append("  Trailing stop %s x daily ATR (%s) under the highest close since the entry, raised each "
+                   "evening, never lowered" % (num(D(str(rule["atr_multiple"]))), money(rule["atr"])))
     gap = "%d overnight hold%s" % (n - 1, "" if n == 2 else "s")
-    long_ones = ["%s (%s, %d days)" % (span(c), c["why"], c["days"]) for c in plan.get("closures") or []]
+    long_ones = ["%s (%s, %d day%s)" % (span(c), c["why"], c["days"], "" if c["days"] == 1 else "s")
+                 for c in plan.get("closures") or []]
     if long_ones:
         gap += ", including the closure%s %s" % ("" if len(long_ones) == 1 else "s", "; ".join(long_ones))
     out.append("  Gap risk      %s: the price can open past the stop, so the loss can be larger than planned"
@@ -895,6 +964,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                    help="intraday (default: flat by the close) or swing (held overnight, up to --max-hold sessions)")
     p.add_argument("--max-hold", type=int, help="swing only: sessions to hold at most, the entry day included "
                    "(default %d)" % SWING_HOLD_DEFAULT)
+    p.add_argument("--exit", help="swing only: target (default) or trail:K, a stop K x daily ATR under the "
+                   "highest close, raised each evening (trail alone means trail:%d)" % TRAIL_DEFAULT)
     p.add_argument("--swing-file", default="trader/swing-watchlist.json",
                    help="swing only: daily swing research whose ATR an atr:K stop uses")
     p.add_argument("--config", default="trader/config.json")

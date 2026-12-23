@@ -175,6 +175,15 @@ python3 exit.py plan --symbol ETERNAL --entry 406.45 --setup level --time "12:30
   or after the plan's day, more than 7 days old, or not daily is refused.
 - The plan lists the overnight holds and any closure inside the hold (a holiday,
   or 3 days or more) as gap risk: the price can open past the stop.
+- `--stop auto` takes the wider of 2 x the daily ATR and the cost floor: the
+  narrowest stop at which a position sized to your max loss pays delivery costs
+  under 10 % of its risk (`max_cost_share`). The size shrinks, the rupee risk
+  stays the same. On ETERNAL at 406.45 with a INR 500 risk that is 6.45 %, wider
+  than 2 x ATR (4.76 %).
+- `--exit trail:K` (default 3, the chandelier exit's textbook value, not tuned)
+  adds a trailing stop: K x the daily ATR under the highest close since the
+  entry, raised by `scripts/daily.py evening` and never lowered. The target
+  stays; give a wider one (`--target 4R`) to let a trend run.
 - The setup is recorded as `swing-level` (or `swing-orb`), with `horizon` and
   `max_hold_sessions` in its parameters, so the journal compares it apart from
   day trades. The Time Machine refuses a swing plan: it replays one session.

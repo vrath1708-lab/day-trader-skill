@@ -214,6 +214,28 @@ def cost_floor_pct(price, qty, model, limit=DEFAULT_MAX_COST_SHARE, side="buy"):
     return None
 
 
+def risk_floor_pct(price, max_loss, model, limit=DEFAULT_MAX_COST_SHARE):
+    """The narrowest long stop, in % of the price on a 0.05 % grid, at which a position sized to
+    `max_loss` (whole shares whose loss at the stop plus round-trip costs fits it) pays round-trip
+    costs under `limit` of its risk. None when no stop up to 20 % gets there, or when the risk buys no whole share.
+
+    Unlike cost_floor_pct, the share count shrinks as the stop widens, as trader-budget sizes it."""
+    if not price or price <= 0 or not max_loss or max_loss <= 0:
+        return None
+    for pct in _FLOOR_GRID:
+        per_share = price * pct / 100.0
+        stop = price - per_share
+        qty = int(max_loss // per_share)
+        # as trader-budget sizes it: the loss at the stop plus the round-trip costs fit the max loss
+        while qty >= 1 and qty * per_share + round_trip(price, stop, qty, model)["total"] > max_loss:
+            qty -= 1
+        if qty < 1:
+            return None
+        if round_trip(price, stop, qty, model)["total"] / (qty * per_share) < limit:
+            return pct
+    return None
+
+
 def cost_dominated(entry, stop, qty, model, limit=DEFAULT_MAX_COST_SHARE):
     """None when costs are under `limit` of the risk; else the numbers behind a
     "COST-DOMINATED: skip" label (stop width, the cost floor, the cost share).
